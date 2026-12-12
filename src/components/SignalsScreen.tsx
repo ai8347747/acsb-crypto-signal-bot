@@ -1,0 +1,626 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  Zap, Copy, Send, CheckCircle2, Search, 
+  Radio, Check, ArrowRight, X, Radar, Sparkles, PieChart, Clock
+} from 'lucide-react';
+import { ScreenType, CryptoSignal } from '../types';
+import { AcsbSignal, formatAcsbSignalExact } from '../data/scannerData';
+import { useSignalSync, formatElapsedPeriod, SyncedSignalItem } from '../context/SignalSyncContext';
+
+interface SignalsProps {
+  signals?: CryptoSignal[];
+  setCurrentScreen: (screen: ScreenType) => void;
+  setSelectedSignal?: (sig: CryptoSignal) => void;
+}
+
+export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
+  const {
+    syncedSignals,
+    telegramBotToken,
+    connectedChannel,
+    broadcastSignalToTelegram,
+    getLivePrice,
+    receiveNextLiveSignal,
+    toAcsbSignalFormat
+  } = useSignalSync();
+
+  // State toggle:
+  // State A: No coins >= 65% (Empty state with radar/scanner animation)
+  // State B: Coins >= 65% meet threshold (Formatted signal cards, automatically synced to Portfolio)
+  const [simulationMode, setSimulationMode] = useState<'ACTIVE' | 'STANDBY'>('ACTIVE');
+  const [filter, setFilter] = useState<'All' | 'LONG' | 'SHORT'>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [telegramModalSig, setTelegramModalSig] = useState<AcsbSignal | null>(null);
+  const [telegramDispatching, setTelegramDispatching] = useState(false);
+  const [telegramSuccess, setTelegramSuccess] = useState<string | null>(null);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+  const [syncToast, setSyncToast] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // 1-second timer to keep live elapsed Period counters updating cleanly
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // In STANDBY mode, display State A radar; in ACTIVE mode, display all shared synced signals
+  const activeSyncedSignals: SyncedSignalItem[] = simulationMode === 'STANDBY' ? [] : syncedSignals;
+
+  const filteredSignals = activeSyncedSignals.filter(sig => {
+    const matchesFilter = filter === 'All' || sig.direction === filter;
+    const matchesSearch =
+      sig.pair.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      sig.direction.toLowerCase().includes(searchQuery.toLowerCase());
+    return matchesFilter && matchesSearch;
+  });
+
+  const handleReceiveLiveSignal = () => {
+    setSimulationMode('ACTIVE');
+    const created = receiveNextLiveSignal();
+    setSyncToast(`${created.pair} (${created.direction} ${created.leverageNum}x) received & auto-synced to Portfolio!`);
+    setTimeout(() => setSyncToast(null), 4000);
+  };
+
+  const handleCopy = async (acsbSig: AcsbSignal) => {
+    const text = formatAcsbSignalExact(acsbSig);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+    setCopiedId(acsbSig.id);
+    setTimeout(() => setCopiedId(null), 2500);
+  };
+
+  const handleSendTelegram = (acsbSig: AcsbSignal) => {
+    setTelegramModalSig(acsbSig);
+    setTelegramSuccess(null);
+    setTelegramError(null);
+    setTelegramDispatching(false);
+  };
+
+  const confirmTelegramDispatch = async () => {
+    if (!telegramModalSig) return;
+    if (!telegramBotToken.trim() || !connectedChannel.trim()) {
+      setTelegramError('Telegram Bot Token and Target Channel are not configured yet.');
+      return;
+    }
+
+    setTelegramDispatching(true);
+    setTelegramError(null);
+    const res = await broadcastSignalToTelegram(telegramModalSig);
+    setTelegramDispatching(false);
+
+    if (res.ok) {
+      setTelegramSuccess(`Delivered to ${res.chatUsername || connectedChannel} (Msg #${res.messageId || 'OK'})`);
+      setTimeout(() => {
+        setTelegramModalSig(null);
+        setTelegramSuccess(null);
+      }, 2200);
+    } else {
+      setTelegramError(res.error || 'Failed to send message via Telegram Bot API.');
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B0E14] text-white pb-28 px-4 pt-6 max-w-md mx-auto relative overflow-hidden font-sans">
+      {/* Background glow effects */}
+      <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute bottom-20 left-0 w-80 h-80 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
+
+      {/* Top Header */}
+      <div className="flex items-center justify-between mb-3 z-10 relative">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
+              <Zap className="w-6 h-6 text-emerald-400" /> ACSB Signals Bot
+            </h1>
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+          </div>
+          <p className="text-xs text-[#94A3B8]">Strict 65%+ Indicator Threshold • Auto-Synced Live</p>
+        </div>
+        <button
+          onClick={() => setCurrentScreen('portfolio')}
+          className="flex items-center gap-1.5 bg-emerald-500/15 border border-emerald-500/30 hover:bg-emerald-500/25 text-emerald-400 text-xs px-2.5 py-1.5 rounded-xl font-bold cursor-pointer transition-all"
+          title="View all auto-synced signals in Real-Time Portfolio"
+        >
+          <Radio className="w-3.5 h-3.5 animate-pulse" />
+          <span>{syncedSignals.length} Synced</span>
+        </button>
+      </div>
+
+      {/* Live Auto-Sync Banner + Receive Live Signal Trigger */}
+      <div className="bg-gradient-to-r from-emerald-950/40 via-[#131722] to-blue-950/40 border border-emerald-500/30 rounded-2xl p-3 mb-3 z-10 relative">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-extrabold text-emerald-400 flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              <span>Real-Time Portfolio Auto-Sync Active</span>
+            </div>
+            <p className="text-[10px] text-[#94A3B8] mt-0.5 leading-snug">
+              Every signal below is automatically tracked in Portfolio via live Binance WebSocket prices.
+            </p>
+          </div>
+          <button
+            onClick={handleReceiveLiveSignal}
+            className="shrink-0 py-2 px-3 rounded-xl text-[11px] font-black bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-lg shadow-emerald-500/20 flex items-center gap-1 cursor-pointer transition-all"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>+ Live Signal</span>
+          </button>
+        </div>
+
+        {syncToast && (
+          <div className="mt-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] font-bold text-emerald-300 flex items-center justify-between gap-2">
+            <span className="truncate">✅ {syncToast}</span>
+            <button
+              onClick={() => setCurrentScreen('portfolio')}
+              className="underline text-white shrink-0 cursor-pointer"
+            >
+              Open Portfolio →
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* State Switcher for Previewing State A (Empty Radar) vs State B (Generated Signals) */}
+      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl p-2.5 mb-3.5 backdrop-blur-md shadow-xl z-10 relative">
+        <div className="flex items-center justify-between mb-1.5 text-[10px] text-[#94A3B8]">
+          <span className="font-semibold text-slate-300">Scanner Threshold Controller</span>
+          <span className="text-emerald-400 font-mono font-bold">Strict Rule: ≥65%</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            onClick={() => setSimulationMode('ACTIVE')}
+            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              simulationMode === 'ACTIVE'
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-lg shadow-emerald-500/20'
+                : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 text-emerald-300" />
+            <span>State B: Signals (≥65%)</span>
+          </button>
+
+          <button
+            onClick={() => setSimulationMode('STANDBY')}
+            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              simulationMode === 'STANDBY'
+                ? 'bg-gradient-to-r from-amber-600 to-orange-500 text-white shadow-lg shadow-amber-500/20'
+                : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Radar className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+            <span>State A: Radar (&lt;65%)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* STATE A: EMPTY STATE WITH RADAR/SCANNER ANIMATION */}
+      {simulationMode === 'STANDBY' || activeSyncedSignals.length === 0 ? (
+        <div className="bg-[#131722]/90 border border-slate-800 rounded-3xl p-6 text-center shadow-2xl relative overflow-hidden backdrop-blur-md my-4">
+          <div className="relative w-44 h-44 mx-auto mb-6 flex items-center justify-center">
+            <div className="absolute inset-0 rounded-full border border-emerald-500/20 animate-ping opacity-25" />
+            <div className="absolute w-36 h-36 rounded-full border border-emerald-500/30" />
+            <div className="absolute w-24 h-24 rounded-full border border-emerald-500/40" />
+            <div className="absolute w-12 h-12 rounded-full border border-emerald-500/60" />
+            <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,transparent_0_300deg,rgba(0,230,118,0.4)_360deg)] animate-spin" style={{ animationDuration: '3s' }} />
+            <div className="w-8 h-8 rounded-full bg-emerald-500/30 border border-emerald-400 flex items-center justify-center text-emerald-400 z-10 shadow-[0_0_15px_#00E676]">
+              <Radar className="w-4 h-4 animate-spin" />
+            </div>
+            <div className="absolute top-10 left-12 w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
+            <div className="absolute bottom-12 right-14 w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+          </div>
+
+          <h2 className="text-base font-extrabold text-white mb-2 leading-snug">
+            No High-Confidence Signals Currently.
+          </h2>
+          <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
+            Waiting for a 65%+ setup...
+          </p>
+
+          <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
+            <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
+              <span>● Live Monitoring: 10,000+ Pairs</span>
+              <span className="text-emerald-400">Rule: Strict 65%</span>
+            </div>
+            <div className="flex items-center justify-between text-[10px]">
+              <span>Highest Current Synthesis:</span>
+              <span className="text-amber-400 font-bold">64% (MATIC/USDT)</span>
+            </div>
+            <div className="flex items-center justify-between text-[10px]">
+              <span>Order Flow Absorption:</span>
+              <span className="text-blue-400 font-bold">Pending Confirmation</span>
+            </div>
+            <div className="flex items-center justify-between text-[10px]">
+              <span>On-Chain Whale Threshold:</span>
+              <span className="text-purple-400 font-bold">Scanning Mempool</span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-center gap-2">
+            <button
+              onClick={() => setCurrentScreen('analytics')}
+              className="py-2.5 px-4 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/30 flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>View Dynamic Scanner</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setSimulationMode('ACTIVE')}
+              className="py-2.5 px-4 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+            >
+              Show 65%+ Signals
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* STATE B: GENERATED SIGNAL CARDS (MATCHING EXACT TEXT FORMAT + AUTO-SYNCED TO PORTFOLIO) */
+        <div className="space-y-4 z-10 relative">
+          {/* Search & Direction Filters */}
+          <div className="space-y-2.5">
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search generated signal (e.g. KITE, SOL, BTC, PEPE)..."
+                className="w-full bg-[#131722] border border-slate-800 focus:border-blue-500 rounded-2xl py-2.5 pl-10 pr-4 text-xs text-white outline-none transition-all placeholder:text-slate-500"
+              />
+            </div>
+
+            <div className="flex gap-2">
+              {(['All', 'LONG', 'SHORT'] as const).map((dir) => (
+                <button
+                  key={dir}
+                  onClick={() => setFilter(dir)}
+                  className={`flex-1 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    filter === dir
+                      ? dir === 'LONG'
+                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-lg shadow-emerald-500/20'
+                        : dir === 'SHORT'
+                        ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40 shadow-lg shadow-rose-500/20'
+                        : 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+                      : 'bg-[#131722] border border-slate-800 text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  {dir === 'All' ? `All (${activeSyncedSignals.length})` : dir === 'LONG' ? `Long / Buy` : `Short / Sell`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Cards List */}
+          {filteredSignals.length === 0 ? (
+            <div className="text-center py-10 text-[#94A3B8] bg-[#131722] border border-slate-800 rounded-3xl">
+              <p className="text-sm">No signals matching "{searchQuery}".</p>
+            </div>
+          ) : (
+            filteredSignals.map((syncedSig) => {
+              const sig = toAcsbSignalFormat(syncedSig);
+              const isLong = syncedSig.direction === 'LONG';
+              const isCopied = copiedId === syncedSig.id;
+              const elapsedStr = formatElapsedPeriod(syncedSig.createdAtMs, nowMs);
+
+              return (
+                <div
+                  key={syncedSig.id}
+                  className="bg-[#131722]/95 border border-slate-800/90 hover:border-slate-700/80 rounded-3xl p-4 shadow-2xl transition-all relative overflow-hidden backdrop-blur-md"
+                >
+                  {/* Top Glowing Header Badge */}
+                  <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-800/80">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                      <span className="text-[11px] font-black tracking-wide text-white font-mono truncate">
+                        AMTOLA CRYPTO SIGNALS BOT(ACSB)
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`text-[10px] px-2 py-0.5 rounded-md font-bold uppercase ${
+                        isLong
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                      }`}>
+                        {syncedSig.score}% {syncedSig.analysisSentiment}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Auto-Sync & Elapsed Timestamp Bar */}
+                  <div className="flex items-center justify-between bg-emerald-500/10 border border-emerald-500/25 rounded-xl px-2.5 py-1.5 mb-2.5 text-[10px] font-mono">
+                    <button
+                      onClick={() => setCurrentScreen('portfolio')}
+                      className="flex items-center gap-1.5 text-emerald-400 font-bold hover:text-emerald-300 cursor-pointer"
+                    >
+                      <PieChart className="w-3 h-3" />
+                      <span>● Auto-Synced to Portfolio ({syncedSig.status})</span>
+                    </button>
+                    <span className="text-slate-300 flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-blue-400" />
+                      <span>{elapsedStr}</span>
+                    </span>
+                  </div>
+
+                  {/* Exact Text Layout Section - Coin & Direction */}
+                  <div className="space-y-1 mb-2 font-mono text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-sm text-white">
+                        🪙 Coin : <span className="text-emerald-400">{sig.coin}</span>
+                      </span>
+                      <span className="text-[10px] text-[#94A3B8]">{sig.exchange}</span>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-sm">
+                        𝓓𝓲𝓻𝓮𝓬𝓽𝓲𝓸𝓷 :{' '}
+                        <span className={isLong ? 'text-emerald-400 font-black' : 'text-rose-400 font-black'}>
+                          {sig.direction}
+                        </span>
+                      </span>
+                      <span className="text-xs text-amber-300 font-bold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                        Leverage : {sig.leverage}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Real-Time Live Binance Price Indicator */}
+                  <div className="bg-[#0B0E14] border border-slate-800/90 py-1.5 px-3 rounded-2xl mb-2 flex items-center justify-between font-mono text-[11px]">
+                    <span className="flex items-center gap-1.5 text-rose-400 font-bold">
+                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                      <span>🔴 LIVE PRICE:</span>
+                    </span>
+                    <span className="text-white font-black">
+                      ${(() => {
+                        const lp = getLivePrice(sig.coin);
+                        return lp >= 1000
+                          ? lp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                          : lp >= 1 ? lp.toFixed(2) : lp >= 0.01 ? lp.toFixed(5) : lp.toFixed(7);
+                      })()}
+                    </span>
+                  </div>
+
+                  {/* Entry Zone Pill */}
+                  <div className="bg-[#0B0E14] border border-blue-500/30 py-2 px-3 rounded-2xl mb-2 text-center font-mono">
+                    <span className="text-xs font-bold text-blue-300 tracking-wide">
+                      ★ Entry : {sig.entryRange} ★
+                    </span>
+                  </div>
+
+                  {/* Stoploss Box with Fire styling */}
+                  <div className="bg-rose-950/20 border border-rose-500/30 py-2 px-3 rounded-2xl mb-3 text-center font-mono">
+                    <span className="text-xs font-bold text-rose-400 tracking-wide">
+                      🔥Stoploss : {sig.stopLoss} {sig.stopLossDetail}🔥
+                    </span>
+                  </div>
+
+                  {/* Take Profit Target Sections (Scalping, Day Trading, Swing Trading) */}
+                  <div className="space-y-2 mb-3 bg-[#0B0E14]/80 p-3 rounded-2xl border border-slate-800 font-mono text-[11px]">
+                    {/* SCALPING */}
+                    <div>
+                      <div className="text-amber-400 font-extrabold text-center text-xs tracking-wider mb-1">
+                        ミ★ SCALPING ★彡
+                      </div>
+                      <div className="space-y-1">
+                        {sig.scalpingTargets.map((tp) => {
+                          const syncedTarget = syncedSig.targets.find(t => t.level === tp.targetNum);
+                          const isHit = Boolean(syncedTarget?.hit);
+                          return (
+                            <div
+                              key={tp.targetNum}
+                              className={`flex items-center justify-between px-2 py-0.5 rounded ${
+                                isHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
+                              }`}
+                            >
+                              <span className={isHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
+                                Target {tp.targetNum} - {tp.price} {isHit ? '✅' : ''}
+                              </span>
+                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* DAY TRADING */}
+                    <div className="pt-1.5 border-t border-slate-800/80">
+                      <div className="text-blue-400 font-extrabold text-center text-xs tracking-wider mb-1">
+                        ミ★ DAY TRADING ★彡
+                      </div>
+                      <div className="space-y-1">
+                        {sig.dayTradingTargets.map((tp) => {
+                          const syncedTarget = syncedSig.targets.find(t => t.level === tp.targetNum);
+                          const isHit = Boolean(syncedTarget?.hit);
+                          return (
+                            <div
+                              key={tp.targetNum}
+                              className={`flex items-center justify-between px-2 py-0.5 rounded ${
+                                isHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
+                              }`}
+                            >
+                              <span className={isHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
+                                Target {tp.targetNum} - {tp.price} {isHit ? '✅' : ''}
+                              </span>
+                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* SWING TRADING */}
+                    {sig.swingTradingTargets.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-800/80">
+                        <div className="text-purple-400 font-extrabold text-center text-xs tracking-wider mb-1">
+                          ミ★ SWING TRADING ★彡
+                        </div>
+                        <div className="space-y-1">
+                          {sig.swingTradingTargets.map((tp) => (
+                            <div key={tp.targetNum} className="flex items-center justify-between px-2 py-0.5 rounded bg-slate-900/50">
+                              <span className="text-slate-300">Target {tp.targetNum} - {tp.price}</span>
+                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Risk & Margin Info */}
+                  <div className="space-y-1 mb-4 bg-[#0B0E14] p-3 rounded-2xl border border-slate-800 font-mono text-[11px]">
+                    <div className="text-slate-300 flex items-center justify-between">
+                      <span>💼 Margin :</span>
+                      <span className="text-white font-bold">{sig.margin}</span>
+                    </div>
+                    <div className="text-slate-300 flex items-center justify-between">
+                      <span>📊 Position Size :</span>
+                      <span className="text-white font-bold">{sig.positionSize}</span>
+                    </div>
+                    <div className="text-slate-300 flex items-center justify-between">
+                      <span>🎯 Risk / Reward (TP3) :</span>
+                      <span className="text-emerald-400 font-bold">{sig.riskReward}</span>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons: Copy Signal & Send to Telegram */}
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      onClick={() => handleCopy(sig)}
+                      className={`py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        isCopied
+                          ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
+                          : 'bg-[#0B0E14] border border-slate-700 hover:border-slate-500 text-white hover:bg-slate-800'
+                      }`}
+                    >
+                      {isCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4 text-blue-400" />}
+                      <span>{isCopied ? 'Copied Signal!' : 'Copy Signal'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleSendTelegram(sig)}
+                      className="py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white shadow-lg shadow-sky-500/20 transition-all cursor-pointer"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>Send to Telegram</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* Telegram Dispatch Confirmation Modal */}
+      {telegramModalSig && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-[#131722] border border-sky-500/40 rounded-3xl p-5 max-w-sm w-full shadow-2xl relative">
+            <button
+              onClick={() => setTelegramModalSig(null)}
+              className="absolute top-4 right-4 text-[#94A3B8] hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="w-12 h-12 rounded-2xl bg-sky-500/20 border border-sky-500/40 flex items-center justify-center text-sky-400 mb-3">
+              <Send className="w-6 h-6" />
+            </div>
+
+            <h3 className="text-base font-extrabold text-white mb-1">
+              Dispatch to Telegram
+            </h3>
+            <p className="text-xs text-[#94A3B8] mb-4">
+              {connectedChannel.trim() && telegramBotToken.trim() ? (
+                <>
+                  Send <strong className="text-white">{telegramModalSig.coin}</strong> signal directly to{' '}
+                  <strong className="text-sky-400">{connectedChannel}</strong> via Telegram Bot API.
+                </>
+              ) : (
+                <>
+                  Configure your Telegram Bot Token and Channel ID first to broadcast{' '}
+                  <strong className="text-white">{telegramModalSig.coin}</strong> live.
+                </>
+              )}
+            </p>
+
+            {telegramSuccess ? (
+              <div className="bg-emerald-500/20 border border-emerald-500/40 rounded-2xl p-4 text-center text-emerald-400 mb-2">
+                <CheckCircle2 className="w-8 h-8 mx-auto mb-1 text-emerald-400 animate-bounce" />
+                <div className="text-xs font-bold">Signal Sent to Telegram ✅</div>
+                <div className="text-[10px] text-emerald-300/80 mt-0.5">{telegramSuccess}</div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {telegramError && (
+                  <div className="bg-rose-500/15 border border-rose-500/40 rounded-2xl p-3 text-[11px] text-rose-300 flex flex-col gap-1.5">
+                    <span className="font-semibold">{telegramError}</span>
+                    <button
+                      onClick={() => {
+                        setTelegramModalSig(null);
+                        setCurrentScreen('telegram');
+                      }}
+                      className="text-left underline text-sky-400 font-bold cursor-pointer"
+                    >
+                      Open Telegram Bot Settings →
+                    </button>
+                  </div>
+                )}
+
+                <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800 text-[11px] font-mono text-[#94A3B8] max-h-36 overflow-y-auto">
+                  <div className="text-white font-bold mb-1">Preview Message:</div>
+                  <pre className="whitespace-pre-wrap font-mono text-[10px] leading-tight text-slate-300">
+                    {formatAcsbSignalExact(telegramModalSig)}
+                  </pre>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setTelegramModalSig(null)}
+                    className="py-2.5 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  {!telegramBotToken.trim() || !connectedChannel.trim() ? (
+                    <button
+                      onClick={() => {
+                        setTelegramModalSig(null);
+                        setCurrentScreen('telegram');
+                      }}
+                      className="py-2.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-white shadow-lg shadow-sky-500/30 flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Configure Bot</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={confirmTelegramDispatch}
+                      disabled={telegramDispatching}
+                      className="py-2.5 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-white shadow-lg shadow-sky-500/30 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{telegramDispatching ? 'Sending...' : 'Broadcast Now'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

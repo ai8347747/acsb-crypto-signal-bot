@@ -1,0 +1,257 @@
+import React from 'react';
+import { 
+  Bell, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, 
+  Activity, Search, Send, TrendingUp, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
+} from 'lucide-react';
+import { ScreenType, CryptoSignal } from '../types';
+import { MARKET_OVERVIEW } from '../data/mockData';
+import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+
+interface HomeProps {
+  setCurrentScreen: (screen: ScreenType) => void;
+  signals: CryptoSignal[];
+  setSelectedSignal: (sig: CryptoSignal) => void;
+}
+
+export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, setSelectedSignal }) => {
+  const { getLivePrice, getPriceData, syncedSignals } = useSignalSync();
+  const features = [
+    { id: 'signals' as ScreenType, label: 'Signals', icon: Zap, color: 'from-amber-500 to-yellow-400' },
+    { id: 'scanner' as ScreenType, label: 'Scanner', icon: Search, color: 'from-blue-600 to-cyan-400' },
+    { id: 'ai-analysis' as ScreenType, label: 'AI Bot', icon: Bot, color: 'from-purple-600 to-indigo-500' },
+    { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3, color: 'from-emerald-500 to-teal-400' },
+    { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart, color: 'from-pink-500 to-rose-400' },
+    { id: 'journal' as ScreenType, label: 'Journal', icon: BookOpen, color: 'from-blue-500 to-indigo-500' },
+    { id: 'indicators' as ScreenType, label: 'Indicators', icon: Activity, color: 'from-amber-600 to-orange-500' },
+    { id: 'telegram' as ScreenType, label: 'Telegram', icon: Send, color: 'from-sky-400 to-blue-600' },
+    { id: 'vip' as ScreenType, label: 'VIP Pro', icon: Crown, color: 'from-yellow-400 to-amber-600' },
+    { id: 'leaderboard' as ScreenType, label: 'Rankings', icon: Award, color: 'from-emerald-400 to-green-600' },
+    { id: 'support' as ScreenType, label: 'Support', icon: Headphones, color: 'from-violet-500 to-purple-600' },
+    { id: 'settings' as ScreenType, label: 'Settings', icon: Sliders, color: 'from-slate-600 to-slate-700' },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#0B0E14] text-white pb-28 px-4 pt-6 max-w-md mx-auto relative overflow-hidden">
+      {/* Background glow effects */}
+      <div className="absolute top-0 right-0 w-72 h-72 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute bottom-20 left-0 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
+      {/* Header */}
+      <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center gap-3">
+          <div 
+            onClick={() => setCurrentScreen('profile')} 
+            className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-400 p-[2px] cursor-pointer"
+          >
+            <div className="w-full h-full bg-[#111827] rounded-[14px] flex items-center justify-center font-bold text-lg text-emerald-400">
+              AT
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-sm">AmtolaWhale</span>
+              <span className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 text-[9px] font-black px-1.5 py-0.5 rounded-md flex items-center gap-1 shadow-sm">
+                <Crown className="w-3 h-3" /> VIP
+              </span>
+            </div>
+            <p className="text-xs text-[#94A3B8]">Hello Trader 👋</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button 
+            onClick={() => setCurrentScreen('notifications')}
+            className="w-10 h-10 rounded-2xl bg-[#111827] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white relative cursor-pointer"
+          >
+            <Bell className="w-5 h-5" />
+            <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full animate-ping" />
+            <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full" />
+          </button>
+        </div>
+      </div>
+
+      {/* Institutional Headline & Live Counter */}
+      <div className="bg-gradient-to-r from-[#111827] to-slate-900 border border-blue-500/30 rounded-3xl p-5 mb-6 relative overflow-hidden shadow-xl">
+        <div className="absolute -right-10 -bottom-10 w-32 h-32 bg-blue-600/10 rounded-full blur-2xl pointer-events-none" />
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 bg-emerald-400 rounded-full animate-pulse" />
+            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">Institutional Terminal</span>
+          </div>
+          <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-1 rounded-full border border-emerald-500/30 font-bold flex items-center gap-1">
+            <Radio className="w-3 h-3 animate-pulse" /> LIVE
+          </span>
+        </div>
+
+        <h1 className="text-xl font-black mb-2 tracking-tight">
+          Monitoring Global Crypto Markets 24/7
+        </h1>
+        <p className="text-xs text-[#94A3B8] mb-4">
+          Bloomberg-grade multi-exchange feed tracking order blocks, liquidity heatmaps, and whale movements.
+        </p>
+        
+        {/* Live Counters */}
+        <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-800/80 text-center">
+          <div>
+            <div className="text-[10px] text-[#94A3B8]">Coins</div>
+            <div className="text-xs font-bold text-emerald-400">1000+</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#94A3B8]">Exchanges</div>
+            <div className="text-xs font-bold text-blue-400">20+</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#94A3B8]">Status</div>
+            <div className="text-xs font-bold text-emerald-400">LIVE</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#94A3B8]">AI Engine</div>
+            <div className="text-xs font-bold text-purple-400">ACTIVE</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Features Grid */}
+      <div className="mb-6">
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Quick Features</h2>
+          <button onClick={() => setCurrentScreen('signals')} className="text-xs text-blue-400 hover:underline">View All</button>
+        </div>
+        <div className="grid grid-cols-4 gap-3">
+          {features.map((f) => {
+            const Icon = f.icon;
+            return (
+              <button
+                key={f.id}
+                onClick={() => setCurrentScreen(f.id)}
+                className="bg-[#111827] border border-slate-800 hover:border-slate-700 p-3 rounded-2xl flex flex-col items-center gap-2 transition-all transform active:scale-95 cursor-pointer group"
+              >
+                <div className={`w-11 h-11 rounded-xl bg-gradient-to-tr ${f.color} flex items-center justify-center shadow-lg group-hover:scale-105 transition-all`}>
+                  <Icon className="w-5 h-5 text-white" />
+                </div>
+                <span className="text-[11px] font-medium text-[#94A3B8] group-hover:text-white truncate w-full text-center">
+                  {f.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Market Sentiment & Fear & Greed */}
+      <div className="grid grid-cols-2 gap-3 mb-6">
+        <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
+          <div className="text-xs text-[#94A3B8] mb-1">Fear & Greed Index</div>
+          <div className="text-xl font-black text-emerald-400">78 / 100</div>
+          <div className="text-[10px] text-emerald-400 font-semibold mt-1">🟢 Extreme Greed</div>
+        </div>
+        <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
+          <div className="text-xs text-[#94A3B8] mb-1">Market Sentiment</div>
+          <div className="text-xl font-black text-blue-400">Bullish 78%</div>
+          <div className="text-[10px] text-[#94A3B8] mt-1">22% Bearish Pressure</div>
+        </div>
+      </div>
+
+      {/* Market Overview List */}
+      <div className="mb-6">
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Market Overview</h2>
+          <button onClick={() => setCurrentScreen('scanner')} className="text-xs text-blue-400 hover:underline">Scanner</button>
+        </div>
+        <div className="space-y-2.5">
+          {MARKET_OVERVIEW.slice(0, 4).map((coin) => (
+            <div 
+              key={coin.symbol}
+              onClick={() => setCurrentScreen('scanner')}
+              className="bg-[#111827] border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between cursor-pointer hover:bg-slate-800/50 transition-all"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/20 flex items-center justify-center font-bold text-blue-400">
+                  {coin.symbol[0]}
+                </div>
+                <div>
+                  <div className="font-bold text-sm">{coin.symbol}/USDT</div>
+                  <div className="text-xs text-[#94A3B8]">{coin.name} • Vol {coin.volume}</div>
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="font-bold text-sm text-white font-mono flex items-center justify-end gap-1">
+                  <span>${(() => {
+                    const lp = getLivePrice(coin.symbol);
+                    return formatDynamicPrice(lp);
+                  })()}</span>
+                </div>
+                <div className={`text-xs font-semibold ${(() => {
+                  const pd = getPriceData(coin.symbol);
+                  const chg = pd ? pd.change24h : (coin.isUp ? 3.5 : -1.2);
+                  return chg >= 0 ? 'text-emerald-400' : 'text-rose-400';
+                })()}`}>
+                  {(() => {
+                    const pd = getPriceData(coin.symbol);
+                    const chg = pd ? pd.change24h : (coin.isUp ? 3.5 : -1.2);
+                    return `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
+                  })()}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Active Top Signal Highlight */}
+      <div>
+        <div className="flex justify-between items-center mb-3">
+          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Top Live Signal</h2>
+          <button onClick={() => setCurrentScreen('signals')} className="text-xs text-blue-400 hover:underline">View All ({syncedSignals.length})</button>
+        </div>
+        {signals[0] && (
+          <div 
+            onClick={() => { setSelectedSignal(signals[0]); setCurrentScreen('signal-detail'); }}
+            className="bg-gradient-to-r from-blue-950/40 to-[#111827] border border-blue-500/40 p-4 rounded-2xl cursor-pointer hover:border-blue-500 transition-all"
+          >
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-base">{signals[0].pair}</span>
+                <span className="bg-emerald-500/20 text-emerald-400 text-xs px-2 py-0.5 rounded font-bold border border-emerald-500/30">
+                  {signals[0].type}
+                </span>
+                <span className="bg-amber-500/20 text-amber-400 text-[10px] px-2 py-0.5 rounded font-bold">
+                  {signals[0].category}
+                </span>
+              </div>
+              <span className="text-xs text-emerald-400 font-semibold">{signals[0].confidenceScore}% AI Confidence</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-xs py-2 border-y border-slate-800 my-2">
+              <div>
+                <div className="text-[#94A3B8]">Entry Zone</div>
+                <div className="font-bold text-white">{signals[0].entryZone}</div>
+              </div>
+              <div>
+                <div className="text-[#94A3B8]">Take Profit 1</div>
+                <div className="font-bold text-emerald-400">{signals[0].tp1}</div>
+              </div>
+              <div>
+                <div className="text-[#94A3B8]">Stop Loss</div>
+                <div className="font-bold text-rose-400">{signals[0].stopLoss}</div>
+              </div>
+            </div>
+            <div className="flex justify-between items-center text-xs text-[#94A3B8] pt-1">
+              <span>Exchange: {signals[0].exchange}</span>
+              <span className="text-blue-400 font-semibold flex items-center gap-1">Tap for Chart & Details →</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Settings Floating Action Button (FAB) constrained to mobile shell */}
+      <div className="fixed bottom-20 left-1/2 -translate-x-1/2 w-full max-w-md px-4 flex justify-end pointer-events-none z-40">
+        <button
+          onClick={() => setCurrentScreen('settings')}
+          className="pointer-events-auto w-12 h-12 rounded-2xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white flex items-center justify-center shadow-xl shadow-cyan-500/30 hover:scale-105 active:scale-95 transition-all border border-cyan-400/40 cursor-pointer group"
+          title="Settings & Preferences"
+        >
+          <Sliders className="w-5 h-5 text-white group-hover:rotate-45 transition-transform" />
+        </button>
+      </div>
+    </div>
+  );
+};

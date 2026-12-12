@@ -1,0 +1,6 @@
+{
+  "name": "AMTOLA CRYPTO SIGNAL BOT (ACSB)",
+  "description": "Scan. Analyze. Profit. AI-Powered Crypto Trading Assistant & Signal Bot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
