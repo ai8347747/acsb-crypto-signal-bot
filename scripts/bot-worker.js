@@ -7,19 +7,34 @@ const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const STATE_FILE = path.join(ROOT_DIR, 'data', 'signals-state.json');
 
-// Optional dotenv support when running locally with a .env file
+// Pure Node.js optional .env loader for local runs (zero third-party dependencies)
 try {
-  const dotenv = await import('dotenv');
-  dotenv.config({ path: path.join(ROOT_DIR, '.env') });
+  const envRaw = await fs.readFile(path.join(ROOT_DIR, '.env'), 'utf8');
+  for (const line of envRaw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
 } catch {
-  // dotenv is optional in CI where environment variables are injected directly
+  // .env is optional in CI where environment variables are injected via GitHub Secrets
 }
 
-// Primary public Binance REST API with official mirror fallback (useful if CI runner IP is geo-restricted)
+// Primary public Binance REST API with mirror fallbacks (avoids HTTP 451 geo-blocks on GitHub runners)
 const BINANCE_BASES = [
   'https://api.binance.com',
+  'https://api1.binance.com',
   'https://data-api.binance.vision'
 ];
+let preferredBinanceBase = null;
 
 // Top liquid USDT pairs tracked by the scanner
 const TOP_USDT_PAIRS = [
@@ -154,19 +169,30 @@ function sleep(ms) {
 // ---------------------------------------------------------------------------
 
 async function fetchBinanceJson(endpointPath) {
+  const orderedBases = preferredBinanceBase
+    ? [preferredBinanceBase, ...BINANCE_BASES.filter((b) => b !== preferredBinanceBase)]
+    : BINANCE_BASES;
+
   let lastError = null;
-  for (const base of BINANCE_BASES) {
+  for (const base of orderedBases) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 12000);
       const res = await fetch(`${base}${endpointPath}`, { signal: controller.signal });
       clearTimeout(timeout);
       if (!res.ok) {
+        if (res.status === 451 && base === preferredBinanceBase) {
+          preferredBinanceBase = null;
+        }
         lastError = new Error(`${base}${endpointPath} -> HTTP ${res.status}`);
         continue;
       }
+      preferredBinanceBase = base;
       return await res.json();
     } catch (err) {
+      if (base === preferredBinanceBase) {
+        preferredBinanceBase = null;
+      }
       lastError = err;
     }
   }
