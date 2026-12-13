@@ -14,7 +14,7 @@ interface AnalyticsProps {
 }
 
 export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) => {
-  const { getPriceData, pushSignalForCoin } = useSignalSync();
+  const { getPriceData } = useSignalSync();
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -289,10 +289,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                         <span>⚡ ACSB AUTO-SIGNAL GENERATED ({coin.score}% ≥ 65%)</span>
                       </span>
                       <button
-                        onClick={() => {
-                          pushSignalForCoin(coin, Date.now(), 'SCANNER');
-                          setCurrentScreen('signals');
-                        }}
+                        onClick={() => setCurrentScreen('signals')}
                         className="underline text-[10px] font-bold hover:text-white flex items-center gap-0.5 cursor-pointer"
                       >
                         <span>View Signal</span>
@@ -341,12 +338,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                   </div>
 
                   <button
-                    onClick={() => {
-                      if (isTriggered) {
-                        pushSignalForCoin(coin, Date.now(), 'SCANNER');
-                      }
-                      setCurrentScreen('signals');
-                    }}
+                    onClick={() => setCurrentScreen('signals')}
                     className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer"
                     title="View Signals"
                   >

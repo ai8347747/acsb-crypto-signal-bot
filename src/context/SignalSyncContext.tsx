@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { TOP_50_SCANNED_COINS, ScannedCoin, generateSignalForCoin, AcsbSignal, computeSignalRiskMetrics } from '../data/scannerData';
-import { useBinancePrices, PriceTick, calibrateToRealMarket } from '../hooks/useBinancePrices';
+import { ScannedCoin, AcsbSignal, computeSignalRiskMetrics } from '../data/scannerData';
+import { useBinancePrices, PriceTick } from '../hooks/useBinancePrices';
 import {
   verifyAndTestTelegramConnection,
   sendTelegramHtmlMessage,
@@ -19,6 +19,9 @@ export type SyncedTradeStatus =
   | 'TP3 HIT ✅'
   | 'TP4 HIT ✅'
   | 'TP5 HIT ✅'
+  | 'TP6 HIT ✅'
+  | 'TP7 HIT ✅'
+  | 'TP8 HIT ✅'
   | 'STOPPED OUT';
 
 export interface SyncedTargetLevel {
@@ -45,26 +48,27 @@ export interface SyncedSignalItem {
   stopLossFormatted: string;
   stopLossDetail: string;
   targets: SyncedTargetLevel[]; // Multi-level TP1 to TP5
-  extraTargets: Array<{ targetNum: number; price: string; roi: string }>; // TP6-TP8 for full ACSB card
-  margin: number;       // Default simulated margin ($50.00)
+  extraTargets: Array<{ targetNum: number; price: string; roi: string; hit?: boolean }>; // TP6-TP8
+  margin: number;
   marginLabel: string;
   positionSizeLabel: string;
   riskReward: string;
   score: number;
   analysisSentiment: 'Bullish' | 'Bearish';
+  reasonBreakdown?: string;
   exchange: string;
   timeframe: string;
-  createdAtMs: number;  // Exact timestamp when signal entered Signals tab
-  trackingStartedAtMs: number; // Timestamp from which live/1m klines high/low tracking starts
+  createdAtMs: number;
+  trackingStartedAtMs: number;
   highestPriceSinceSignal: number;
   lowestPriceSinceSignal: number;
   status: SyncedTradeStatus;
-  highestTpHit: number; // 0..5
+  highestTpHit: number;
   stoppedOut: boolean;
   stoppedOutAt?: number;
   stoppedOutRoiPct?: number;
-  anchoredToLive: boolean; // True once entry/targets are anchored to live Binance price
-  source: 'ACSB_AUTO' | 'SCANNER' | 'SIMULATED';
+  anchoredToLive: boolean;
+  source: 'GITHUB_BOT';
 }
 
 export interface TelegramFeedPost {
@@ -86,6 +90,10 @@ export type TelegramConnectionStatus = 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
 
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
+  isSyncingGitHub: boolean;
+  lastGitHubSyncAt: string | null;
+  gitHubSyncError: string | null;
+  syncFromGitHub: (forceReplace?: boolean) => Promise<number>;
   telegramFeed: TelegramFeedPost[];
   telegramBotToken: string;
   setTelegramBotToken: (token: string) => void;
@@ -110,14 +118,24 @@ interface SignalSyncContextValue {
   getLivePrice: (coinOrPair: string) => number;
   getPriceData: (coinOrPair: string) => PriceTick | undefined;
   refetchNow: () => Promise<void>;
-  pushSignalForCoin: (coin: ScannedCoin, customTimestampMs?: number, source?: 'ACSB_AUTO' | 'SCANNER' | 'SIMULATED') => SyncedSignalItem;
-  receiveNextLiveSignal: () => SyncedSignalItem;
+  pushSignalForCoin: (coin: ScannedCoin, customTimestampMs?: number, source?: string) => SyncedSignalItem | null;
+  receiveNextLiveSignal: () => Promise<number>;
   removeSyncedSignal: (id: string) => void;
-  resetSyncedSignals: () => void;
+  resetSyncedSignals: () => Promise<number>;
   toAcsbSignalFormat: (sig: SyncedSignalItem) => AcsbSignal;
 }
 
-const STORAGE_SIGNALS_KEY = 'acsb_synced_signals_v3';
+const GITHUB_SIGNALS_STATE_URL =
+  'https://raw.githubusercontent.com/ai8347747/acsb-crypto-signal-bot/main/data/signals-state.json';
+
+const LEGACY_SIGNAL_STORAGE_KEYS = [
+  'acsb_synced_signals_v1',
+  'acsb_synced_signals_v2',
+  'acsb_synced_signals_v3',
+  'acsb_signals',
+  'signals'
+];
+
 const STORAGE_TG_FEED_KEY = 'acsb_synced_tg_feed_v3';
 const STORAGE_TG_BOT_TOKEN_KEY = 'acsb_tg_bot_token_v1';
 const STORAGE_TG_CHANNEL_KEY = 'acsb_tg_channel_v2';
@@ -126,7 +144,6 @@ const STORAGE_TG_BOT_USER_KEY = 'acsb_tg_bot_username_v1';
 const STORAGE_TG_AUTO_SIGNALS_KEY = 'acsb_tg_auto_signals_v1';
 const STORAGE_TG_AUTO_TPSL_KEY = 'acsb_tg_auto_tpsl_v1';
 const STORAGE_TG_RISK_METRICS_KEY = 'acsb_tg_risk_metrics_v1';
-const DEFAULT_SIMULATED_MARGIN = 50.0;
 
 // Exact individual target / stop-loss ROI % formula:
 // LONG:  ((targetPrice - entryPrice) / entryPrice) * leverage * 100
@@ -149,6 +166,7 @@ export function computeLevelRoiPct(
 
 // Format price dynamically based on magnitude
 export function formatDynamicPrice(p: number): string {
+  if (!Number.isFinite(p) || p <= 0) return '0.00';
   if (p >= 1000) {
     return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   } else if (p >= 1) {
@@ -158,22 +176,6 @@ export function formatDynamicPrice(p: number): string {
   } else {
     return p.toFixed(7);
   }
-}
-
-// Parse numbers cleanly from strings like "64,150.00" or "$0.07722"
-function parsePriceNum(val: string): number {
-  const cleaned = val.replace(/[^0-9.]/g, '');
-  const parsed = parseFloat(cleaned);
-  return isNaN(parsed) ? 0 : parsed;
-}
-
-// Parse midpoint from entryRange like "64,150.00 - 64,550.00"
-function parseEntryMidpoint(rangeStr: string): number {
-  const parts = rangeStr.split('-').map(p => parsePriceNum(p.trim())).filter(n => n > 0);
-  if (parts.length >= 2) {
-    return (parts[0] + parts[1]) / 2;
-  }
-  return parts[0] || 0;
 }
 
 // Live Elapsed Period Formatter (e.g., "2 days 4 hours", "15m 30s", "42s")
@@ -196,208 +198,14 @@ export function formatElapsedPeriod(createdAtMs: number, nowMs: number = Date.no
   return `${seconds}s`;
 }
 
-// Build a SyncedSignalItem from an AcsbSignal + optional live reference price
-function buildSyncedSignalFromAcsb(
-  acsb: AcsbSignal,
-  options: {
-    createdAtMs: number;
-    anchorPrice?: number;
-    timeframe?: string;
-    source?: 'ACSB_AUTO' | 'SCANNER' | 'SIMULATED';
-    anchoredToLive?: boolean;
+function clearLegacySignalStorage() {
+  try {
+    for (const key of LEGACY_SIGNAL_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors
   }
-): SyncedSignalItem {
-  const normSym = acsb.coin.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-  const leverageMatch = acsb.leverage.match(/(\d+)x/i);
-  const leverageNum = leverageMatch ? parseInt(leverageMatch[1], 10) : 20;
-  const isLong = acsb.direction === 'LONG';
-  const margin = DEFAULT_SIMULATED_MARGIN;
-  const posSize = margin * leverageNum;
-
-  // Determine entry, SL, and TP1..TP5
-  let entryPrice = parseEntryMidpoint(acsb.entryRange);
-  let entryRange = acsb.entryRange;
-  let stopLossPrice = parsePriceNum(acsb.stopLoss);
-  let stopLossFormatted = acsb.stopLoss;
-  let stopLossDetail = acsb.stopLossDetail;
-
-  let targets: SyncedTargetLevel[] = [];
-  let extraTargets = [
-    ...(acsb.dayTradingTargets[2] ? [acsb.dayTradingTargets[2]] : []),
-    ...acsb.swingTradingTargets
-  ];
-
-  // If anchoring to a live price (for new real-time signals or initial live calibration),
-  // compute realistic Entry, SL, and TP1-TP5 around the live Binance price
-  if (options.anchorPrice && options.anchorPrice > 0 && !acsb.coin.startsWith('KITE')) {
-    const p = options.anchorPrice;
-    // Slight favorable offset (~0.25%) so fresh live signals start smoothly inside/near entry
-    entryPrice = isLong ? p * 0.9975 : p * 1.0025;
-    const bandLow = isLong ? entryPrice * 0.9975 : entryPrice * 1.0025;
-    const bandHigh = isLong ? entryPrice * 1.0025 : entryPrice * 0.9975;
-    entryRange = isLong
-      ? `${formatDynamicPrice(bandLow)} - ${formatDynamicPrice(bandHigh)}`
-      : `${formatDynamicPrice(bandHigh)} - ${formatDynamicPrice(bandLow)}`;
-
-    stopLossPrice = isLong ? entryPrice * 0.978 : entryPrice * 1.022;
-    stopLossFormatted = formatDynamicPrice(stopLossPrice);
-
-    // 5 multi-level targets: +0.60%, +1.25%, +2.20%, +3.80%, +6.00%
-    const targetMoves = [0.006, 0.0125, 0.022, 0.038, 0.06];
-    targets = targetMoves.map((move, idx) => {
-      const tpPrice = isLong ? entryPrice * (1 + move) : entryPrice * (1 - move);
-      const expectedRoiPct = computeLevelRoiPct(acsb.direction, entryPrice, tpPrice, leverageNum);
-      return {
-        level: idx + 1,
-        label: `TP${idx + 1}`,
-        price: tpPrice,
-        priceFormatted: formatDynamicPrice(tpPrice),
-        expectedRoiPct,
-        hit: false
-      };
-    });
-
-    const extraMoves = [0.085, 0.12, 0.16];
-    extraTargets = extraMoves.map((move, idx) => {
-      const tpPrice = isLong ? entryPrice * (1 + move) : entryPrice * (1 - move);
-      const extraRoiPct = computeLevelRoiPct(acsb.direction, entryPrice, tpPrice, leverageNum);
-      return {
-        targetNum: idx + 6,
-        price: formatDynamicPrice(tpPrice),
-        roi: `+${extraRoiPct.toFixed(1)}% ROI`
-      };
-    });
-  } else {
-    // Use exact ACSB levels (TP1-TP3 from Scalping, TP4-TP5 from Day Trading)
-    const rawFive = [
-      ...acsb.scalpingTargets.slice(0, 3),
-      ...acsb.dayTradingTargets.slice(0, 2)
-    ];
-    targets = rawFive.map((t, idx) => {
-      const tpPrice = parsePriceNum(t.price);
-      const expectedRoiPct = computeLevelRoiPct(acsb.direction, entryPrice, tpPrice, leverageNum);
-      return {
-        level: idx + 1,
-        label: `TP${idx + 1}`,
-        price: tpPrice,
-        priceFormatted: t.price,
-        expectedRoiPct,
-        hit: false
-      };
-    });
-  }
-
-  const tp3Price = targets[2]?.price || entryPrice;
-  const riskMetrics = computeSignalRiskMetrics({
-    avgEntry: entryPrice,
-    stoplossPrice: stopLossPrice,
-    tp3Price,
-    leverageNum,
-    positionSizeUsd: posSize
-  });
-  stopLossDetail = riskMetrics.stopLossDetail;
-
-  const uniqueSuffix = options.source && options.source !== 'ACSB_AUTO'
-    ? `${options.createdAtMs}-${Math.random().toString(36).slice(2, 6)}`
-    : 'sync';
-
-  const initRefPrice = options.anchorPrice && options.anchorPrice > 0 ? options.anchorPrice : entryPrice;
-
-  return {
-    id: `${acsb.id}-${uniqueSuffix}`,
-    symbol: normSym,
-    pair: acsb.coin,
-    direction: acsb.direction,
-    leverageNum,
-    leverageLabel: acsb.leverage,
-    entryPrice,
-    entryRange,
-    stopLossPrice,
-    stopLossFormatted,
-    stopLossDetail,
-    targets,
-    extraTargets,
-    margin,
-    marginLabel: `$${margin.toFixed(2)} (Simulated 20x)`,
-    positionSizeLabel: riskMetrics.positionSizeLabel,
-    riskReward: riskMetrics.riskRewardLabel,
-    score: acsb.score,
-    analysisSentiment: acsb.analysisSentiment,
-    exchange: acsb.exchange,
-    timeframe: options.timeframe || (acsb.score >= 88 ? '4H' : acsb.score >= 80 ? '1H' : '15m'),
-    createdAtMs: options.createdAtMs,
-    trackingStartedAtMs: options.createdAtMs,
-    highestPriceSinceSignal: initRefPrice,
-    lowestPriceSinceSignal: initRefPrice,
-    status: 'MONITORING',
-    highestTpHit: 0,
-    stoppedOut: false,
-    anchoredToLive: Boolean(options.anchoredToLive) || acsb.coin.startsWith('KITE'),
-    source: options.source || 'ACSB_AUTO'
-  };
-}
-
-// Seed initial active signals from TOP_50_SCANNED_COINS (top >=65% high-confidence setups)
-const INITIAL_COIN_SYMBOLS = ['KITE', 'BTC', 'ETH', 'SOL', 'BNB', 'SUI', 'PEPE', 'LINK', 'NEAR', 'XRP', 'ATOM', 'AVAX'];
-
-function createInitialSyncedSignals(): SyncedSignalItem[] {
-  const now = Date.now();
-  // Staggered realistic start times so user sees both fresh ("4m 18s", "15m 30s") and longer ("2 days 4 hours") periods
-  const staggeredOffsetsMs = [
-    15 * 60 * 1000 + 30 * 1000,                  // 15m 30s
-    (2 * 86400 + 4 * 3600 + 12 * 60) * 1000,     // 2 days 4 hours
-    (3 * 3600 + 18 * 60 + 42) * 1000,            // 3h 18m 42s
-    (48 * 60 + 15) * 1000,                       // 48m 15s
-    (1 * 86400 + 6 * 3600) * 1000,               // 1 day 6 hours
-    (12 * 60 + 45) * 1000,                       // 12m 45s
-    (26 * 60 + 10) * 1000,                       // 26m 10s
-    (1 * 3600 + 5 * 60) * 1000,                  // 1h 05m
-    (52 * 60 + 20) * 1000,                       // 52m 20s
-    (4 * 3600 + 22 * 60) * 1000,                 // 4h 22m
-    (35 * 60 + 5) * 1000,                        // 35m 05s
-    (19 * 60 + 50) * 1000                        // 19m 50s
-  ];
-
-  const initialCoins = INITIAL_COIN_SYMBOLS
-    .map(sym => TOP_50_SCANNED_COINS.find(c => c.symbol === sym))
-    .filter((c): c is ScannedCoin => Boolean(c));
-
-  return initialCoins.map((coin, index) => {
-    const acsb = generateSignalForCoin(coin);
-    const createdAtMs = now - (staggeredOffsetsMs[index] || (index + 1) * 15 * 60 * 1000);
-    return buildSyncedSignalFromAcsb(acsb, {
-      createdAtMs,
-      source: 'ACSB_AUTO',
-      anchoredToLive: coin.symbol === 'KITE'
-    });
-  });
-}
-
-const INITIAL_TELEGRAM_FEED: TelegramFeedPost[] = [];
-
-function isValidSyncedSignal(item: unknown): item is SyncedSignalItem {
-  if (!item || typeof item !== 'object') return false;
-  const s = item as Record<string, unknown>;
-  return (
-    typeof s.id === 'string' &&
-    typeof s.symbol === 'string' &&
-    typeof s.pair === 'string' &&
-    (s.direction === 'LONG' || s.direction === 'SHORT') &&
-    typeof s.entryPrice === 'number' && !isNaN(s.entryPrice) && s.entryPrice > 0 &&
-    typeof s.stopLossPrice === 'number' && !isNaN(s.stopLossPrice) &&
-    typeof s.leverageNum === 'number' && s.leverageNum > 0 &&
-    typeof s.margin === 'number' && s.margin > 0 &&
-    typeof s.createdAtMs === 'number' && !isNaN(s.createdAtMs) &&
-    typeof s.trackingStartedAtMs === 'number' && !isNaN(s.trackingStartedAtMs) &&
-    typeof s.highestPriceSinceSignal === 'number' && !isNaN(s.highestPriceSinceSignal) &&
-    typeof s.lowestPriceSinceSignal === 'number' && !isNaN(s.lowestPriceSinceSignal) &&
-    Array.isArray(s.targets) &&
-    s.targets.length === 5 &&
-    s.targets.every(
-      (t: unknown) =>
-        Boolean(t && typeof t === 'object' && typeof (t as Record<string, unknown>).price === 'number' && typeof (t as Record<string, unknown>).level === 'number')
-    )
-  );
 }
 
 function isValidTelegramPost(item: unknown): item is TelegramFeedPost {
@@ -417,26 +225,150 @@ function readBoolStorage(key: string, defaultVal: boolean): boolean {
   return defaultVal;
 }
 
+function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignalItem | null {
+  if (
+    typeof raw.id !== 'string' ||
+    typeof raw.symbol !== 'string' ||
+    typeof raw.pair !== 'string' ||
+    (raw.direction !== 'LONG' && raw.direction !== 'SHORT') ||
+    typeof raw.entryPrice !== 'number' ||
+    raw.entryPrice <= 0 ||
+    typeof raw.stopLossPrice !== 'number' ||
+    raw.stopLossPrice <= 0 ||
+    !Array.isArray(raw.targets) ||
+    raw.targets.length === 0
+  ) {
+    return null;
+  }
+
+  const direction = raw.direction;
+  const leverageNum = typeof raw.leverageNum === 'number' && raw.leverageNum > 0 ? raw.leverageNum : 20;
+  const margin = typeof raw.margin === 'number' && raw.margin > 0 ? raw.margin : 50;
+  const entryPrice = raw.entryPrice;
+  const stopLossPrice = raw.stopLossPrice;
+
+  const rawTargets = raw.targets as Array<Record<string, unknown>>;
+  const fiveTargets: SyncedTargetLevel[] = rawTargets.slice(0, 5).map((t, idx) => {
+    const level = typeof t.level === 'number' ? t.level : idx + 1;
+    const price = typeof t.price === 'number' ? t.price : entryPrice;
+    const priceFormatted =
+      typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(price);
+    const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, price, leverageNum);
+    const hit = Boolean(t.hit);
+    const hitAt = typeof t.hitAtMs === 'number' ? t.hitAtMs : typeof t.hitAt === 'number' ? t.hitAt : undefined;
+    return {
+      level,
+      label: typeof t.label === 'string' ? t.label : `TP${level}`,
+      price,
+      priceFormatted,
+      expectedRoiPct,
+      hit,
+      hitAt,
+      hitRoiPct: hit ? expectedRoiPct : undefined
+    };
+  });
+
+  const extraTargets = rawTargets.slice(5, 8).map((t, idx) => {
+    const level = typeof t.level === 'number' ? t.level : idx + 6;
+    const price = typeof t.price === 'number' ? t.price : entryPrice;
+    const priceFormatted =
+      typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(price);
+    const roiPct = computeLevelRoiPct(direction, entryPrice, price, leverageNum);
+    return {
+      targetNum: level,
+      price: priceFormatted,
+      roi: `+${roiPct.toFixed(1)}% ROI`,
+      hit: Boolean(t.hit)
+    };
+  });
+
+  const tp3Price = fiveTargets[2]?.price || entryPrice;
+  const riskMetrics = computeSignalRiskMetrics({
+    avgEntry: entryPrice,
+    stoplossPrice: stopLossPrice,
+    tp3Price,
+    leverageNum,
+    positionSizeUsd: margin * leverageNum
+  });
+
+  const createdAtMs = typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now();
+  const lastCheckedAtMs = typeof raw.lastCheckedAtMs === 'number' ? raw.lastCheckedAtMs : createdAtMs;
+  const highestPriceSinceSignal =
+    typeof raw.highestPriceSinceSignal === 'number' && raw.highestPriceSinceSignal > 0
+      ? raw.highestPriceSinceSignal
+      : entryPrice;
+  const lowestPriceSinceSignal =
+    typeof raw.lowestPriceSinceSignal === 'number' && raw.lowestPriceSinceSignal > 0
+      ? raw.lowestPriceSinceSignal
+      : entryPrice;
+
+  const highestTpHit = typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0;
+  const stoppedOut = Boolean(raw.stoppedOut);
+  const stoppedOutAt =
+    typeof raw.stoppedOutAtMs === 'number'
+      ? raw.stoppedOutAtMs
+      : typeof raw.stoppedOutAt === 'number'
+      ? raw.stoppedOutAt
+      : undefined;
+
+  const status: SyncedTradeStatus = stoppedOut
+    ? 'STOPPED OUT'
+    : highestTpHit > 0
+    ? (`TP${highestTpHit} HIT ✅` as SyncedTradeStatus)
+    : 'MONITORING';
+
+  return {
+    id: raw.id,
+    symbol: raw.symbol.toUpperCase(),
+    pair: raw.pair,
+    direction,
+    leverageNum,
+    leverageLabel: typeof raw.leverageLabel === 'string' ? raw.leverageLabel : `Cross ${leverageNum}x`,
+    entryPrice,
+    entryRange: typeof raw.entryRange === 'string' ? raw.entryRange : formatDynamicPrice(entryPrice),
+    stopLossPrice,
+    stopLossFormatted:
+      typeof raw.stopLossFormatted === 'string' ? raw.stopLossFormatted : formatDynamicPrice(stopLossPrice),
+    stopLossDetail: riskMetrics.stopLossDetail,
+    targets: fiveTargets,
+    extraTargets,
+    margin,
+    marginLabel: typeof raw.marginLabel === 'string' ? raw.marginLabel : `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
+    positionSizeLabel: riskMetrics.positionSizeLabel,
+    riskReward: riskMetrics.riskRewardLabel,
+    score: typeof raw.score === 'number' ? raw.score : 75,
+    analysisSentiment:
+      raw.analysisSentiment === 'Bearish' || direction === 'SHORT' ? 'Bearish' : 'Bullish',
+    reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
+    exchange: typeof raw.exchange === 'string' ? raw.exchange : 'Binance / Bybit / OKX',
+    timeframe: typeof raw.timeframe === 'string' ? raw.timeframe : '1H',
+    createdAtMs,
+    trackingStartedAtMs: Math.max(createdAtMs, lastCheckedAtMs),
+    highestPriceSinceSignal,
+    lowestPriceSinceSignal,
+    status,
+    highestTpHit,
+    stoppedOut,
+    stoppedOutAt,
+    stoppedOutRoiPct: stoppedOut
+      ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
+      : undefined,
+    anchoredToLive: true,
+    source: 'GITHUB_BOT'
+  };
+}
+
 const SignalSyncContext = createContext<SignalSyncContextValue | undefined>(undefined);
 
 export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  // Never load stale signals from localStorage — start empty and hydrate strictly from GitHub signals-state.json
   const [syncedSignals, setSyncedSignals] = useState<SyncedSignalItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_SIGNALS_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const valid = parsed.filter(isValidSyncedSignal);
-          if (valid.length > 0) {
-            return valid;
-          }
-        }
-      }
-    } catch {
-      // Ignore storage read error
-    }
-    return createInitialSyncedSignals();
+    clearLegacySignalStorage();
+    return [];
   });
+  const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(true);
+  const [lastGitHubSyncAt, setLastGitHubSyncAt] = useState<string | null>(null);
+  const [gitHubSyncError, setGitHubSyncError] = useState<string | null>(null);
 
   const [telegramFeed, setTelegramFeed] = useState<TelegramFeedPost[]>(() => {
     try {
@@ -450,7 +382,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch {
       // Ignore storage read error
     }
-    return INITIAL_TELEGRAM_FEED;
+    return [];
   });
 
   const [telegramBotToken, setTelegramBotTokenState] = useState<string>(() => {
@@ -564,7 +496,108 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Collect all symbols from syncedSignals + Spot Holdings / Market Overview
+  // Fetch active signals strictly from GitHub data/signals-state.json
+  const syncFromGitHub = useCallback(async (forceReplace = false): Promise<number> => {
+    setIsSyncingGitHub(true);
+    try {
+      const url = `${GITHUB_SIGNALS_STATE_URL}?t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`GitHub returned HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const rawActive = Array.isArray(data?.activeSignals) ? data.activeSignals : [];
+      const mapped: SyncedSignalItem[] = rawActive
+        .map((item: unknown) =>
+          item && typeof item === 'object' ? mapGitHubSignalToSyncedItem(item as Record<string, unknown>) : null
+        )
+        .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
+
+      // Prevent already-hit TP/SL alerts from GitHub from firing duplicate browser alerts
+      mapped.forEach(sig => {
+        if (sig.stoppedOut) {
+          sentAlertsRef.current.add(`${sig.id}-SL`);
+        }
+        sig.targets.forEach(t => {
+          if (t.hit) {
+            sentAlertsRef.current.add(`${sig.id}-TP${t.level}`);
+          }
+        });
+      });
+
+      if (forceReplace) {
+        klinesCheckedRef.current.clear();
+        setSyncedSignals(mapped);
+      } else {
+        setSyncedSignals(prev => {
+          const prevById = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
+          return mapped.map(gh => {
+            const existing = prevById.get(gh.id);
+            if (!existing) return gh;
+
+            // Merge live WebSocket progress detected in the browser since the last 5-min GitHub run
+            const mergedHigh = Math.max(gh.highestPriceSinceSignal, existing.highestPriceSinceSignal);
+            const mergedLow = Math.min(gh.lowestPriceSinceSignal, existing.lowestPriceSinceSignal);
+            let highestHit = gh.highestTpHit;
+            const mergedTargets = gh.targets.map((t, idx) => {
+              const exT = existing.targets[idx];
+              const isHit = t.hit || Boolean(exT?.hit);
+              if (isHit && t.level > highestHit) {
+                highestHit = t.level;
+              }
+              return {
+                ...t,
+                hit: isHit,
+                hitAt: t.hitAt || exT?.hitAt,
+                hitRoiPct: t.hitRoiPct ?? exT?.hitRoiPct
+              };
+            });
+            const stopped = gh.stoppedOut || existing.stoppedOut;
+            const status: SyncedTradeStatus = stopped
+              ? 'STOPPED OUT'
+              : highestHit > 0
+              ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
+              : 'MONITORING';
+
+            return {
+              ...gh,
+              highestPriceSinceSignal: mergedHigh,
+              lowestPriceSinceSignal: mergedLow,
+              targets: mergedTargets,
+              highestTpHit: highestHit,
+              stoppedOut: stopped,
+              stoppedOutAt: gh.stoppedOutAt || existing.stoppedOutAt,
+              stoppedOutRoiPct: gh.stoppedOutRoiPct ?? existing.stoppedOutRoiPct,
+              status
+            };
+          });
+        });
+      }
+
+      setLastGitHubSyncAt(typeof data?.lastRunAt === 'string' ? data.lastRunAt : new Date().toISOString());
+      setGitHubSyncError(null);
+      return mapped.length;
+    } catch (err: any) {
+      setGitHubSyncError(err?.message || 'Failed to load GitHub signals-state.json');
+      return 0;
+    } finally {
+      setIsSyncingGitHub(false);
+    }
+  }, []);
+
+  // Clear old cached localStorage signal keys, fetch immediately on app open, and poll every 30s
+  useEffect(() => {
+    clearLegacySignalStorage();
+    syncFromGitHub(true);
+
+    const pollTimer = setInterval(() => {
+      syncFromGitHub(false);
+    }, 30_000);
+
+    return () => clearInterval(pollTimer);
+  }, [syncFromGitHub]);
+
+  // Collect all symbols from GitHub syncedSignals + Spot Holdings / Market Overview
   const trackedSymbols = useMemo(() => {
     const syms = new Set<string>(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT']);
     syncedSignals.forEach(s => syms.add(s.symbol));
@@ -582,15 +615,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     refetchNow
   } = useBinancePrices(trackedSymbols);
 
-  // Persist syncedSignals & telegramFeed to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SIGNALS_KEY, JSON.stringify(syncedSignals));
-    } catch {
-      // Ignore quota errors
-    }
-  }, [syncedSignals]);
-
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_TG_FEED_KEY, JSON.stringify(telegramFeed));
@@ -599,7 +623,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, [telegramFeed]);
 
-  // Helper to convert any SyncedSignalItem into the ACSB format (moved before pushSignalForCoin)
+  // Helper to convert any SyncedSignalItem into the ACSB format
   const toAcsbSignalFormat = useCallback((sig: SyncedSignalItem): AcsbSignal => {
     const statusMap: Record<SyncedTradeStatus, AcsbSignal['status']> = {
       'MONITORING': 'ACTIVE',
@@ -610,6 +634,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       'TP3 HIT ✅': 'TP3 HIT',
       'TP4 HIT ✅': 'TP3 HIT',
       'TP5 HIT ✅': 'TP3 HIT',
+      'TP6 HIT ✅': 'TP3 HIT',
+      'TP7 HIT ✅': 'TP3 HIT',
+      'TP8 HIT ✅': 'TP3 HIT',
       'STOPPED OUT': 'ACTIVE'
     };
 
@@ -655,14 +682,11 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, []);
 
-  // Fetch Binance 1m klines strictly AFTER trackingStartedAtMs on load for signals > 60s old
-  // so genuine TP/SL hits that occurred while the app was closed are accurately preserved
+  // Catch up 1m klines strictly AFTER trackingStartedAtMs (last GitHub bot check) for hits since last CI run
   useEffect(() => {
     const now = Date.now();
     const candidates = syncedSignals.filter(
       sig =>
-        sig.anchoredToLive &&
-        sig.symbol !== 'KITEUSDT' &&
         !sig.stoppedOut &&
         sig.highestTpHit < 5 &&
         now - sig.trackingStartedAtMs >= 60_000 &&
@@ -676,24 +700,30 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       klinesCheckedRef.current.add(sig.id);
       try {
         const directUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sig.symbol)}&interval=1m&startTime=${sig.trackingStartedAtMs}&limit=1000`;
+        const mirrorUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(sig.symbol)}&interval=1m&startTime=${sig.trackingStartedAtMs}&limit=1000`;
         let rawKlines: unknown = null;
-        try {
-          const res = await fetch(directUrl);
-          if (res.ok) {
-            rawKlines = await res.json();
+
+        for (const url of [
+          directUrl,
+          mirrorUrl,
+          `/api/binance/klines?symbol=${encodeURIComponent(sig.symbol)}&startTime=${sig.trackingStartedAtMs}&limit=1000`
+        ]) {
+          try {
+            const res = await fetch(url);
+            if (res.ok) {
+              const json = await res.json();
+              if (Array.isArray(json)) {
+                rawKlines = json;
+                break;
+              }
+            }
+          } catch {
+            // Try next endpoint
           }
-        } catch {
-          // Fallback to backend proxy
         }
-        if (!Array.isArray(rawKlines)) {
-          const proxyRes = await fetch(`/api/binance/klines?symbol=${encodeURIComponent(sig.symbol)}&startTime=${sig.trackingStartedAtMs}&limit=1000`);
-          if (proxyRes.ok) {
-            rawKlines = await proxyRes.json();
-          }
-        }
+
         if (cancelled || !Array.isArray(rawKlines)) return;
 
-        // Strictly keep 1m candles whose open time is >= trackingStartedAtMs
         const postSignalCandles = rawKlines.filter(
           (k): k is [number, string, string, string, string, string, number] =>
             Array.isArray(k) && typeof k[0] === 'number' && k[0] >= sig.trackingStartedAtMs
@@ -716,8 +746,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             const nextTargets = current.targets.map(t => ({ ...t }));
 
             for (const candle of postSignalCandles) {
-              const candleHigh = calibrateToRealMarket(current.symbol, parseFloat(candle[2]));
-              const candleLow = calibrateToRealMarket(current.symbol, parseFloat(candle[3]));
+              const candleHigh = parseFloat(candle[2]);
+              const candleLow = parseFloat(candle[3]);
               const candleCloseTime = typeof candle[6] === 'number' ? candle[6] : candle[0] + 60_000;
 
               if (!isNaN(candleHigh) && candleHigh > 0) {
@@ -727,10 +757,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 nextLow = Math.min(nextLow, candleLow);
               }
 
-              // Check SL against candle low/high if not yet stopped out
               if (!stopped) {
                 const slHitInCandle = isLong ? candleLow <= current.stopLossPrice : candleHigh >= current.stopLossPrice;
-                if (slHitInCandle && highestHit === 0) {
+                if (slHitInCandle) {
                   stopped = true;
                   stoppedAt = candleCloseTime;
                   stoppedRoi = computeLevelRoiPct(current.direction, current.entryPrice, current.stopLossPrice, current.leverageNum);
@@ -738,7 +767,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 }
               }
 
-              // Check TP1..TP5 chronologically in this candle
               for (const t of nextTargets) {
                 if (!t.hit) {
                   const tpReached = isLong ? candleHigh >= t.price : candleLow <= t.price;
@@ -774,7 +802,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           })
         );
       } catch {
-        // Silent failure if klines API temporarily unreachable; live WS continues
+        // Silent failure; live WS continues
       }
     };
 
@@ -787,9 +815,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [syncedSignals]);
 
-  // Anchor un-anchored initial signals on their first live Binance price tick,
-  // track highestPriceSinceSignal / lowestPriceSinceSignal strictly after signal creation,
-  // and continuously run multi-level TP1..TP5 & Stop Loss detection across ALL synced signals
+  // Continuously run live Binance WebSocket high/low tracking & TP1..TP5 / Stop Loss detection
   useEffect(() => {
     const now = Date.now();
     const newPosts: TelegramFeedPost[] = [];
@@ -813,72 +839,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return sig;
       }
 
-      // Step A: Anchor initial preset signals once when real Binance tick arrives
-      if (!sig.anchoredToLive && isLiveFeedReady && livePrice > 0) {
-        didChange = true;
-        const isLong = sig.direction === 'LONG';
-        const anchorEntry = isLong ? livePrice * 0.9965 : livePrice * 1.0035;
-        const bandLow = isLong ? anchorEntry * 0.9975 : anchorEntry * 1.0025;
-        const bandHigh = isLong ? anchorEntry * 1.0025 : anchorEntry * 0.9975;
-        const slPrice = isLong ? anchorEntry * 0.978 : anchorEntry * 1.022;
-        const targetMoves = [0.006, 0.0125, 0.022, 0.038, 0.06];
-        const extraMoves = [0.085, 0.12, 0.16];
-        const anchoredTargets = targetMoves.map((move, idx) => {
-          const tpPrice = isLong ? anchorEntry * (1 + move) : anchorEntry * (1 - move);
-          return {
-            level: idx + 1,
-            label: `TP${idx + 1}`,
-            price: tpPrice,
-            priceFormatted: formatDynamicPrice(tpPrice),
-            expectedRoiPct: computeLevelRoiPct(sig.direction, anchorEntry, tpPrice, sig.leverageNum),
-            hit: false
-          };
-        });
-        const tp3Price = anchoredTargets[2]?.price || anchorEntry;
-        const riskMetrics = computeSignalRiskMetrics({
-          avgEntry: anchorEntry,
-          stoplossPrice: slPrice,
-          tp3Price,
-          leverageNum: sig.leverageNum,
-          positionSizeUsd: sig.margin * sig.leverageNum
-        });
-
-        return {
-          ...sig,
-          entryPrice: anchorEntry,
-          entryRange: isLong
-            ? `${formatDynamicPrice(bandLow)} - ${formatDynamicPrice(bandHigh)}`
-            : `${formatDynamicPrice(bandHigh)} - ${formatDynamicPrice(bandLow)}`,
-          stopLossPrice: slPrice,
-          stopLossFormatted: formatDynamicPrice(slPrice),
-          stopLossDetail: riskMetrics.stopLossDetail,
-          positionSizeLabel: riskMetrics.positionSizeLabel,
-          riskReward: riskMetrics.riskRewardLabel,
-          targets: anchoredTargets,
-          extraTargets: extraMoves.map((move, idx) => {
-            const tpPrice = isLong ? anchorEntry * (1 + move) : anchorEntry * (1 - move);
-            return {
-              targetNum: idx + 6,
-              price: formatDynamicPrice(tpPrice),
-              roi: `+${computeLevelRoiPct(sig.direction, anchorEntry, tpPrice, sig.leverageNum).toFixed(1)}% ROI`
-            };
-          }),
-          trackingStartedAtMs: now,
-          highestPriceSinceSignal: livePrice,
-          lowestPriceSinceSignal: livePrice,
-          status: 'MONITORING' as SyncedTradeStatus,
-          highestTpHit: 0,
-          stoppedOut: false,
-          anchoredToLive: true
-        };
-      }
-
-      // Skip target/SL evaluation if not yet anchored, feed isn't live, or tick predates trackingStart
-      if (!sig.anchoredToLive || !isLiveFeedReady || !tick || tick.lastUpdated < sig.trackingStartedAtMs) {
+      if (!isLiveFeedReady || !tick) {
         return sig;
       }
 
-      // Skip target/SL evaluation if already stopped out or all 5 targets hit
       if (sig.stoppedOut || sig.highestTpHit >= 5) {
         return sig;
       }
@@ -890,7 +854,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nextLow = Math.min(prevLow, livePrice);
       const extremeChanged = nextHigh > prevHigh || nextLow < prevLow;
 
-      // Check Stop Loss first using tracked low (LONG) or high (SHORT) since signal creation
+      // Check Stop Loss using tracked low (LONG) or high (SHORT)
       const slTriggered = isLong ? nextLow <= sig.stopLossPrice : nextHigh >= sig.stopLossPrice;
       if (slTriggered) {
         didChange = true;
@@ -918,7 +882,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               periodText: periodStr
             })
           });
-        } else {
+        } else if (!sentAlertsRef.current.has(alertKey)) {
+          sentAlertsRef.current.add(alertKey);
           newPosts.push({
             id: `tg-${alertKey}-${now}`,
             pair: `#${sig.pair}`,
@@ -978,7 +943,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 periodText: periodStr
               })
             });
-          } else {
+          } else if (!sentAlertsRef.current.has(alertKey)) {
+            sentAlertsRef.current.add(alertKey);
             newPosts.push({
               id: `tg-${alertKey}-${now}`,
               pair: `#${sig.pair}`,
@@ -1026,7 +992,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setTelegramFeed(prev => [...newPosts, ...prev].slice(0, 30));
     }
 
-    // Dispatch real Telegram API messages for newly triggered TP/SL alerts
     if (pendingTelegramAlerts.length > 0) {
       const targetCh = normalizeTelegramChatId(connectedChannel);
       const token = telegramBotToken.trim();
@@ -1099,67 +1064,11 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setTelegramLastError(null);
   }, [persistConnectionState]);
 
-  // Push a signal from any scanned coin -> immediately appears in Signals & Portfolio tabs,
-  // and auto-forwards to connected Telegram channel if enabled
-  const pushSignalForCoin = useCallback(
-    (
-      coin: ScannedCoin,
-      customTimestampMs?: number,
-      source: 'ACSB_AUTO' | 'SCANNER' | 'SIMULATED' = 'SCANNER'
-    ): SyncedSignalItem => {
-      const now = customTimestampMs || Date.now();
-      const normSym = coin.pair.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-      const liveTick = getPriceData(normSym);
-      const livePrice = liveTick && liveTick.price > 0 ? liveTick.price : coin.rawPrice;
-      const acsb = generateSignalForCoin(coin);
-
-      const newSignal = buildSyncedSignalFromAcsb(acsb, {
-        createdAtMs: now,
-        anchorPrice: livePrice > 0 ? livePrice : coin.rawPrice,
-        source,
-        anchoredToLive: Boolean(liveTick && liveTick.source !== 'Initial') || coin.symbol === 'KITE'
-      });
-
-      const alreadyExists = source === 'SCANNER' && syncedSignals.some(s => s.symbol === normSym && !s.stoppedOut);
-      if (!alreadyExists) {
-        setSyncedSignals(prev => {
-          if (source === 'SCANNER' && prev.some(s => s.symbol === normSym && !s.stoppedOut)) {
-            return prev;
-          }
-          return [newSignal, ...prev];
-        });
-      }
-
-      // Auto-forward newly created signal via real Telegram Bot API if enabled and configured
-      if (!alreadyExists && autoForwardSignals && telegramBotToken.trim() && connectedChannel.trim()) {
-        const token = telegramBotToken.trim();
-        const targetCh = normalizeTelegramChatId(connectedChannel);
-        const formattedSig = toAcsbSignalFormat(newSignal);
-        const html = formatTelegramSignalHtml(formattedSig, { includeRiskMetrics });
-
-        sendTelegramHtmlMessage(token, targetCh, html).then((res) => {
-          const entryLog: TelegramFeedPost = {
-            id: `tg-entry-${newSignal.id}`,
-            pair: `#${newSignal.pair}`,
-            message: `#${newSignal.pair} (${newSignal.direction} ${newSignal.leverageNum}x) Auto-Forwarded`,
-            profitText: `Entry: $${formatDynamicPrice(newSignal.entryPrice)} • TP1: $${newSignal.targets[0]?.priceFormatted}`,
-            periodText: res.ok ? `Sent to ${res.chatUsername || targetCh}` : `Error: ${res.error}`,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            type: 'ENTRY',
-            channel: res.chatUsername || targetCh,
-            deliveryStatus: res.ok ? 'Delivered' : 'Error',
-            errorMessage: res.error,
-            messageId: res.messageId,
-            latencyMs: res.latencyMs
-          };
-          setTelegramFeed(prev => [entryLog, ...prev].slice(0, 30));
-        });
-      }
-
-      return newSignal;
-    },
-    [syncedSignals, getPriceData, autoForwardSignals, telegramBotToken, connectedChannel, includeRiskMetrics, toAcsbSignalFormat]
-  );
+  // No-op stub for interface compatibility (frontend never generates independent signals)
+  const pushSignalForCoin = useCallback((): SyncedSignalItem | null => {
+    syncFromGitHub(false);
+    return null;
+  }, [syncFromGitHub]);
 
   // Manual Telegram Broadcast from Signals screen -> sends real message via Telegram Bot API
   const broadcastSignalToTelegram = useCallback(
@@ -1190,28 +1099,25 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     [telegramBotToken, connectedChannel, includeRiskMetrics]
   );
 
-  // Rotate through remaining >=65% high-confidence scanner coins to simulate receiving a new live signal
-  const receiveNextLiveSignal = useCallback((): SyncedSignalItem => {
-    const existingSymbols = new Set(syncedSignals.map(s => s.symbol));
-    const candidates = TOP_50_SCANNED_COINS.filter(c => c.score >= 65);
-    const unseen = candidates.find(c => !existingSymbols.has(`${c.symbol}USDT`));
-    const chosenCoin = unseen || candidates[Math.floor(Math.random() * Math.min(candidates.length, 15))];
-    return pushSignalForCoin(chosenCoin, Date.now(), 'SIMULATED');
-  }, [syncedSignals, pushSignalForCoin]);
+  const receiveNextLiveSignal = useCallback((): Promise<number> => {
+    return syncFromGitHub(true);
+  }, [syncFromGitHub]);
 
   const removeSyncedSignal = useCallback((id: string) => {
     setSyncedSignals(prev => prev.filter(s => s.id !== id));
   }, []);
 
-  const resetSyncedSignals = useCallback(() => {
+  const resetSyncedSignals = useCallback((): Promise<number> => {
     sentAlertsRef.current.clear();
-    klinesCheckedRef.current.clear();
-    const fresh = createInitialSyncedSignals();
-    setSyncedSignals(fresh);
-  }, []);
+    return syncFromGitHub(true);
+  }, [syncFromGitHub]);
 
   const value: SignalSyncContextValue = {
     syncedSignals,
+    isSyncingGitHub,
+    lastGitHubSyncAt,
+    gitHubSyncError,
+    syncFromGitHub,
     telegramFeed,
     telegramBotToken,
     setTelegramBotToken,

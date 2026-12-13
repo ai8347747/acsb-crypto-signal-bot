@@ -18,6 +18,8 @@ interface PortfolioProps {
 export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) => {
   const {
     syncedSignals,
+    isSyncingGitHub,
+    gitHubSyncError,
     isConnected,
     isWebSocketActive,
     pollError,
@@ -37,10 +39,11 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
     return () => clearInterval(interval);
   }, []);
 
-  // Compute live signals PnL & exact ROI math from syncedSignals + real-time Binance prices
+  // Compute live signals PnL & exact ROI math from GitHub syncedSignals + real-time Binance prices
   const computedSignals = useMemo(() => {
     return syncedSignals.map(sig => {
-      const livePrice = getLivePrice(sig.symbol);
+      const rawLive = getLivePrice(sig.symbol);
+      const livePrice = rawLive > 0 ? rawLive : sig.entryPrice;
       const priceData = getPriceData(sig.symbol);
       const isLong = sig.direction === 'LONG';
 
@@ -105,7 +108,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
           <h1 className="text-xl font-black tracking-tight text-white flex items-center gap-2">
             <PieChart className="w-6 h-6 text-emerald-400" /> Real-Time Portfolio
           </h1>
-          <p className="text-xs text-[#94A3B8]">Auto-Synced Signals • Binance WS & Exact ROI Math</p>
+          <p className="text-xs text-[#94A3B8]">GitHub Live Viewer • Binance WS & Exact ROI Math</p>
         </div>
 
         {/* LIVE WS Badge with Pulsing Green Dot */}
@@ -126,6 +129,22 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </div>
       </div>
 
+      {/* GitHub Sync Error Banner if raw GitHub fetch fails */}
+      {gitHubSyncError && (
+        <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-3 mb-4 flex items-center justify-between text-xs text-rose-300 z-10 relative">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>GitHub sync error: {gitHubSyncError}</span>
+          </div>
+          <button
+            onClick={() => resetSyncedSignals()}
+            className="px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 rounded-lg font-bold text-rose-200 cursor-pointer shrink-0 ml-2"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Graceful Error Banner if Binance API connection drops */}
       {pollError && !isWebSocketActive && (
         <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 mb-4 flex items-center justify-between text-xs text-amber-300 z-10 relative">
@@ -142,7 +161,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </div>
       )}
 
-      {/* Live Trade Monitor Section (All Auto-Synced Signal Cards from Signals Tab) */}
+      {/* Live Trade Monitor Section (All GitHub Active Signal Cards) */}
       <div className="space-y-3.5 z-10 relative">
         <div className="flex items-center justify-between text-xs text-[#94A3B8] px-1">
           <span className="font-bold text-slate-200 flex items-center gap-1.5">
@@ -150,20 +169,23 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
             <span>Live Trade Monitor ({computedSignals.length})</span>
           </span>
           <button
-            onClick={resetSyncedSignals}
-            className="text-[10px] text-slate-400 hover:text-white font-mono flex items-center gap-1 cursor-pointer"
-            title="Reset tracked signals to initial defaults"
+            onClick={() => resetSyncedSignals()}
+            disabled={isSyncingGitHub}
+            className="text-[10px] text-slate-300 hover:text-white font-mono flex items-center gap-1 cursor-pointer disabled:opacity-60"
+            title="Sync latest signals from GitHub signals-state.json"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset</span>
+            <RotateCcw className={`w-3 h-3 ${isSyncingGitHub ? 'animate-spin text-emerald-400' : ''}`} />
+            <span>{isSyncingGitHub ? 'Syncing...' : 'Reset / Sync'}</span>
           </button>
         </div>
 
         {computedSignals.length === 0 ? (
           <div className="bg-[#131722]/90 border border-slate-800 rounded-3xl p-6 text-center shadow-xl">
-            <div className="text-sm font-bold text-white mb-1">No Active Signals Synced</div>
+            <div className="text-sm font-bold text-white mb-1">
+              {isSyncingGitHub ? 'Syncing Signals from GitHub...' : 'No Active Signals on GitHub'}
+            </div>
             <p className="text-xs text-[#94A3B8] mb-4">
-              Generate or receive a 65%+ signal in the Signals tab to begin real-time Binance tracking.
+              Displaying active signals directly from data/signals-state.json (auto-refreshes every 30s).
             </p>
             <div className="flex items-center justify-center gap-2">
               <button
@@ -173,10 +195,10 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                 Open Signals Tab
               </button>
               <button
-                onClick={resetSyncedSignals}
+                onClick={() => resetSyncedSignals()}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
               >
-                Restore Defaults
+                Sync GitHub Now
               </button>
             </div>
           </div>
@@ -220,7 +242,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
               <div className="flex items-center justify-between text-[10px] font-mono mb-2.5 px-1">
                 <span className="text-emerald-400/90 font-semibold flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>Auto-Synced from Signals</span>
+                  <span>GitHub Bot Live Feed</span>
                 </span>
                 <span className="text-blue-300 font-bold flex items-center gap-1 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-lg">
                   <Clock className="w-3 h-3 text-blue-400" />

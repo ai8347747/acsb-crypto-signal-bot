@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Zap, Copy, Send, CheckCircle2, Search, 
-  Radio, Check, ArrowRight, X, Radar, Sparkles, PieChart, Clock
+  Radio, Check, ArrowRight, X, Radar, RefreshCw, PieChart, Clock
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { AcsbSignal, formatAcsbSignalExact } from '../data/scannerData';
@@ -16,11 +16,13 @@ interface SignalsProps {
 export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
   const {
     syncedSignals,
+    isSyncingGitHub,
+    gitHubSyncError,
+    syncFromGitHub,
     telegramBotToken,
     connectedChannel,
     broadcastSignalToTelegram,
     getLivePrice,
-    receiveNextLiveSignal,
     toAcsbSignalFormat
   } = useSignalSync();
 
@@ -57,10 +59,10 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
     return matchesFilter && matchesSearch;
   });
 
-  const handleReceiveLiveSignal = () => {
+  const handleSyncGitHub = async () => {
     setSimulationMode('ACTIVE');
-    const created = receiveNextLiveSignal();
-    setSyncToast(`${created.pair} (${created.direction} ${created.leverageNum}x) received & auto-synced to Portfolio!`);
+    const count = await syncFromGitHub(true);
+    setSyncToast(`Synced ${count} active signal${count === 1 ? '' : 's'} from GitHub signals-state.json!`);
     setTimeout(() => setSyncToast(null), 4000);
   };
 
@@ -142,26 +144,39 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
         </button>
       </div>
 
-      {/* Live Auto-Sync Banner + Receive Live Signal Trigger */}
+      {/* GitHub Live Auto-Sync Banner + Manual Sync Trigger */}
       <div className="bg-gradient-to-r from-emerald-950/40 via-[#131722] to-blue-950/40 border border-emerald-500/30 rounded-2xl p-3 mb-3 z-10 relative">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[11px] font-extrabold text-emerald-400 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>Real-Time Portfolio Auto-Sync Active</span>
+              <span>GitHub Bot Live Sync Active (30s)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] mt-0.5 leading-snug">
-              Every signal below is automatically tracked in Portfolio via live Binance WebSocket prices.
+              Pure live viewer for GitHub signals-state.json • ROI & TP/SL updated via Binance WebSocket.
             </p>
           </div>
           <button
-            onClick={handleReceiveLiveSignal}
-            className="shrink-0 py-2 px-3 rounded-xl text-[11px] font-black bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-lg shadow-emerald-500/20 flex items-center gap-1 cursor-pointer transition-all"
+            onClick={handleSyncGitHub}
+            disabled={isSyncingGitHub}
+            className="shrink-0 py-2 px-3 rounded-xl text-[11px] font-black bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-lg shadow-emerald-500/20 flex items-center gap-1 cursor-pointer transition-all disabled:opacity-60"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>+ Live Signal</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingGitHub ? 'animate-spin' : ''}`} />
+            <span>{isSyncingGitHub ? 'Syncing...' : 'Sync GitHub'}</span>
           </button>
         </div>
+
+        {gitHubSyncError && (
+          <div className="mt-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px] font-bold text-rose-300 flex items-center justify-between gap-2">
+            <span className="truncate">⚠ GitHub sync failed: {gitHubSyncError}</span>
+            <button
+              onClick={handleSyncGitHub}
+              className="underline text-white shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {syncToast && (
           <div className="mt-2.5 bg-emerald-500/20 border border-emerald-500/40 rounded-xl px-3 py-2 text-[11px] font-bold text-emerald-300 flex items-center justify-between gap-2">
@@ -227,28 +242,26 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
           </div>
 
           <h2 className="text-base font-extrabold text-white mb-2 leading-snug">
-            No High-Confidence Signals Currently.
+            {isSyncingGitHub && simulationMode === 'ACTIVE'
+              ? 'Loading Active Signals from GitHub...'
+              : 'No High-Confidence Signals Currently.'}
           </h2>
           <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
-            Waiting for a 65%+ setup...
+            Waiting for GitHub bot 65%+ setup...
           </p>
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
-              <span>● Live Monitoring: 10,000+ Pairs</span>
+              <span>● Source: data/signals-state.json</span>
               <span className="text-emerald-400">Rule: Strict 65%</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
-              <span>Highest Current Synthesis:</span>
-              <span className="text-amber-400 font-bold">64% (MATIC/USDT)</span>
+              <span>GitHub Bot Schedule:</span>
+              <span className="text-blue-400 font-bold">Every 5 Minutes (24/7)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
-              <span>Order Flow Absorption:</span>
-              <span className="text-blue-400 font-bold">Pending Confirmation</span>
-            </div>
-            <div className="flex items-center justify-between text-[10px]">
-              <span>On-Chain Whale Threshold:</span>
-              <span className="text-purple-400 font-bold">Scanning Mempool</span>
+              <span>Frontend Auto-Refresh:</span>
+              <span className="text-emerald-400 font-bold">Every 30 Seconds</span>
             </div>
           </div>
 
@@ -261,10 +274,10 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
             <button
-              onClick={() => setSimulationMode('ACTIVE')}
+              onClick={handleSyncGitHub}
               className="py-2.5 px-4 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
             >
-              Show 65%+ Signals
+              Sync GitHub Now
             </button>
           </div>
         </div>
@@ -469,12 +482,22 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen }) => {
                           ミ★ SWING TRADING ★彡
                         </div>
                         <div className="space-y-1">
-                          {sig.swingTradingTargets.map((tp) => (
-                            <div key={tp.targetNum} className="flex items-center justify-between px-2 py-0.5 rounded bg-slate-900/50">
-                              <span className="text-slate-300">Target {tp.targetNum} - {tp.price}</span>
-                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
-                            </div>
-                          ))}
+                          {sig.swingTradingTargets.map((tp) => {
+                            const extraHit = Boolean(syncedSig.extraTargets.find(et => et.targetNum === tp.targetNum)?.hit);
+                            return (
+                              <div
+                                key={tp.targetNum}
+                                className={`flex items-center justify-between px-2 py-0.5 rounded ${
+                                  extraHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
+                                }`}
+                              >
+                                <span className={extraHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
+                                  Target {tp.targetNum} - {tp.price} {extraHit ? '✅' : ''}
+                                </span>
+                                <span className="text-emerald-400 font-bold">({tp.roi})</span>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
                     )}

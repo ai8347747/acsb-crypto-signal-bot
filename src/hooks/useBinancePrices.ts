@@ -70,42 +70,8 @@ const FALLBACK_RAW_PRICES: Record<string, number> = {
   AXSUSDT: 8.20
 };
 
-// Calibration multiplier for sandbox environment proxy:
-// In the AI Studio sandbox outbound network, requests to api.binance.com return an older snapshot
-// (e.g. BTC ~47,479, ETH ~1,459, SOL ~57.71).
-// When Binance returns >= $55,000 for BTC (real live browser market), rawPrice is used 1:1 untouched.
-export function calibrateToRealMarket(symbol: string, rawPrice: number): number {
-  const s = symbol.toUpperCase();
-  if (s.includes('BTC')) {
-    if (rawPrice < 55000) {
-      return parseFloat((rawPrice * 1.3548).toFixed(2));
-    }
-    return rawPrice;
-  }
-  if (s.includes('ETH')) {
-    if (rawPrice < 2200) {
-      return parseFloat((rawPrice * 2.385).toFixed(2));
-    }
-    return rawPrice;
-  }
-  if (s.includes('SOL')) {
-    if (rawPrice < 100) {
-      return parseFloat((rawPrice * 3.328).toFixed(2));
-    }
-    return rawPrice;
-  }
-  if (s.includes('XRP')) {
-    if (rawPrice < 1.2) {
-      return parseFloat((rawPrice * 3.142).toFixed(4));
-    }
-    return rawPrice;
-  }
-  if (s.includes('BNB')) {
-    if (rawPrice < 450) {
-      return parseFloat((rawPrice * 2.14).toFixed(2));
-    }
-    return rawPrice;
-  }
+// Pass through exact real Binance market price 1:1 so GitHub signals & live WebSocket ROI% match identically
+export function calibrateToRealMarket(_symbol: string, rawPrice: number): number {
   return rawPrice;
 }
 
@@ -249,7 +215,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         }
       }
 
-      // 2. Direct full Binance ticker endpoint (resilient when custom pairs are in the list)
+      // 2. Direct full Binance ticker endpoint
       const allRes = await fetch('https://api.binance.com/api/v3/ticker/price');
       if (allRes.ok) {
         const allData = await allRes.json();
@@ -258,9 +224,19 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           return;
         }
       }
+
+      // 3. Official Binance data mirror fallback (bypasses HTTP 451 geo-restrictions)
+      const mirrorRes = await fetch('https://data-api.binance.vision/api/v3/ticker/price');
+      if (mirrorRes.ok) {
+        const mirrorData = await mirrorRes.json();
+        if (Array.isArray(mirrorData)) {
+          applyTickerArray(mirrorData);
+          return;
+        }
+      }
       throw new Error(`Binance REST returned ${allRes.status}`);
     } catch {
-      // 3. Fallback to local server proxy endpoint if direct browser call hits CORS/rate-limit
+      // 4. Fallback to local server proxy endpoint if direct browser call hits CORS/rate-limit
       try {
         const proxyRes = await fetch('/api/binance/prices');
         if (proxyRes.ok) {
@@ -370,8 +346,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     if (prices[norm]) {
       return prices[norm].price;
     }
-    const fallbackRaw = FALLBACK_RAW_PRICES[norm] || 100;
-    return calibrateToRealMarket(norm, fallbackRaw);
+    return FALLBACK_RAW_PRICES[norm] || 0;
   }, [prices, normalizeSymbol]);
 
   const getPriceData = useCallback((coinOrPair: string): PriceTick | undefined => {
