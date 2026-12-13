@@ -503,6 +503,7 @@ export async function sendTestMobileNotification(): Promise<MobileNotifyResult> 
   if (getNotificationPermissionState() === 'default') {
     await requestNotificationPermissionAndRegisterFcm();
   }
+  speakAlertText('ACSB Mobile system notifications and voice alerts are now active.');
   return showMobileSystemNotification({
     title: '🤖 ACSB Mobile Alerts Connected!',
     body: 'Real-time Signals, Entry hits, TP/SL alerts, and Whale spikes are now active on your device.',
@@ -511,3 +512,20 @@ export async function sendTestMobileNotification(): Promise<MobileNotifyResult> 
     force: true
   });
 }
+
+export function speakAlertText(text: string): void {
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      const isVoiceEnabled = localStorage.getItem('acsb_voice_alerts_enabled') !== 'false';
+      if (!isVoiceEnabled) return;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      window.speechSynthesis.speak(utterance);
+    }
+  } catch {
+    // Ignore
+  }
+}
+

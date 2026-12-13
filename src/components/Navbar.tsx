@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Zap, Bot, BarChart3, User, Bell } from 'lucide-react';
+import { Home, Zap, PieChart, BarChart3, User } from 'lucide-react';
 import { ScreenType } from '../types';
 
 interface NavbarProps {
@@ -11,7 +11,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
   const navItems = [
     { id: 'home' as ScreenType, label: 'Home', icon: Home },
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap },
-    { id: 'ai-analysis' as ScreenType, label: 'AI Bot', icon: Bot },
+    { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart },
     { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3 },
     { id: 'profile' as ScreenType, label: 'Profile', icon: User },
   ];

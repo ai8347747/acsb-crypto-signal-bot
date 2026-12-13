@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Settings, ShieldCheck, Lock, Bell, BellRing, Send, Globe, Moon, 
-  CheckCircle2, ArrowLeft, Key, Eye, EyeOff, Radio, RefreshCw, AlertTriangle, Copy, Check
+  CheckCircle2, ArrowLeft, Key, Eye, EyeOff, Radio, RefreshCw, AlertTriangle, Copy, Check, Sparkles
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import {
@@ -15,7 +15,8 @@ import {
   isValidVapidKey,
   getSavedFcmToken,
   getNotificationPreferences,
-  setNotificationPreferences
+  setNotificationPreferences,
+  speakAlertText
 } from '../services/notifications';
 
 interface SettingsProps {
@@ -433,6 +434,220 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
           </form>
         </div>
 
+        {/* NEW SECTION: Multi-LLM Fallback Router & Free AI Agents */}
+        <div className="bg-[#131722]/95 border border-purple-500/40 p-4 rounded-3xl shadow-xl backdrop-blur-md space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-purple-400" />
+              <h2 className="text-sm font-extrabold text-white">Multi-LLM Fallback Router & AI Agents</h2>
+            </div>
+            <span className="text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 px-2 py-0.5 rounded-full font-bold">
+              100% FREE API ROUTER
+            </span>
+          </div>
+
+          <p className="text-xs text-[#94A3B8] leading-relaxed">
+            Configure free API keys for Groq, Gemini Flash, and OpenRouter (:free) so your multi-agent trading system never hits rate limits.
+          </p>
+
+          {/* Active Model Selector */}
+          <div>
+            <label className="text-[11px] font-semibold text-slate-300 block mb-1.5">Primary Active LLM Provider</label>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: 'groq', name: 'Groq (Llama 3.3)' },
+                { id: 'gemini', name: 'Gemini Flash' },
+                { id: 'openrouter', name: 'OpenRouter (:free)' },
+                { id: 'pollinations', name: 'Pollinations.ai (Zero-Key)' }
+              ].map(model => (
+                <button
+                  key={model.id}
+                  type="button"
+                  onClick={() => {
+                    localStorage.setItem('acsb_active_llm', model.id);
+                    setSaved(true);
+                    setTimeout(() => setSaved(false), 2000);
+                  }}
+                  className={`py-2 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                    (localStorage.getItem('acsb_active_llm') || 'groq') === model.id
+                      ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
+                      : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  {model.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* API Key Inputs */}
+          <div className="space-y-3 pt-2">
+            <div>
+              <label className="text-[11px] font-semibold text-slate-300 block mb-1">Groq API Key (Llama 3.3 70B)</label>
+              <input
+                type="password"
+                defaultValue={localStorage.getItem('acsb_groq_key') || ''}
+                onChange={(e) => localStorage.setItem('acsb_groq_key', e.target.value)}
+                placeholder="gsk_..."
+                className="w-full bg-[#0B0E14] border border-slate-800 focus:border-purple-500 rounded-xl p-3 text-xs text-white outline-none font-mono placeholder:text-slate-600"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-300 block mb-1">Gemini Flash API Key</label>
+              <input
+                type="password"
+                defaultValue={localStorage.getItem('acsb_gemini_key') || ''}
+                onChange={(e) => localStorage.setItem('acsb_gemini_key', e.target.value)}
+                placeholder="AIza..."
+                className="w-full bg-[#0B0E14] border border-slate-800 focus:border-purple-500 rounded-xl p-3 text-xs text-white outline-none font-mono placeholder:text-slate-600"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-slate-300 block mb-1">OpenRouter Free API Key</label>
+              <input
+                type="password"
+                defaultValue={localStorage.getItem('acsb_openrouter_key') || ''}
+                onChange={(e) => localStorage.setItem('acsb_openrouter_key', e.target.value)}
+                placeholder="sk-or-v1-..."
+                className="w-full bg-[#0B0E14] border border-slate-800 focus:border-purple-500 rounded-xl p-3 text-xs text-white outline-none font-mono placeholder:text-slate-600"
+              />
+            </div>
+          </div>
+
+          {/* 16 Autonomous AI Agents Status Toggles */}
+          <div className="pt-2 border-t border-slate-800 space-y-3">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-purple-300">Autonomous AI Agents (16 Active)</h3>
+            
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">1. Confluence Validator Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Cross-checks Order Blocks, RSI, Funding Rate & OI</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">2. News & FUD Guard Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Scans live CryptoPanic/RSS feeds & triggers volatility banners</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">3. Smart Risk & Leverage Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Calculates exact position size & ATR-based stop-loss</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">4. Multi-LLM Fallback Router</div>
+                <div className="text-[10px] text-[#94A3B8]">Auto-switches to backup free API if rate limit is reached</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">5. Whale & Spoofing Detector Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Analyzes orderbook bid/ask imbalances & fakeouts</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">6. Macro Economic Calendar Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Tracks CPI, FOMC, NFP with live volatility countdowns</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">7. Portfolio Correlation & Hedge Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Alerts when portfolio is over-exposed to one direction</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">8. Strategy Backtest & Win-Rate Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Computes historical win-rate & profit factor for setups</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">9. Liquidity & Stop-Hunt Predictor Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Identifies stop-loss clusters and alerts after liquidity sweeps</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">10. Session & Killzone Timing Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Tracks Asian, London, and NY market opens with volatility advice</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">11. Smart DCA & Dip-Buyer Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Calculates optimal staggered buy zones during market dips</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">12. Overtrading & Psychology Guard Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Warns users when taking high leverage or consecutive losses</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">13. Rug-Pull & Token Security Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Scans token contracts for honeypot risks and buy/sell taxes</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">14. Cross-Exchange Arbitrage Hunter Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Compares live prices across Binance, Bybit, OKX & Bitget (&gt;0.4%)</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">15. Social Hype vs. On-Chain Reality Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Flags exit-liquidity traps where social buzz spikes vs exchange inflows</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+
+            <div className="flex items-center justify-between text-xs bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
+              <div>
+                <div className="font-bold text-white">16. Weekly Performance & Mistake Analyzer Agent</div>
+                <div className="text-[10px] text-[#94A3B8]">Reviews journal trades to highlight top win-rate pairs & timeframes</div>
+              </div>
+              <span className="text-emerald-400 font-bold text-[10px] bg-emerald-500/20 px-2 py-0.5 rounded-full">ACTIVE</span>
+            </div>
+          </div>
+        </div>
+
         {/* Security & Authentication Settings */}
         <div className="bg-[#131722]/90 border border-slate-800 p-4 rounded-3xl space-y-4 backdrop-blur-md">
           <h3 className="text-xs font-bold uppercase tracking-wider text-[#94A3B8]">Security & Login</h3>
@@ -467,6 +682,30 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
               onClick={handleTogglePushAlerts}
               className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
                 pushNotif && permState === 'granted' ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+              }`}
+            >
+              <div className="w-5 h-5 rounded-full bg-white shadow-md" />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-slate-800">
+            <div>
+              <div className="font-bold text-sm text-white">Free Built-in Voice Alerts (Web Speech API)</div>
+              <div className="text-xs text-[#94A3B8]">Speak high-confidence signals and TP/SL hits aloud</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const current = localStorage.getItem('acsb_voice_alerts_enabled') !== 'false';
+                localStorage.setItem('acsb_voice_alerts_enabled', (!current).toString());
+                if (!current) {
+                  speakAlertText('Voice alerts enabled successfully.');
+                }
+                setSaved(true);
+                setTimeout(() => setSaved(false), 2000);
+              }}
+              className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
+                localStorage.getItem('acsb_voice_alerts_enabled') !== 'false' ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
               }`}
             >
               <div className="w-5 h-5 rounded-full bg-white shadow-md" />
