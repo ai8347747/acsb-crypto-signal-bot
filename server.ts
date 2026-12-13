@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -18,6 +19,19 @@ async function startServer() {
   // Initialize Gemini API client if key exists
   const geminiApiKey = process.env.GEMINI_API_KEY || '';
   const ai = geminiApiKey ? new GoogleGenAI({ apiKey: geminiApiKey }) : null;
+
+  // Digital Asset Links for Android TWA full-screen verification
+  app.get('/.well-known/assetlinks.json', (req, res) => {
+    const prodPath = path.resolve(__dirname, 'dist', '.well-known', 'assetlinks.json');
+    const publicPath = path.resolve(__dirname, 'public', '.well-known', 'assetlinks.json');
+    const filePath = isProduction && fs.existsSync(prodPath) ? prodPath : publicPath;
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'assetlinks.json not found' });
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.sendFile(filePath);
+  });
 
   // API Routes
   app.get('/api/health', (req, res) => {
@@ -361,7 +375,7 @@ AmtolaWhale Analytics AI detects strong institutional accumulation with order bl
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    app.use(express.static(path.resolve(__dirname, 'dist'), { dotfiles: 'allow' }));
     app.get('*', (req, res) => {
       res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });

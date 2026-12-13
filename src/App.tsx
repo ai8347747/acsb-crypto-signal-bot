@@ -23,6 +23,7 @@ import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider } from './context/SignalSyncContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
 const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
 
@@ -57,6 +58,7 @@ function AppContent() {
         onContextMenu={handleContextMenu}
         className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased select-none"
       >
+        <OfflineIndicator />
         {/* Mobile container wrapper for stunning mobile UX simulation */}
         <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
           {currentScreen === 'splash' && <SplashScreen setCurrentScreen={setCurrentScreen} />}

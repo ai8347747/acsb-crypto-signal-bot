@@ -1,12 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
-  Bell, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, 
+  Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, 
   Activity, Search, Send, TrendingUp, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { MARKET_OVERVIEW } from '../data/mockData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { useAuth } from '../context/AuthContext';
+import {
+  isPushNotificationsEnabled,
+  setPushNotificationsEnabled,
+  getNotificationPermissionState,
+  requestNotificationPermissionAndRegisterFcm,
+  getNotificationHistory
+} from '../services/notifications';
 
 interface HomeProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -17,6 +24,39 @@ interface HomeProps {
 export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, setSelectedSignal }) => {
   const { getLivePrice, getPriceData, syncedSignals } = useSignalSync();
   const { user } = useAuth();
+  const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushNotificationsEnabled());
+  const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [unreadCount, setUnreadCount] = useState<number>(
+    () => getNotificationHistory().filter((n) => !n.read).length
+  );
+
+  useEffect(() => {
+    const syncNotifState = () => {
+      setPushEnabled(isPushNotificationsEnabled());
+      setPermState(getNotificationPermissionState());
+      setUnreadCount(getNotificationHistory().filter((n) => !n.read).length);
+    };
+    window.addEventListener('acsb-notification-added', syncNotifState);
+    window.addEventListener('acsb-push-pref-changed', syncNotifState);
+    return () => {
+      window.removeEventListener('acsb-notification-added', syncNotifState);
+      window.removeEventListener('acsb-push-pref-changed', syncNotifState);
+    };
+  }, []);
+
+  const handleToggleTopBellPush = async () => {
+    if (!pushEnabled || permState !== 'granted') {
+      setPushNotificationsEnabled(true);
+      setPushEnabled(true);
+      const res = await requestNotificationPermissionAndRegisterFcm();
+      setPermState(res.permission);
+    } else {
+      setPushNotificationsEnabled(false);
+      setPushEnabled(false);
+    }
+  };
   const displayName = user
     ? user.displayName || user.email?.split('@')[0] || 'ACSB Trader'
     : 'Guest Trader';
@@ -80,14 +120,42 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, 
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleTopBellPush}
+            title={
+              pushEnabled && permState === 'granted'
+                ? 'Push Alerts Enabled (Tap to mute)'
+                : 'Enable Push Alerts'
+            }
+            className={`px-2.5 h-10 rounded-2xl border flex items-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer ${
+              pushEnabled && permState === 'granted'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#111827] border-slate-800 text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            {pushEnabled && permState === 'granted' ? (
+              <BellRing className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <BellOff className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span>{pushEnabled && permState === 'granted' ? 'Alerts ON' : 'Enable Alerts'}</span>
+          </button>
+
           <button 
+            type="button"
             onClick={() => setCurrentScreen('notifications')}
             className="w-10 h-10 rounded-2xl bg-[#111827] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white relative cursor-pointer"
+            title="Notification Center"
           >
             <Bell className="w-5 h-5" />
-            <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full animate-ping" />
-            <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full" />
+            {(unreadCount > 0 || (pushEnabled && permState === 'granted')) && (
+              <>
+                <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full animate-ping" />
+                <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-400 rounded-full" />
+              </>
+            )}
           </button>
         </div>
       </div>

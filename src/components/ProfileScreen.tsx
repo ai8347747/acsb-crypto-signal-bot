@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -144,6 +145,11 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           <div className="text-[10px] text-[#94A3B8]">Signals Used</div>
           <div className="text-sm font-bold text-amber-400 mt-1">342</div>
         </div>
+      </div>
+
+      {/* Install Mobile App (PWA) */}
+      <div className="mb-4">
+        <PWAInstallButton variant="card" />
       </div>
 
       {/* Menu options */}

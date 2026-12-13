@@ -1,9 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Settings, ShieldCheck, Lock, Bell, Send, Globe, Moon, 
-  CheckCircle2, ArrowLeft, Key, Eye, EyeOff, Radio, RefreshCw, AlertTriangle
+  Settings, ShieldCheck, Lock, Bell, BellRing, Send, Globe, Moon, 
+  CheckCircle2, ArrowLeft, Key, Eye, EyeOff, Radio, RefreshCw, AlertTriangle, Copy, Check
 } from 'lucide-react';
 import { ScreenType } from '../types';
+import {
+  isPushNotificationsEnabled,
+  setPushNotificationsEnabled,
+  getNotificationPermissionState,
+  requestNotificationPermissionAndRegisterFcm,
+  sendTestMobileNotification,
+  getSavedVapidKey,
+  setSavedVapidKey,
+  isValidVapidKey,
+  getSavedFcmToken,
+  getNotificationPreferences,
+  setNotificationPreferences
+} from '../services/notifications';
 
 interface SettingsProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -11,7 +24,15 @@ interface SettingsProps {
 
 export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) => {
   const [twoFa, setTwoFa] = useState(true);
-  const [pushNotif, setPushNotif] = useState(true);
+  const [pushNotif, setPushNotif] = useState<boolean>(() => isPushNotificationsEnabled());
+  const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [vapidKeyInput, setVapidKeyInput] = useState<string>(() => getSavedVapidKey());
+  const [fcmToken, setFcmToken] = useState<string | null>(() => getSavedFcmToken());
+  const [notifFeedback, setNotifFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingNotif, setTestingNotif] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [autoTrade, setAutoTrade] = useState(false);
   const [saved, setSaved] = useState(false);
 
@@ -55,6 +76,69 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
     localStorage.removeItem('acsb_api_secret');
   };
 
+  const handleTogglePushAlerts = async () => {
+    setNotifFeedback(null);
+    if (!pushNotif || permState !== 'granted') {
+      const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
+      setPermState(res.permission);
+      if (res.permission === 'granted') {
+        setPushNotif(true);
+        setPushNotificationsEnabled(true);
+        if (res.fcmToken) setFcmToken(res.fcmToken);
+        setNotifFeedback({ ok: true, text: res.message });
+      } else {
+        setPushNotif(false);
+        setPushNotificationsEnabled(false);
+        setNotifFeedback({ ok: false, text: res.message });
+      }
+    } else {
+      setPushNotif(false);
+      setPushNotificationsEnabled(false);
+      setNotifFeedback({ ok: true, text: 'Push alerts paused on this device.' });
+    }
+  };
+
+  const handleSaveVapidAndRegister = async () => {
+    setNotifFeedback(null);
+    setSavedVapidKey(vapidKeyInput);
+    const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
+    setPermState(res.permission);
+    if (res.fcmToken) setFcmToken(res.fcmToken);
+    setNotifFeedback({ ok: res.permission === 'granted', text: res.message });
+  };
+
+  const handleTestMobileNotification = async () => {
+    setTestingNotif(true);
+    setNotifFeedback(null);
+    try {
+      const res = await sendTestMobileNotification();
+      setPermState(res.permission);
+      if (res.ok) {
+        setPushNotif(true);
+        setPushNotificationsEnabled(true);
+        setNotifFeedback({
+          ok: true,
+          text: `Mobile notification sent via ${res.via === 'service-worker' ? 'Service Worker' : 'Browser Notification'}!`
+        });
+      } else {
+        setNotifFeedback({ ok: false, text: res.error || 'Notification permission required.' });
+      }
+    } finally {
+      setTestingNotif(false);
+    }
+  };
+
+  const handleCopyFcmToken = async () => {
+    if (!fcmToken) return;
+    try {
+      await navigator.clipboard.writeText(fcmToken);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleGeneralSave = () => {
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
@@ -93,6 +177,132 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
       )}
 
       <div className="space-y-4 z-10 relative">
+        {/* Notification Settings / Push & Mobile Alerts */}
+        <div className="bg-[#131722]/95 border border-emerald-500/40 p-4 rounded-3xl shadow-xl backdrop-blur-md space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-sm font-extrabold text-white">Push & Mobile Alerts</h2>
+            </div>
+            <span
+              className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold border ${
+                permState === 'granted'
+                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                  : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {permState === 'granted' ? 'Permission Granted' : 'Permission Required'}
+            </span>
+          </div>
+
+          <p className="text-xs text-[#94A3B8]">
+            Configure which events trigger native Android status bar notifications with vibration and sound.
+          </p>
+
+          <div className="space-y-2 bg-[#0B0E14] border border-slate-800 p-3.5 rounded-2xl">
+            {[
+              { key: 'newSignal' as const, label: 'New Signal Generated (BUY / SELL)' },
+              { key: 'entryHit' as const, label: 'Entry Point Hit' },
+              { key: 'tpHit' as const, label: 'Take Profit Hit (TP1 - TP5)' },
+              { key: 'slHit' as const, label: 'Stop Loss (SL) Hit' },
+              { key: 'whaleAlerts' as const, label: 'Whale & High-Volatility Scanner Alerts' },
+              { key: 'priceSummary' as const, label: 'Price Alerts & Daily Market Summary' }
+            ].map((item) => {
+              const prefs = getNotificationPreferences();
+              const isChecked = prefs[item.key];
+              return (
+                <label
+                  key={item.key}
+                  className="flex items-center justify-between py-1.5 cursor-pointer text-xs"
+                >
+                  <span className="text-slate-300 font-medium">{item.label}</span>
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={async (e) => {
+                      const val = e.target.checked;
+                      if (val && permState !== 'granted') {
+                        const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
+                        setPermState(res.permission);
+                      }
+                      const current = getNotificationPreferences();
+                      const next = { ...current, [item.key]: val };
+                      setNotificationPreferences(next);
+                    }}
+                    className="w-4 h-4 rounded bg-[#111827] border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer"
+                  />
+                </label>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleTestMobileNotification}
+            disabled={testingNotif}
+            className="w-full py-3 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold rounded-2xl text-xs shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+          >
+            <Bell className="w-4 h-4" />
+            <span>{testingNotif ? 'Sending Notification...' : 'Send Test Mobile Notification'}</span>
+          </button>
+
+          {notifFeedback && (
+            <div
+              className={`text-xs rounded-2xl p-3 border flex items-start gap-2 ${
+                notifFeedback.ok
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+              }`}
+            >
+              {notifFeedback.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              )}
+              <span>{notifFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Firebase Cloud Messaging VAPID Key Setup */}
+          <div className="pt-2 border-t border-slate-800 space-y-2">
+            <label className="text-[11px] font-semibold text-slate-300 block">
+              Firebase Cloud Messaging (FCM) Web Push VAPID Key
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={vapidKeyInput}
+                onChange={(e) => setVapidKeyInput(e.target.value)}
+                placeholder="FCM VAPID Key"
+                className="flex-1 bg-[#0B0E14] border border-slate-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white outline-none font-mono"
+              />
+              <button
+                type="button"
+                onClick={handleSaveVapidAndRegister}
+                className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl cursor-pointer shrink-0"
+              >
+                Save
+              </button>
+            </div>
+            {fcmToken && (
+              <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] text-emerald-400 font-bold">FCM Device Token Active</div>
+                  <div className="text-[10px] text-[#94A3B8] font-mono truncate">{fcmToken}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyFcmToken}
+                  className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer shrink-0"
+                  title="Copy FCM Token"
+                >
+                  {copiedToken ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* NEW SECTION: Exchange API Key Integration (CRITICAL USER REQUIREMENT) */}
         <div className="bg-[#131722]/95 border border-blue-500/40 p-4 rounded-3xl shadow-xl backdrop-blur-md">
           <div className="flex items-center justify-between mb-2">
@@ -253,9 +463,10 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
               <div className="text-xs text-[#94A3B8]">Instant TP/SL & AI signal alerts</div>
             </div>
             <button
-              onClick={() => setPushNotif(!pushNotif)}
+              type="button"
+              onClick={handleTogglePushAlerts}
               className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
-                pushNotif ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+                pushNotif && permState === 'granted' ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
               }`}
             >
               <div className="w-5 h-5 rounded-full bg-white shadow-md" />

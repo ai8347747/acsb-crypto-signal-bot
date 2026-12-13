@@ -1,7 +1,7 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: "AIzaSyDhHSdiXu1fP5_oI-nwNq71iItE3TAVD1s",
   authDomain: "acsb-crypto-bot.firebaseapp.com",
   projectId: "acsb-crypto-bot",
@@ -10,6 +10,8 @@ const firebaseConfig = {
   appId: "1:475088158364:web:7feadc1242a22edd3cf759",
   measurementId: "G-ZWQH9S791F"
 };
+
+export const FCM_VAPID_KEY = "BFM3VlVXDY77GLR8wOVZO-9Xv3Tbosll0mxxeNHyxSvPSTaQwnC1IbmlR2r2bshHzqI3sgr9g7HFmbnghtiuiXY";
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);

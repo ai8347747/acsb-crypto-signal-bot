@@ -2,6 +2,7 @@ import React from 'react';
 import { Bot, Sparkles, ArrowRight, ShieldCheck } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface Props {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -62,7 +63,7 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
       </div>
 
       {/* Bottom Actions & Trust */}
-      <div className="w-full max-w-sm z-10 pb-6 flex flex-col gap-4">
+      <div className="w-full max-w-sm z-10 pb-6 flex flex-col gap-3">
         <div className="flex items-center justify-center gap-2 text-xs text-[#94A3B8] mb-1">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
           <span>SSL Secured & Verified Binance / Bybit Partner</span>
@@ -84,6 +85,8 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
         >
           Explore Demo Dashboard
         </button>
+
+        <PWAInstallButton variant="button" />
       </div>
     </div>
   );

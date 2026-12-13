@@ -3,6 +3,7 @@ import { Search, RefreshCw, TrendingUp, TrendingDown } from 'lucide-react';
 import { ScreenType } from '../types';
 import { MARKET_OVERVIEW } from '../data/mockData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { showMobileSystemNotification } from '../services/notifications';
 
 interface ScannerProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -27,6 +28,23 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
 
   const handleRefresh = () => {
     setIsScanning(true);
+    const hotCoin = [...MARKET_OVERVIEW]
+      .sort((a, b) => Math.abs(parseChangePct(b.change)) - Math.abs(parseChangePct(a.change)))[0];
+    if (hotCoin) {
+      const liveTick = getPriceData(hotCoin.symbol);
+      const priceLabel =
+        liveTick && liveTick.price > 0 ? `$${formatDynamicPrice(liveTick.price)}` : hotCoin.price;
+      const chgLabel =
+        liveTick && liveTick.source !== 'Initial'
+          ? `${liveTick.change24h >= 0 ? '+' : ''}${liveTick.change24h.toFixed(2)}%`
+          : hotCoin.change;
+      void showMobileSystemNotification({
+        title: `⚡ Scanner Alert: ${hotCoin.symbol}/USDT`,
+        body: `High Volatility Detected (${chgLabel}) • Live Price: ${priceLabel}`,
+        category: 'whale',
+        tag: `scanner-${hotCoin.symbol}`
+      });
+    }
     setTimeout(() => setIsScanning(false), 1200);
   };
 

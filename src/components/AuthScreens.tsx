@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -222,6 +223,10 @@ export const LoginScreen: React.FC<AuthProps> = ({ setCurrentScreen }) => {
             Register Now
           </button>
         </p>
+
+        <div className="mt-5">
+          <PWAInstallButton variant="button" />
+        </div>
       </div>
 
       <div className="z-10 text-center text-[11px] text-[#94A3B8]">

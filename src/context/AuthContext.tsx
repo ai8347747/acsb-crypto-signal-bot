@@ -13,6 +13,7 @@ import {
   browserSessionPersistence
 } from 'firebase/auth';
 import { auth, googleProvider, formatFirebaseAuthError } from '../lib/firebase';
+import { requestNotificationPermissionAndRegisterFcm } from '../services/notifications';
 
 interface AuthContextValue {
   user: User | null;
@@ -38,6 +39,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(firebaseUser);
       if (firebaseUser) {
         setIsGuest(false);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          void requestNotificationPermissionAndRegisterFcm();
+        }
       }
       setAuthLoading(false);
     });
@@ -50,6 +54,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
       setUser(cred.user);
       setIsGuest(false);
+      void requestNotificationPermissionAndRegisterFcm();
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }
@@ -65,6 +70,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUser(auth.currentUser || cred.user);
       setIsGuest(false);
+      void requestNotificationPermissionAndRegisterFcm();
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }
@@ -75,6 +81,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cred = await signInWithPopup(auth, googleProvider);
       setUser(cred.user);
       setIsGuest(false);
+      void requestNotificationPermissionAndRegisterFcm();
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }

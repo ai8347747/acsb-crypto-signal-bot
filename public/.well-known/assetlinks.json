@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.acsb_crypto_signal_bot.twa",
+      "sha256_cert_fingerprints": [
+        "11:14:8B:B4:70:3F:56:27:73:F0:1C:4F:E4:7D:C8:AD:0E:7B:36:6F:64:09:8B:48:EB:0B:29:A6:1F:A4:3B:43"
+      ]
+    }
+  }
+]

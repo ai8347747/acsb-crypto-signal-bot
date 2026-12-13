@@ -9,6 +9,13 @@ import {
   normalizeTelegramChatId,
   TelegramSendResult
 } from '../services/telegramApi';
+import {
+  showMobileSystemNotification,
+  getPriceAlerts,
+  savePriceAlerts,
+  hasDailySummaryTriggeredToday,
+  markDailySummaryTriggeredToday
+} from '../services/notifications';
 
 export type SyncedTradeStatus =
   | 'MONITORING'
@@ -435,6 +442,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const sentAlertsRef = useRef<Set<string>>(new Set());
   const klinesCheckedRef = useRef<Set<string>>(new Set());
+  const knownSignalIdsRef = useRef<Set<string>>(new Set());
+  const hasInitialSyncRef = useRef<boolean>(false);
+  const whaleCooldownRef = useRef<Record<string, number>>({});
+  const lastSpotPriceRef = useRef<Record<string, number>>({});
 
   const setTelegramBotToken = useCallback((token: string) => {
     setTelegramBotTokenState(token);
@@ -524,6 +535,25 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }
         });
       });
+
+      // Notify on newly generated AI signals appearing after initial load
+      if (!hasInitialSyncRef.current) {
+        hasInitialSyncRef.current = true;
+        mapped.forEach(sig => knownSignalIdsRef.current.add(sig.id));
+      } else {
+        mapped.forEach(sig => {
+          if (!knownSignalIdsRef.current.has(sig.id)) {
+            knownSignalIdsRef.current.add(sig.id);
+            const actionWord = sig.direction === 'LONG' ? 'BUY / LONG' : 'SELL / SHORT';
+            void showMobileSystemNotification({
+              title: `🚀 New AI Signal: ${sig.pair} (${actionWord})`,
+              body: `Entry: ${sig.entryRange} • ${sig.leverageLabel} • Score: ${sig.score}/100`,
+              category: 'signal',
+              tag: `signal-${sig.id}`
+            });
+          }
+        });
+      }
 
       if (forceReplace) {
         klinesCheckedRef.current.clear();
@@ -854,6 +884,23 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nextLow = Math.min(prevLow, livePrice);
       const extremeChanged = nextHigh > prevHigh || nextLow < prevLow;
 
+      // Check Entry Point Hit (if price entered the entry zone for the first time)
+      const entryKey = `${sig.id}-ENTRY`;
+      const enteredZone =
+        isLong
+          ? livePrice <= sig.entryPrice * 1.002 && livePrice >= sig.entryPrice * 0.995
+          : livePrice >= sig.entryPrice * 0.998 && livePrice <= sig.entryPrice * 1.005;
+
+      if (enteredZone && !sentAlertsRef.current.has(entryKey)) {
+        sentAlertsRef.current.add(entryKey);
+        void showMobileSystemNotification({
+          title: `🎯 ENTRY HIT: ${sig.pair}`,
+          body: `${sig.pair} entered at $${formatDynamicPrice(livePrice)} — Trade Active!`,
+          category: 'entry',
+          tag: `notif-${entryKey}`
+        });
+      }
+
       // Check Stop Loss using tracked low (LONG) or high (SHORT)
       const slTriggered = isLong ? nextLow <= sig.stopLossPrice : nextHigh >= sig.stopLossPrice;
       if (slTriggered) {
@@ -862,7 +909,17 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const periodStr = formatElapsedPeriod(sig.createdAtMs, now);
         const alertKey = `${sig.id}-SL`;
 
-        if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && !sentAlertsRef.current.has(alertKey)) {
+        const wasNotSent = !sentAlertsRef.current.has(alertKey);
+        if (wasNotSent) {
+          void showMobileSystemNotification({
+            title: `🛑 STOP LOSS HIT: ${sig.pair}`,
+            body: `${sig.pair} hit SL at ${sig.stopLossFormatted} (${slRoiPct.toFixed(1)}% ROI • ${periodStr})`,
+            category: 'sl',
+            tag: `notif-${alertKey}`
+          });
+        }
+
+        if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && wasNotSent) {
           sentAlertsRef.current.add(alertKey);
           pendingTelegramAlerts.push({
             alertKey,
@@ -882,7 +939,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               periodText: periodStr
             })
           });
-        } else if (!sentAlertsRef.current.has(alertKey)) {
+        } else if (wasNotSent) {
           sentAlertsRef.current.add(alertKey);
           newPosts.push({
             id: `tg-${alertKey}-${now}`,
@@ -922,7 +979,17 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           const periodStr = formatElapsedPeriod(sig.createdAtMs, now);
           const alertKey = `${sig.id}-TP${t.level}`;
 
-          if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && !sentAlertsRef.current.has(alertKey)) {
+          const tpWasNotSent = !sentAlertsRef.current.has(alertKey);
+          if (tpWasNotSent) {
+            void showMobileSystemNotification({
+              title: `✅ TP${t.level} HIT: ${sig.pair}`,
+              body: `${sig.pair} reached ${t.priceFormatted} (+${exactTargetRoi.toFixed(1)}% Profit • ${periodStr})!`,
+              category: 'tp',
+              tag: `notif-${alertKey}`
+            });
+          }
+
+          if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && tpWasNotSent) {
             sentAlertsRef.current.add(alertKey);
             pendingTelegramAlerts.push({
               alertKey,
@@ -943,7 +1010,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 periodText: periodStr
               })
             });
-          } else if (!sentAlertsRef.current.has(alertKey)) {
+          } else if (tpWasNotSent) {
             sentAlertsRef.current.add(alertKey);
             newPosts.push({
               id: `tg-${alertKey}-${now}`,
@@ -1015,6 +1082,94 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       });
     }
   }, [prices, syncedSignals, getLivePrice, autoForwardTpSl, telegramBotToken, connectedChannel]);
+
+  // Monitor live Binance WebSocket prices for Whale/High-Volatility moves, Custom Price Alerts, and Daily Market Summary
+  useEffect(() => {
+    const now = Date.now();
+    const COOLDOWN_MS = 30 * 60 * 1000;
+
+    // 1. Whale Movement / High-Volatility Scanner Alerts
+    Object.values(prices).forEach((tick) => {
+      if (!tick || tick.source === 'Initial' || tick.price <= 0) return;
+
+      const prevPrice = lastSpotPriceRef.current[tick.symbol];
+      lastSpotPriceRef.current[tick.symbol] = tick.price;
+
+      const rapidMovePct = prevPrice && prevPrice > 0 ? ((tick.price - prevPrice) / prevPrice) * 100 : 0;
+      const isRapidSpike = Math.abs(rapidMovePct) >= 1.5;
+      const isHigh24hVolatility = Math.abs(tick.change24h) >= 6.5;
+
+      if (isRapidSpike || isHigh24hVolatility) {
+        const lastAlertAt = whaleCooldownRef.current[tick.symbol] || 0;
+        if (now - lastAlertAt > COOLDOWN_MS) {
+          whaleCooldownRef.current[tick.symbol] = now;
+          const displayPair = tick.symbol.endsWith('USDT')
+            ? `${tick.symbol.slice(0, -4)}/USDT`
+            : tick.symbol;
+          const moveLabel = isRapidSpike
+            ? `${rapidMovePct >= 0 ? '+' : ''}${rapidMovePct.toFixed(2)}% spike`
+            : `${tick.change24h >= 0 ? '+' : ''}${tick.change24h.toFixed(2)}% 24h move`;
+
+          void showMobileSystemNotification({
+            title: `🐋 Whale / Volatility Alert: ${displayPair}`,
+            body: `Detected ${moveLabel} • Live Price: $${formatDynamicPrice(tick.price)}`,
+            category: 'whale',
+            tag: `whale-${tick.symbol}`
+          });
+        }
+      }
+    });
+
+    // 2. Custom User Price Alerts
+    const alerts = getPriceAlerts();
+    if (alerts.length > 0) {
+      let alertsModified = false;
+      const nextAlerts = alerts.map((rule) => {
+        if (rule.triggered) return rule;
+        const tick = prices[rule.symbol];
+        if (!tick || tick.source === 'Initial' || tick.price <= 0) return rule;
+        const hit =
+          rule.condition === 'above'
+            ? tick.price >= rule.targetPrice
+            : tick.price <= rule.targetPrice;
+        if (hit) {
+          alertsModified = true;
+          void showMobileSystemNotification({
+            title: `🔔 Price Alert: ${rule.pair}`,
+            body: `Crossed ${rule.condition} $${formatDynamicPrice(rule.targetPrice)} (Now $${formatDynamicPrice(tick.price)})`,
+            category: 'price',
+            tag: `price-${rule.id}`
+          });
+          return { ...rule, triggered: true };
+        }
+        return rule;
+      });
+      if (alertsModified) {
+        savePriceAlerts(nextAlerts);
+      }
+    }
+
+    // 3. Daily Market Summary once live prices are hydrated
+    const btc = prices['BTCUSDT'];
+    const eth = prices['ETHUSDT'];
+    if (
+      btc &&
+      eth &&
+      btc.source !== 'Initial' &&
+      eth.source !== 'Initial' &&
+      !hasDailySummaryTriggeredToday()
+    ) {
+      markDailySummaryTriggeredToday();
+      const btcChg = `${btc.change24h >= 0 ? '+' : ''}${btc.change24h.toFixed(2)}%`;
+      const ethChg = `${eth.change24h >= 0 ? '+' : ''}${eth.change24h.toFixed(2)}%`;
+      void showMobileSystemNotification({
+        title: '📊 ACSB Daily Market Summary',
+        body: `BTC $${formatDynamicPrice(btc.price)} (${btcChg}) • ETH $${formatDynamicPrice(eth.price)} (${ethChg}) • ${syncedSignals.length} Active Signals`,
+        category: 'summary',
+        tag: `daily-summary-${new Date().toISOString().slice(0, 10)}`
+      });
+    }
+  }, [prices, syncedSignals.length]);
 
   // Test real Telegram Bot Token + Target Channel connection
   const testTelegramConnection = useCallback(
