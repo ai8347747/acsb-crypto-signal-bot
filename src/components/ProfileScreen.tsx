@@ -1,12 +1,65 @@
-import React from 'react';
-import { User, Crown, Award, Settings, ShieldCheck, LogOut, ChevronRight, Send, Headphones, Key } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  User,
+  Crown,
+  Award,
+  Settings,
+  ShieldCheck,
+  LogOut,
+  ChevronRight,
+  Send,
+  Headphones,
+  Key,
+  Loader2,
+  AlertCircle,
+  LogIn
+} from 'lucide-react';
 import { ScreenType } from '../types';
+import { useAuth } from '../context/AuthContext';
 
 interface ProfileProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
+function getInitials(name: string, email: string | null): string {
+  const source = name.trim() || email || 'AC';
+  const parts = source.split(/[\s.@_-]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
+  const { user, isGuest, logout } = useAuth();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const displayName = user
+    ? user.displayName || user.email?.split('@')[0] || 'ACSB Trader'
+    : 'Guest Explorer';
+  const emailDisplay = user
+    ? user.email || 'Authenticated User'
+    : isGuest
+    ? 'Guest Demo Mode • Not signed in'
+    : 'Not signed in';
+  const shortUid = user ? `ID: #${user.uid.slice(0, 6).toUpperCase()}` : 'Demo Session';
+  const initials = getInitials(displayName, user?.email ?? null);
+  const isGoogleUser = Boolean(user?.providerData.some((p) => p.providerId === 'google.com'));
+
+  const handleLogout = async () => {
+    setErrorMsg(null);
+    setLoggingOut(true);
+    try {
+      await logout();
+      setCurrentScreen('login');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to log out. Please try again.');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0E14] text-white pb-24 px-4 pt-6 max-w-md mx-auto">
       {/* Header */}
@@ -18,30 +71,61 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           <p className="text-xs text-[#94A3B8]">Account credentials & VIP status</p>
         </div>
         <button
+          type="button"
           onClick={() => setCurrentScreen('settings')}
-          className="p-2.5 bg-[#111827] border border-slate-800 rounded-xl text-[#94A3B8] hover:text-white"
+          className="p-2.5 bg-[#111827] border border-slate-800 rounded-xl text-[#94A3B8] hover:text-white cursor-pointer"
         >
           <Settings className="w-5 h-5" />
         </button>
       </div>
 
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mb-4 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
       {/* User Card */}
       <div className="bg-gradient-to-r from-[#111827] to-slate-900 border border-blue-500/30 p-5 rounded-3xl mb-6 shadow-xl flex items-center gap-4">
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-400 p-[2px]">
-          <div className="w-full h-full bg-[#111827] rounded-[14px] flex items-center justify-center font-black text-xl text-emerald-400">
-            AT
-          </div>
+        <div className="w-16 h-16 shrink-0 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-400 p-[2px]">
+          {user?.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={displayName}
+              referrerPolicy="no-referrer"
+              className="w-full h-full rounded-[14px] object-cover bg-[#111827]"
+            />
+          ) : (
+            <div className="w-full h-full bg-[#111827] rounded-[14px] flex items-center justify-center font-black text-xl text-emerald-400">
+              {initials}
+            </div>
+          )}
         </div>
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="font-extrabold text-base">AmtolaWhalePro</span>
-            <span className="bg-amber-400 text-slate-950 font-black text-[10px] px-2 py-0.5 rounded-md flex items-center gap-1">
-              <Crown className="w-3 h-3" /> VIP PRO
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-extrabold text-base truncate">{displayName}</span>
+            <span className="bg-amber-400 text-slate-950 font-black text-[10px] px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0">
+              <Crown className="w-3 h-3" /> {user ? 'VIP PRO' : 'GUEST'}
             </span>
           </div>
-          <div className="text-xs text-[#94A3B8] mt-0.5">trader@amtola.io • ID: #849204</div>
+          <div className="text-xs text-[#94A3B8] mt-0.5 truncate">
+            {emailDisplay} • {shortUid}
+          </div>
           <div className="text-[10px] text-emerald-400 font-semibold mt-1 flex items-center gap-1">
-            <ShieldCheck className="w-3.5 h-3.5" /> Identity Verified (Level 2)
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {user
+                ? isGoogleUser
+                  ? 'Google Account Connected'
+                  : user.emailVerified
+                  ? 'Firebase Email Verified'
+                  : 'Firebase Account Active'
+                : 'Guest Demo Access'}
+            </span>
           </div>
         </div>
       </div>
@@ -65,7 +149,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       {/* Menu options */}
       <div className="space-y-2 mb-6">
         {[
-          { label: 'Exchange API Keys (Binance / Bybit)', icon: Key, screen: 'settings' as ScreenType, badge: 'Active' },
+          { label: 'Exchange API Keys (Binance / Bybit)', icon: Key, screen: 'settings' as ScreenType },
           { label: 'VIP Subscription & Upgrade', icon: Crown, screen: 'vip' as ScreenType },
           { label: 'Telegram Bot & Channel', icon: Send, screen: 'telegram' as ScreenType },
           { label: 'Global Leaderboard', icon: Award, screen: 'leaderboard' as ScreenType },
@@ -76,6 +160,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           return (
             <button
               key={i}
+              type="button"
               onClick={() => setCurrentScreen(item.screen)}
               className="w-full bg-[#111827] border border-slate-800 hover:border-slate-700 p-4 rounded-2xl flex items-center justify-between text-left transition-all cursor-pointer"
             >
@@ -91,13 +176,35 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
         })}
       </div>
 
-      <button
-        onClick={() => setCurrentScreen('login')}
-        className="w-full py-4 bg-rose-500/10 border border-rose-500/30 text-rose-400 font-bold rounded-2xl flex items-center justify-center gap-2 cursor-pointer hover:bg-rose-500/20 transition-all"
-      >
-        <LogOut className="w-4 h-4" />
-        <span>Log Out Account</span>
-      </button>
+      {user ? (
+        <button
+          type="button"
+          onClick={handleLogout}
+          disabled={loggingOut}
+          className="w-full py-4 bg-rose-500/10 border border-rose-500/30 text-rose-400 font-bold rounded-2xl flex items-center justify-center gap-2 cursor-pointer hover:bg-rose-500/20 disabled:opacity-60 transition-all"
+        >
+          {loggingOut ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Logging Out...</span>
+            </>
+          ) : (
+            <>
+              <LogOut className="w-4 h-4" />
+              <span>Logout</span>
+            </>
+          )}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full py-4 bg-blue-600/15 border border-blue-500/30 text-blue-400 font-bold rounded-2xl flex items-center justify-center gap-2 cursor-pointer hover:bg-blue-600/25 transition-all"
+        >
+          <LogIn className="w-4 h-4" />
+          <span>Sign In / Switch Account</span>
+        </button>
+      )}
     </div>
   );
 };

@@ -1,12 +1,28 @@
 import React from 'react';
 import { Bot, Sparkles, ArrowRight, ShieldCheck } from 'lucide-react';
 import { ScreenType } from '../types';
+import { useAuth } from '../context/AuthContext';
 
 interface Props {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
 export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
+  const { user, enterGuestMode } = useAuth();
+
+  const handleGetStarted = () => {
+    if (user) {
+      setCurrentScreen('home');
+    } else {
+      setCurrentScreen('login');
+    }
+  };
+
+  const handleExploreDemo = () => {
+    enterGuestMode();
+    setCurrentScreen('home');
+  };
+
   return (
     <div className="min-h-screen bg-[#0B1120] text-white flex flex-col items-center justify-between p-6 relative overflow-hidden">
       {/* Background Glow Elements */}
@@ -53,15 +69,17 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
         </div>
 
         <button
-          onClick={() => setCurrentScreen('login')}
+          type="button"
+          onClick={handleGetStarted}
           className="w-full py-4 px-6 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-2xl shadow-xl shadow-blue-600/30 flex items-center justify-center gap-3 transition-all transform active:scale-98 cursor-pointer"
         >
-          <span>Get Started</span>
+          <span>{user ? 'Open Dashboard' : 'Get Started'}</span>
           <ArrowRight className="w-5 h-5" />
         </button>
 
         <button
-          onClick={() => setCurrentScreen('home')}
+          type="button"
+          onClick={handleExploreDemo}
           className="w-full py-3 px-6 bg-[#111827] border border-slate-800 hover:bg-slate-800 text-[#94A3B8] hover:text-white font-medium rounded-2xl text-sm transition-all cursor-pointer"
         >
           Explore Demo Dashboard

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ScreenType, CryptoSignal } from './types';
 import { INITIAL_SIGNALS } from './data/mockData';
 import { SplashScreen } from './components/SplashScreen';
@@ -22,15 +22,41 @@ import { SupportScreen } from './components/SupportScreen';
 import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider } from './context/SignalSyncContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 
-export default function App() {
+const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
+
+function AppContent() {
+  const { user, authLoading } = useAuth();
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('splash');
-  const [signals, setSignals] = useState<CryptoSignal[]>(INITIAL_SIGNALS);
+  const [signals] = useState<CryptoSignal[]>(INITIAL_SIGNALS);
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal>(INITIAL_SIGNALS[0]);
+
+  useEffect(() => {
+    if (!authLoading && user && AUTH_SCREENS.includes(currentScreen)) {
+      setCurrentScreen('home');
+    }
+  }, [authLoading, user, currentScreen]);
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    e.preventDefault();
+  };
 
   return (
     <SignalSyncProvider>
-      <div className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased selection:bg-blue-600 selection:text-white">
+      <div
+        onContextMenu={handleContextMenu}
+        className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased select-none"
+      >
         {/* Mobile container wrapper for stunning mobile UX simulation */}
         <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
           {currentScreen === 'splash' && <SplashScreen setCurrentScreen={setCurrentScreen} />}
@@ -39,23 +65,23 @@ export default function App() {
           {currentScreen === 'forgot' && <ForgotPasswordScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'otp' && <OtpVerificationScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'home' && (
-            <HomeDashboard 
-              setCurrentScreen={setCurrentScreen} 
-              signals={signals} 
-              setSelectedSignal={setSelectedSignal} 
+            <HomeDashboard
+              setCurrentScreen={setCurrentScreen}
+              signals={signals}
+              setSelectedSignal={setSelectedSignal}
             />
           )}
           {currentScreen === 'signals' && (
-            <SignalsScreen 
-              signals={signals} 
-              setCurrentScreen={setCurrentScreen} 
-              setSelectedSignal={setSelectedSignal} 
+            <SignalsScreen
+              signals={signals}
+              setCurrentScreen={setCurrentScreen}
+              setSelectedSignal={setSelectedSignal}
             />
           )}
           {currentScreen === 'signal-detail' && (
-            <SignalDetailsScreen 
-              signal={selectedSignal} 
-              setCurrentScreen={setCurrentScreen} 
+            <SignalDetailsScreen
+              signal={selectedSignal}
+              setCurrentScreen={setCurrentScreen}
             />
           )}
           {currentScreen === 'scanner' && <MarketScannerScreen setCurrentScreen={setCurrentScreen} />}
@@ -77,5 +103,13 @@ export default function App() {
         </div>
       </div>
     </SignalSyncProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }

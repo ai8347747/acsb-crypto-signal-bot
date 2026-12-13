@@ -6,6 +6,7 @@ import {
 import { ScreenType, CryptoSignal } from '../types';
 import { MARKET_OVERVIEW } from '../data/mockData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useAuth } from '../context/AuthContext';
 
 interface HomeProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -15,6 +16,17 @@ interface HomeProps {
 
 export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, setSelectedSignal }) => {
   const { getLivePrice, getPriceData, syncedSignals } = useSignalSync();
+  const { user } = useAuth();
+  const displayName = user
+    ? user.displayName || user.email?.split('@')[0] || 'ACSB Trader'
+    : 'Guest Trader';
+  const initials = displayName
+    .split(/[\s.@_-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join('')
+    .toUpperCase() || 'AC';
   const features = [
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap, color: 'from-amber-500 to-yellow-400' },
     { id: 'scanner' as ScreenType, label: 'Scanner', icon: Search, color: 'from-blue-600 to-cyan-400' },
@@ -37,23 +49,34 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, 
       <div className="absolute bottom-20 left-0 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <div 
             onClick={() => setCurrentScreen('profile')} 
-            className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-400 p-[2px] cursor-pointer"
+            className="w-12 h-12 shrink-0 rounded-2xl bg-gradient-to-tr from-blue-600 to-emerald-400 p-[2px] cursor-pointer"
           >
-            <div className="w-full h-full bg-[#111827] rounded-[14px] flex items-center justify-center font-bold text-lg text-emerald-400">
-              AT
-            </div>
+            {user?.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="w-full h-full rounded-[14px] object-cover bg-[#111827]"
+              />
+            ) : (
+              <div className="w-full h-full bg-[#111827] rounded-[14px] flex items-center justify-center font-bold text-lg text-emerald-400">
+                {initials}
+              </div>
+            )}
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-sm">AmtolaWhale</span>
-              <span className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 text-[9px] font-black px-1.5 py-0.5 rounded-md flex items-center gap-1 shadow-sm">
-                <Crown className="w-3 h-3" /> VIP
+              <span className="font-bold text-sm truncate">{displayName}</span>
+              <span className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 text-[9px] font-black px-1.5 py-0.5 rounded-md flex items-center gap-1 shadow-sm shrink-0">
+                <Crown className="w-3 h-3" /> {user ? 'VIP' : 'DEMO'}
               </span>
             </div>
-            <p className="text-xs text-[#94A3B8]">Hello Trader 👋</p>
+            <p className="text-xs text-[#94A3B8] truncate">
+              {user?.email || 'Guest Demo Mode'}
+            </p>
           </div>
         </div>
 
