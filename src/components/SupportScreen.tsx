@@ -55,12 +55,15 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: msg, coin: 'BTCUSDT', timeframe: '1H' })
       });
+      if (!res.ok) {
+        throw new Error('API Connection Error');
+      }
       const data = await res.json();
       setChatMessages(prev => [
         ...prev,
         {
           sender: 'ACSB Assistant',
-          text: data?.analysis || 'Unable to reach AI desk right now. Please try again.',
+          text: data?.analysis || 'API Connection Error',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -69,7 +72,7 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
         ...prev,
         {
           sender: 'ACSB Assistant',
-          text: 'Connection error while reaching the live analysis endpoint.',
+          text: 'API Connection Error',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);

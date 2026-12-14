@@ -72,21 +72,28 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [searchQuery, setSearchQuery] = useState('');
   const [liveFeeds, setLiveFeeds] = useState<LiveFeedsPayload | null>(null);
   const [loadingFeeds, setLoadingFeeds] = useState(false);
+  const [feedsError, setFeedsError] = useState(false);
   const [analysisNote, setAnalysisNote] = useState<string | null>(null);
-  const { getLivePrice } = useSignalSync();
+  const { getLivePrice, pollError, isConnected, isWebSocketActive } = useSignalSync();
+  const hasFeedError = Boolean((pollError && !isConnected && !isWebSocketActive) || feedsError);
 
   const fetchLiveFeeds = useCallback(async (sym: string) => {
     setLoadingFeeds(true);
     try {
       const res = await fetch(`/api/market/live-feeds?symbol=${encodeURIComponent(sym)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.symbol) {
-          setLiveFeeds(data);
-        }
+      if (!res.ok) {
+        setFeedsError(true);
+        return;
+      }
+      const data = await res.json();
+      if (data?.symbol) {
+        setLiveFeeds(data);
+        setFeedsError(false);
+      } else {
+        setFeedsError(true);
       }
     } catch {
-      // Keep last known feed
+      setFeedsError(true);
     } finally {
       setLoadingFeeds(false);
     }
@@ -504,8 +511,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
             <div className="grid grid-cols-2 gap-3 mb-4">
               <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
                 <div className="text-[10px] text-[#94A3B8]">{activeSymbol.replace('USDT', '/USDT')} Live</div>
-                <div className="text-sm font-bold text-emerald-400 mt-0.5 font-mono">
-                  {symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : 'Fetching...'}
+                <div className={`text-sm font-bold mt-0.5 font-mono ${symLivePrice <= 0 && hasFeedError ? 'text-rose-400 text-xs' : 'text-emerald-400'}`}>
+                  {symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : hasFeedError ? 'API Connection Error' : 'Fetching...'}
                 </div>
               </div>
               <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">

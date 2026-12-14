@@ -12,9 +12,19 @@ const firebaseConfig = {
   measurementId: "G-ZWQH9S791F"
 };
 
-firebase.initializeApp(firebaseConfig);
+if (!firebase.apps.length) {
+  firebase.initializeApp(firebaseConfig);
+}
 
 const messaging = firebase.messaging();
+
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
 
 messaging.onBackgroundMessage((payload) => {
   const title =
@@ -25,6 +35,10 @@ messaging.onBackgroundMessage((payload) => {
     (payload && payload.notification && payload.notification.body) ||
     (payload && payload.data && payload.data.body) ||
     'New real-time crypto market update from ACSB.';
+  const targetUrl =
+    (payload && payload.data && payload.data.url) ||
+    (payload && payload.fcmOptions && payload.fcmOptions.link) ||
+    '/';
 
   const options = {
     body,
@@ -35,7 +49,7 @@ messaging.onBackgroundMessage((payload) => {
     renotify: true,
     requireInteraction: true,
     data: {
-      url: (payload && payload.data && payload.data.url) || '/',
+      url: targetUrl,
       ...(payload && payload.data ? payload.data : {})
     }
   };
@@ -45,13 +59,18 @@ messaging.onBackgroundMessage((payload) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl =
-    (event.notification && event.notification.data && event.notification.data.url) || '/';
+  const notifData = (event.notification && event.notification.data) || {};
+  const rawUrl =
+    notifData.url ||
+    (notifData.FCM_MSG && notifData.FCM_MSG.data && notifData.FCM_MSG.data.url) ||
+    (notifData.FCM_MSG && notifData.FCM_MSG.fcmOptions && notifData.FCM_MSG.fcmOptions.link) ||
+    '/';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
-        if ('focus' in client) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           return client.focus();
         }
       }

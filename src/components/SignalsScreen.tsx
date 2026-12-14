@@ -23,8 +23,13 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
     connectedChannel,
     broadcastSignalToTelegram,
     getLivePrice,
+    pollError,
+    isConnected,
+    isWebSocketActive,
+    refetchNow,
     toAcsbSignalFormat
   } = useSignalSync();
+  const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   // State toggle:
   // State A: No coins >= 80% (Empty state with radar/scanner animation)
@@ -171,6 +176,19 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
             <span className="truncate">⚠ GitHub sync failed: {gitHubSyncError}</span>
             <button
               onClick={handleSyncGitHub}
+              className="underline text-white shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {hasFeedError && (
+          <div className="mt-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px] font-bold text-rose-300 flex items-center justify-between gap-2">
+            <span>⚠ API Connection Error</span>
+            <button
+              type="button"
+              onClick={() => refetchNow()}
               className="underline text-white shrink-0 cursor-pointer"
             >
               Retry
@@ -414,10 +432,10 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
                       <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                       <span>🔴 LIVE PRICE:</span>
                     </span>
-                    <span className="text-white font-black">
+                    <span className={`font-black ${!getLivePrice(sig.coin) && hasFeedError ? 'text-rose-400' : 'text-white'}`}>
                       {(() => {
                         const lp = getLivePrice(sig.coin);
-                        if (!lp || lp <= 0) return 'Fetching...';
+                        if (!lp || lp <= 0) return hasFeedError ? 'API Connection Error' : 'Fetching...';
                         return `$${
                           lp >= 1000
                             ? lp.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })

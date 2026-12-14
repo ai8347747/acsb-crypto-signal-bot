@@ -1,5 +1,6 @@
 import { getMessaging, getToken, onMessage, isSupported } from 'firebase/messaging';
-import firebaseApp, { FCM_VAPID_KEY } from '../lib/firebase';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import firebaseApp, { auth, db, FCM_VAPID_KEY } from '../lib/firebase';
 
 export type NotificationCategory = 'signal' | 'entry' | 'tp' | 'sl' | 'whale' | 'price' | 'summary' | 'test';
 
@@ -39,11 +40,65 @@ interface ExtendedNotificationOptions extends NotificationOptions {
 const STORAGE_PREFS_KEY = 'acsb_notif_prefs_v2';
 const STORAGE_VAPID_KEY = 'acsb_fcm_vapid_key_v2';
 const STORAGE_FCM_TOKEN_KEY = 'acsb_fcm_token_v2';
+const STORAGE_FCM_SYNCED_SIG_KEY = 'acsb_fcm_synced_sig_v1';
 const STORAGE_NOTIF_HISTORY_KEY = 'acsb_notif_history_v2';
 const STORAGE_PRICE_ALERTS_KEY = 'acsb_price_alerts_v2';
 const STORAGE_DAILY_SUMMARY_KEY = 'acsb_daily_summary_date_v2';
 
 let fcmForegroundListenerBound = false;
+
+export async function saveFcmTokenToFirestore(
+  token: string,
+  options?: { force?: boolean; enabled?: boolean }
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanToken = token.trim();
+  if (!cleanToken) {
+    return { ok: false, error: 'Empty FCM token.' };
+  }
+
+  const uid = auth.currentUser?.uid || 'guest';
+  const enabled = options?.enabled ?? true;
+  const syncSig = `${cleanToken}:${uid}:${enabled ? '1' : '0'}`;
+
+  if (!options?.force) {
+    try {
+      if (localStorage.getItem(STORAGE_FCM_SYNCED_SIG_KEY) === syncSig) {
+        return { ok: true };
+      }
+    } catch {
+      // Ignore storage read failure
+    }
+  }
+
+  try {
+    const docId = cleanToken.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 180);
+    await setDoc(
+      doc(db, 'fcm_tokens', docId),
+      {
+        token: cleanToken,
+        enabled,
+        platform: 'web',
+        projectId: 'acsb-crypto-bot',
+        userId: auth.currentUser?.uid || null,
+        userEmail: auth.currentUser?.email || null,
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 200) : '',
+        updatedAt: serverTimestamp()
+      },
+      { merge: true }
+    );
+    try {
+      localStorage.setItem(STORAGE_FCM_SYNCED_SIG_KEY, syncSig);
+    } catch {
+      // Ignore storage write failure
+    }
+    return { ok: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save FCM token to Firestore.'
+    };
+  }
+}
 
 export function getNotificationPreferences(): NotificationPreferences {
   try {
@@ -367,11 +422,13 @@ export interface PushSetupResult {
   permission: NotificationPermission | 'unsupported';
   fcmToken: string | null;
   fcmStatus: 'active' | 'missing-vapid' | 'unsupported' | 'denied' | 'error';
+  firestoreSaved?: boolean;
   message: string;
 }
 
 export async function requestNotificationPermissionAndRegisterFcm(
-  customVapidKey?: string
+  customVapidKey?: string,
+  options?: { forceSyncFirestore?: boolean }
 ): Promise<PushSetupResult> {
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return {
@@ -444,6 +501,7 @@ export async function requestNotificationPermissionAndRegisterFcm(
     const fcmSwReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
       scope: '/firebase-cloud-messaging-push-scope'
     });
+    await navigator.serviceWorker.ready;
 
     const messaging = getMessaging(firebaseApp);
 
@@ -472,11 +530,18 @@ export async function requestNotificationPermissionAndRegisterFcm(
       } catch {
         // Ignore
       }
+      const saveRes = await saveFcmTokenToFirestore(token, {
+        force: options?.forceSyncFirestore,
+        enabled: true
+      });
       return {
         permission,
         fcmToken: token,
         fcmStatus: 'active',
-        message: 'Mobile system notifications & Firebase Cloud Messaging push active!'
+        firestoreSaved: saveRes.ok,
+        message: saveRes.ok
+          ? 'Background push alerts enabled and saved to Firestore (fcm_tokens)!'
+          : `FCM token generated, but Firestore save failed (${saveRes.error || 'check Firestore rules'}).`
       };
     }
 

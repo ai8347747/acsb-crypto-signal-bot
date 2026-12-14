@@ -50,8 +50,11 @@ export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: userMessage, coin: targetCoin, timeframe: '4H' })
       });
+      if (!res.ok) {
+        throw new Error('API Connection Error');
+      }
       const data = await res.json();
-      let reply: string = data.analysis || 'Live analysis unavailable right now.';
+      let reply: string = data.analysis || 'API Connection Error';
 
       if (lower.includes('/signals') || lower === 'signals') {
         if (syncedSignals.length > 0) {
@@ -67,19 +70,23 @@ export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
         }
       } else if (lower.includes('/whales') || lower.includes('/feargreed')) {
         const liveTicks = Object.values(prices).filter(t => t && t.price > 0);
-        const greenCount = liveTicks.filter(t => t.change24h >= 0).length;
-        const breadth = liveTicks.length > 0 ? Math.round((greenCount / liveTicks.length) * 100) : 50;
-        const topMovers = [...liveTicks]
-          .sort((a, b) => Math.abs(b.change24h) - Math.abs(a.change24h))
-          .slice(0, 3)
-          .map(t => `• **${t.symbol}**: $${formatDynamicPrice(t.price)} (${t.change24h >= 0 ? '+' : ''}${t.change24h.toFixed(2)}% 24H | Vol ${t.volume24h})`)
-          .join('\n');
-        reply = `📊 **Live Binance Market Breadth & Volatility:**\n\n- **Market Breadth:** ${breadth}/100 (${greenCount}/${liveTicks.length} pairs positive 24H)\n\n**Top High-Volume Movers:**\n${topMovers || 'Syncing live Binance feed...'}\n\n⚠ Based strictly on live public Binance spot data.`;
+        if (liveTicks.length === 0) {
+          reply = 'API Connection Error';
+        } else {
+          const greenCount = liveTicks.filter(t => t.change24h >= 0).length;
+          const breadth = Math.round((greenCount / liveTicks.length) * 100);
+          const topMovers = [...liveTicks]
+            .sort((a, b) => Math.abs(b.change24h) - Math.abs(a.change24h))
+            .slice(0, 3)
+            .map(t => `• **${t.symbol}**: $${formatDynamicPrice(t.price)} (${t.change24h >= 0 ? '+' : ''}${t.change24h.toFixed(2)}% 24H | Vol ${t.volume24h})`)
+            .join('\n');
+          reply = `📊 **Live Market Breadth & Volatility:**\n\n- **Market Breadth:** ${breadth}/100 (${greenCount}/${liveTicks.length} pairs positive 24H)\n\n**Top High-Volume Movers:**\n${topMovers}\n\n⚠ Based strictly on live public market data.`;
+        }
       }
 
       setChatHistory(prev => [...prev, { role: 'assistant', text: reply }]);
     } catch {
-      setChatHistory(prev => [...prev, { role: 'assistant', text: 'Error connecting to AmtolaWhale AI engine. Please try again.\n\n⚠ This is not financial advice. Trade with proper risk management.' }]);
+      setChatHistory(prev => [...prev, { role: 'assistant', text: 'API Connection Error' }]);
     } finally {
       setLoading(false);
     }

@@ -32,9 +32,10 @@ function parseVolUsd(volStr: string): number {
 }
 
 export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }) => {
-  const { getPriceData, refetchNow } = useSignalSync();
+  const { getPriceData, refetchNow, pollError, isConnected, isWebSocketActive } = useSignalSync();
   const [tab, setTab] = useState<'gainers' | 'losers' | 'volume' | 'breakout'>('gainers');
   const [isScanning, setIsScanning] = useState(false);
+  const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   const enrichedItems = useMemo(() => {
     return SCANNER_COINS.map((coin) => {
@@ -108,16 +109,30 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
       </div>
 
       {/* Status banner */}
-      <div className="bg-gradient-to-r from-emerald-950/40 to-[#111827] border border-emerald-500/30 p-4 rounded-3xl mb-4 flex items-center justify-between">
+      <div className={`p-4 rounded-3xl mb-4 flex items-center justify-between border ${
+        hasFeedError
+          ? 'bg-gradient-to-r from-rose-950/40 to-[#111827] border-rose-500/40'
+          : 'bg-gradient-to-r from-emerald-950/40 to-[#111827] border-emerald-500/30'
+      }`}>
         <div className="flex items-center gap-3">
-          <div className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
+          <div className={`w-3 h-3 rounded-full ${hasFeedError ? 'bg-rose-400' : 'bg-emerald-400 animate-pulse'}`} />
           <div>
-            <div className="text-xs font-bold text-emerald-400">Scanner Engine Active</div>
-            <div className="text-[10px] text-[#94A3B8]">Streaming real-time Binance REST & WebSocket ticks</div>
+            <div className={`text-xs font-bold ${hasFeedError ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {hasFeedError ? 'API Connection Error' : 'Scanner Engine Active'}
+            </div>
+            <div className="text-[10px] text-[#94A3B8]">
+              {hasFeedError
+                ? 'Unable to reach live market APIs. Tap refresh to retry.'
+                : 'Streaming real-time Binance, CoinGecko & OKX market ticks'}
+            </div>
           </div>
         </div>
-        <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-xl font-semibold border border-emerald-500/30">
-          LIVE 24/7
+        <span className={`text-[10px] px-2.5 py-1 rounded-xl font-semibold border ${
+          hasFeedError
+            ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+        }`}>
+          {hasFeedError ? 'ERROR' : 'LIVE 24/7'}
         </span>
       </div>
 
@@ -146,7 +161,11 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
       {/* List */}
       <div className="space-y-3">
         {listItems.map((item) => {
-          const displayPrice = item.hasTick ? `$${formatDynamicPrice(item.priceNum)}` : 'Fetching...';
+          const displayPrice = item.hasTick
+            ? `$${formatDynamicPrice(item.priceNum)}`
+            : hasFeedError
+            ? 'API Connection Error'
+            : 'Fetching...';
           const displayChange = item.hasTick
             ? `${item.changeNum >= 0 ? '+' : ''}${item.changeNum.toFixed(2)}%`
             : '--';
@@ -172,7 +191,7 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
                 </div>
               </div>
               <div className="text-right">
-                <div className="font-bold text-sm font-mono">{displayPrice}</div>
+                <div className={`font-bold font-mono ${!item.hasTick && hasFeedError ? 'text-rose-400 text-xs' : 'text-sm'}`}>{displayPrice}</div>
                 <div className={`text-xs font-semibold flex items-center justify-end gap-1 ${
                   !item.hasTick ? 'text-slate-400' : item.isUp ? 'text-emerald-400' : 'text-rose-400'
                 }`}>

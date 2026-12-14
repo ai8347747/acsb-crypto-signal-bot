@@ -1,6 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
+
+const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -226,17 +231,69 @@ async function fetchBinanceJson(endpointPath) {
 async function fetchLivePricesMap(symbols) {
   const priceMap = {};
   const wanted = new Set(symbols);
-  const all = await fetchBinanceJson('/api/v3/ticker/price');
-  if (Array.isArray(all)) {
-    for (const item of all) {
-      if (wanted.has(item.symbol)) {
-        const p = parseFloat(item.price);
-        if (Number.isFinite(p) && p > 0) {
-          priceMap[item.symbol] = p;
+
+  try {
+    const all = await fetchBinanceJson('/api/v3/ticker/price');
+    if (Array.isArray(all)) {
+      for (const item of all) {
+        if (wanted.has(item.symbol)) {
+          const p = parseFloat(item.price);
+          if (Number.isFinite(p) && p > 0) {
+            priceMap[item.symbol] = p;
+          }
         }
       }
     }
+  } catch {
+    // Fall back to OKX / CoinGecko public APIs below
   }
+
+  if (Object.keys(priceMap).length === 0) {
+    try {
+      const okxRes = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT');
+      if (okxRes.ok) {
+        const okxJson = await okxRes.json();
+        const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+        for (const r of rows) {
+          if (typeof r?.instId === 'string' && r.instId.endsWith('-USDT')) {
+            const sym = r.instId.replace('-', '').toUpperCase();
+            const p = parseFloat(r.last);
+            if (wanted.has(sym) && Number.isFinite(p) && p > 0) {
+              priceMap[sym] = p;
+            }
+          }
+        }
+      }
+    } catch {
+      // Try CoinGecko next
+    }
+  }
+
+  if (Object.keys(priceMap).length === 0) {
+    try {
+      const cgRes = await fetch('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=150&page=1');
+      if (cgRes.ok) {
+        const cgList = await cgRes.json();
+        if (Array.isArray(cgList)) {
+          const byBase = new Map();
+          for (const c of cgList) {
+            const base = typeof c?.symbol === 'string' ? c.symbol.toUpperCase() : '';
+            if (base && !byBase.has(base)) byBase.set(base, Number(c.current_price));
+          }
+          for (const sym of symbols) {
+            const base = sym.replace(/USDT$/, '');
+            const p = byBase.get(base);
+            if (Number.isFinite(p) && p > 0) {
+              priceMap[sym] = p;
+            }
+          }
+        }
+      }
+    } catch {
+      // Handled by caller
+    }
+  }
+
   return priceMap;
 }
 
@@ -586,7 +643,8 @@ function createSignalFromAnalysis(analysis, nowMs) {
     stoppedOutAtMs: null,
     status: 'MONITORING',
     entryTelegramSent: false,
-    slTelegramSent: false
+    slTelegramSent: false,
+    slFcmSent: false
   };
 }
 
@@ -677,6 +735,140 @@ async function sendTelegramMessage(token, chatId, htmlText) {
 }
 
 // ---------------------------------------------------------------------------
+// Firebase Admin SDK (Firestore fcm_tokens + FCM sendEachForMulticast)
+// ---------------------------------------------------------------------------
+
+function getFirebaseAdminServices() {
+  try {
+    const app = getApps().length
+      ? getApp()
+      : initializeApp({ projectId: FIREBASE_PROJECT_ID });
+    const db = getFirestore(app);
+    const messaging = getMessaging(app);
+    return { app, db, messaging };
+  } catch (err) {
+    console.warn(`[FCM] Firebase Admin initialization skipped: ${err?.message || err}`);
+    return null;
+  }
+}
+
+async function loadFcmTokensContext() {
+  const admin = getFirebaseAdminServices();
+  if (!admin) {
+    return { admin: null, tokens: [], tokenDocRefs: new Map() };
+  }
+
+  try {
+    const snapshot = await admin.db.collection('fcm_tokens').get();
+    const tokenDocRefs = new Map();
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data();
+      const token = typeof data?.token === 'string' ? data.token.trim() : '';
+      if (token && data?.enabled !== false && !tokenDocRefs.has(token)) {
+        tokenDocRefs.set(token, docSnap.ref);
+      }
+    });
+    const tokens = Array.from(tokenDocRefs.keys());
+    console.log(`[FCM] Loaded ${tokens.length} device token(s) from Firestore fcm_tokens.`);
+    return { admin, tokens, tokenDocRefs };
+  } catch (err) {
+    console.warn(`[FCM] Unable to read Firestore fcm_tokens: ${err?.message || err}`);
+    return { admin, tokens: [], tokenDocRefs: new Map() };
+  }
+}
+
+async function sendFcmMulticastAlert(fcmContext, { title, body, type, tag, url = '/' }) {
+  if (!fcmContext?.admin || !Array.isArray(fcmContext.tokens) || fcmContext.tokens.length === 0) {
+    return { ok: false, skipped: true, successCount: 0 };
+  }
+
+  const { messaging } = fcmContext.admin;
+  let totalSuccess = 0;
+  let totalFailure = 0;
+  const staleTokens = [];
+  const notifTag = tag || `acsb-${type || 'alert'}-${Date.now()}`;
+
+  for (let i = 0; i < fcmContext.tokens.length; i += 500) {
+    const batch = fcmContext.tokens.slice(i, i + 500);
+    try {
+      const response = await messaging.sendEachForMulticast({
+        tokens: batch,
+        notification: {
+          title,
+          body
+        },
+        data: {
+          title,
+          body,
+          type: type || 'signal',
+          tag: notifTag,
+          url
+        },
+        android: {
+          priority: 'high',
+          notification: {
+            priority: 'max',
+            sound: 'default'
+          }
+        },
+        webpush: {
+          headers: {
+            Urgency: 'high',
+            TTL: '86400'
+          },
+          notification: {
+            title,
+            body,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            requireInteraction: true,
+            tag: notifTag
+          },
+          fcmOptions: {
+            link: url
+          }
+        }
+      });
+
+      totalSuccess += response.successCount;
+      totalFailure += response.failureCount;
+
+      response.responses.forEach((resp, idx) => {
+        if (!resp.success) {
+          const code = resp.error?.code || '';
+          if (
+            code === 'messaging/registration-token-not-registered' ||
+            code === 'messaging/invalid-registration-token'
+          ) {
+            staleTokens.push(batch[idx]);
+          }
+        }
+      });
+    } catch (err) {
+      console.error(`[FCM] sendEachForMulticast batch failed: ${err?.message || err}`);
+    }
+  }
+
+  if (staleTokens.length > 0) {
+    fcmContext.tokens = fcmContext.tokens.filter((t) => !staleTokens.includes(t));
+    for (const badToken of staleTokens) {
+      const ref = fcmContext.tokenDocRefs.get(badToken);
+      if (ref) {
+        try {
+          await ref.delete();
+        } catch {
+          // Ignore if read-only Firestore IAM role
+        }
+        fcmContext.tokenDocRefs.delete(badToken);
+      }
+    }
+  }
+
+  console.log(`[FCM] Multicast (${type}): sent=${totalSuccess}, failed=${totalFailure}`);
+  return { ok: totalSuccess > 0, successCount: totalSuccess, failureCount: totalFailure };
+}
+
+// ---------------------------------------------------------------------------
 // State Persistence (data/signals-state.json)
 // ---------------------------------------------------------------------------
 
@@ -711,7 +903,7 @@ async function saveState(state) {
 // Active Signal TP1-TP8 & Stop Loss Tracking
 // ---------------------------------------------------------------------------
 
-async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs) {
+async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmContext, nowMs) {
   const stillActive = [];
   const newlyClosed = [];
   let tpHitsCount = 0;
@@ -750,22 +942,37 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
         sig.status = 'STOPPED OUT';
         slHitsCount++;
 
-        if (!sig.slTelegramSent) {
+        if (!sig.slTelegramSent || !sig.slFcmSent) {
           const slRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
-          const html = formatTelegramTpSlHtml({
-            sig,
-            type: 'SL',
-            hitPriceFormatted: sig.stopLossFormatted,
-            roiPct: slRoi,
-            periodText
-          });
-          try {
-            const res = await sendTelegramMessage(botToken, chatId, html);
-            if (res.ok || res.skipped) sig.slTelegramSent = true;
-          } catch (err) {
-            console.error(`[Telegram] SL alert failed for ${sig.pair}: ${err.message}`);
+
+          if (!sig.slTelegramSent) {
+            const html = formatTelegramTpSlHtml({
+              sig,
+              type: 'SL',
+              hitPriceFormatted: sig.stopLossFormatted,
+              roiPct: slRoi,
+              periodText
+            });
+            try {
+              const res = await sendTelegramMessage(botToken, chatId, html);
+              if (res.ok || res.skipped) sig.slTelegramSent = true;
+            } catch (err) {
+              console.error(`[Telegram] SL alert failed for ${sig.pair}: ${err.message}`);
+            }
           }
+
+          if (!sig.slFcmSent) {
+            await sendFcmMulticastAlert(fcmContext, {
+              title: `🛑 STOP LOSS HIT: ${sig.pair}`,
+              body: `${sig.direction} ${sig.leverageNum}x hit SL at $${sig.stopLossFormatted} (-${Math.abs(slRoi).toFixed(1)}% ROI • ${periodText})`,
+              type: 'sl',
+              tag: `acsb-sl-${sig.id}`,
+              url: '/'
+            });
+            sig.slFcmSent = true;
+          }
+
           await sleep(300);
         }
         return;
@@ -798,6 +1005,15 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
           } catch (err) {
             console.error(`[Telegram] TP${tp.level} alert failed for ${sig.pair}: ${err.message}`);
           }
+
+          await sendFcmMulticastAlert(fcmContext, {
+            title: `🎯 TP${tp.level} HIT: ${sig.pair} (+${Math.abs(exactRoi).toFixed(1)}% ROI)`,
+            body: `${sig.direction} ${sig.leverageNum}x hit $${tp.priceFormatted} in ${periodText}`,
+            type: 'tp',
+            tag: `acsb-tp-${sig.id}-${tp.level}`,
+            url: '/'
+          });
+
           await sleep(300);
         }
       }
@@ -840,7 +1056,10 @@ async function runBot() {
   console.log(`[ACSB Bot] Starting single scan at ${new Date(startedAt).toISOString()}`);
 
   const state = await loadState();
-  const livePrices = await fetchLivePricesMap(CONFIGURED_USDT_PAIRS);
+  const [livePrices, fcmContext] = await Promise.all([
+    fetchLivePricesMap(CONFIGURED_USDT_PAIRS),
+    loadFcmTokensContext()
+  ]);
   const availablePairs = CONFIGURED_USDT_PAIRS.filter((sym) => Number.isFinite(livePrices[sym]) && livePrices[sym] > 0);
 
   if (availablePairs.length === 0) {
@@ -850,7 +1069,7 @@ async function runBot() {
   console.log(`[ACSB Bot] Fetched live Binance prices for ${availablePairs.length}/${CONFIGURED_USDT_PAIRS.length} configured pairs.`);
 
   // 1. Evaluate active signals for TP1-TP8 and Stop Loss hits
-  const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt);
+  const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, fcmContext, startedAt);
 
   // 2. Scan all configured pairs across 15m, 1h, and 4h timeframes
   const activeSymbols = new Set(state.activeSignals.map((s) => s.symbol));
@@ -920,6 +1139,14 @@ async function runBot() {
       } catch (err) {
         console.error(`[Telegram] Failed sending signal ${newSig.pair}: ${err.message}`);
       }
+
+      await sendFcmMulticastAlert(fcmContext, {
+        title: `🚀 NEW SIGNAL: ${newSig.pair} (${newSig.direction} ${newSig.leverageNum}x)`,
+        body: `Entry: ${newSig.entryRange} | TP1: $${newSig.targets[0]?.priceFormatted || 'N/A'} | SL: $${newSig.stopLossFormatted} | Score: ${newSig.score}%`,
+        type: 'signal',
+        tag: `acsb-signal-${newSig.id}`,
+        url: '/'
+      });
 
       state.activeSignals.unshift(newSig);
       activeSymbols.add(symbol);

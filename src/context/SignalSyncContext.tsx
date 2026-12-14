@@ -1004,7 +1004,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const updatedSignals = syncedSignals.map(sig => {
       const tick = prices[sig.symbol];
       const livePrice = tick ? tick.price : getLivePrice(sig.symbol);
-      const isLiveFeedReady = Boolean(tick && tick.source !== 'Initial');
+      const isLiveFeedReady = Boolean(tick && tick.price > 0);
 
       if (!livePrice || isNaN(livePrice) || livePrice <= 0 || sig.entryPrice <= 0) {
         return sig;
@@ -1250,7 +1250,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     // 1. Whale Movement / High-Volatility Scanner Alerts
     Object.values(prices).forEach((tick) => {
-      if (!tick || tick.source === 'Initial' || tick.price <= 0) return;
+      if (!tick || tick.price <= 0) return;
 
       const prevPrice = lastSpotPriceRef.current[tick.symbol];
       lastSpotPriceRef.current[tick.symbol] = tick.price;
@@ -1287,7 +1287,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nextAlerts = alerts.map((rule) => {
         if (rule.triggered) return rule;
         const tick = prices[rule.symbol];
-        if (!tick || tick.source === 'Initial' || tick.price <= 0) return rule;
+        if (!tick || tick.price <= 0) return rule;
         const hit =
           rule.condition === 'above'
             ? tick.price >= rule.targetPrice
@@ -1315,8 +1315,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (
       btc &&
       eth &&
-      btc.source !== 'Initial' &&
-      eth.source !== 'Initial' &&
+      btc.price > 0 &&
+      eth.price > 0 &&
       !hasDailySummaryTriggeredToday()
     ) {
       markDailySummaryTriggeredToday();

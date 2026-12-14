@@ -35,7 +35,8 @@ interface LiveScannerItem {
 const COLOR_BY_SYMBOL = new Map(TOP_50_SCANNED_COINS.map(c => [c.symbol.toUpperCase(), c]));
 
 export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) => {
-  const { syncedSignals, getPriceData, refetchNow, syncFromGitHub } = useSignalSync();
+  const { syncedSignals, getPriceData, refetchNow, syncFromGitHub, pollError, isConnected, isWebSocketActive } = useSignalSync();
+  const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -49,7 +50,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
     try {
       const res = await fetch('/api/market/scanner-live');
       if (!res.ok) {
-        throw new Error(`Scanner feed HTTP ${res.status}`);
+        throw new Error('API Connection Error');
       }
       const data = await res.json();
       if (Array.isArray(data?.items)) {
@@ -58,8 +59,8 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         setUpdatedAt(typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString());
         setFetchError(null);
       }
-    } catch (err: unknown) {
-      setFetchError(err instanceof Error ? err.message : 'Unable to reach Binance 24hr scanner');
+    } catch {
+      setFetchError('API Connection Error');
     } finally {
       setLoading(false);
     }
@@ -107,7 +108,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         name: meta?.name || item.base,
         color: meta?.color || (effectiveSentiment === 'Bullish' ? 'from-emerald-500 to-teal-500' : 'from-rose-500 to-amber-500'),
         livePrice,
-        livePriceDisplay: livePrice > 0 ? `$${formatDynamicPrice(livePrice)}` : '--',
+        livePriceDisplay: livePrice > 0 ? `$${formatDynamicPrice(livePrice)}` : hasFeedError ? 'API Connection Error' : '--',
         liveRawChange: liveChange,
         liveChangeDisplay: `${liveChange >= 0 ? '+' : ''}${liveChange.toFixed(2)}%`,
         liveVolumeDisplay: liveVol,

@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
+export type PriceSource = 'WebSocket' | 'REST' | 'CoinGecko' | 'CoinPaprika' | 'OKX';
+
 export interface PriceTick {
   symbol: string;
   price: number;
@@ -10,7 +12,7 @@ export interface PriceTick {
   volume24h: string;
   tickDirection: 'up' | 'down' | 'none';
   lastUpdated: number;
-  source: 'WebSocket' | 'REST' | 'Initial';
+  source: PriceSource;
 }
 
 const DEFAULT_SYMBOLS = [
@@ -23,7 +25,61 @@ const DEFAULT_SYMBOLS = [
   'ADAUSDT'
 ];
 
-// Pass through exact real Binance market price 1:1 so signals and live ticker feeds match real market movements
+// Symbol -> CoinGecko coin slug map (identifiers only; zero prices)
+const COINGECKO_ID_MAP: Record<string, string> = {
+  BTC: 'bitcoin',
+  ETH: 'ethereum',
+  SOL: 'solana',
+  BNB: 'binancecoin',
+  XRP: 'ripple',
+  ADA: 'cardano',
+  DOGE: 'dogecoin',
+  SUI: 'sui',
+  PEPE: 'pepe',
+  AVAX: 'avalanche-2',
+  LINK: 'chainlink',
+  NEAR: 'near',
+  TAO: 'bittensor',
+  ONDO: 'ondo-finance',
+  AAVE: 'aave',
+  WIF: 'dogwifcoin',
+  RENDER: 'render-token',
+  FET: 'fetch-ai',
+  UNI: 'uniswap',
+  INJ: 'injective-protocol',
+  JUP: 'jupiter-exchange-solana',
+  PYTH: 'pyth-network',
+  SEI: 'sei-network',
+  STX: 'blockstack',
+  XLM: 'stellar',
+  HBAR: 'hedera-hashgraph',
+  OP: 'optimism',
+  WLD: 'worldcoin-wld',
+  LTC: 'litecoin',
+  CRV: 'curve-dao-token',
+  BONK: 'bonk',
+  ICP: 'internet-computer',
+  APT: 'aptos',
+  FLOKI: 'floki',
+  GALA: 'gala',
+  LDO: 'lido-dao',
+  TIA: 'celestia',
+  SAND: 'the-sandbox',
+  ATOM: 'cosmos',
+  AXS: 'axie-infinity',
+  RUNE: 'thorchain',
+  MANA: 'decentraland',
+  ALGO: 'algorand',
+  ARB: 'arbitrum',
+  SHIB: 'shiba-inu',
+  FIL: 'filecoin',
+  VET: 'vechain',
+  DOT: 'polkadot',
+  TON: 'the-open-network',
+  TRX: 'tron'
+};
+
+// Pass through exact real market price 1:1
 export function calibrateToRealMarket(_symbol: string, rawPrice: number): number {
   return rawPrice;
 }
@@ -39,7 +95,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     return Array.from(set);
   }, [symbolsKey]);
 
-  // Zero hardcoded mock prices: state starts empty and hydrates strictly via public Binance REST & WebSocket
+  // Zero hardcoded/fallback/mock prices: starts empty and hydrates strictly from live APIs
   const [prices, setPrices] = useState<Record<string, PriceTick>>({});
 
   const [isConnected, setIsConnected] = useState(false);
@@ -47,9 +103,9 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   const [lastTickTime, setLastTickTime] = useState<number>(Date.now());
   const [pollError, setPollError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const wsEndpointIdxRef = useRef<number>(0);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Normalize symbol (e.g. "BTC/USDT" -> "BTCUSDT")
   const normalizeSymbol = useCallback((sym: string): string => {
     return sym.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   }, []);
@@ -63,7 +119,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   }, []);
 
   // Update single symbol state (used by real-time WebSocket trade ticks)
-  const updatePriceData = useCallback((symbol: string, rawPrice: number, change24h?: number, high?: number, low?: number, source: 'WebSocket' | 'REST' = 'REST') => {
+  const updatePriceData = useCallback((symbol: string, rawPrice: number, change24h?: number, high?: number, low?: number, source: PriceSource = 'WebSocket') => {
     const norm = normalizeSymbol(symbol);
     const finalPrice = calibrateToRealMarket(norm, rawPrice);
 
@@ -90,10 +146,11 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     });
     setLastTickTime(Date.now());
     setIsConnected(true);
+    setPollError(null);
   }, [normalizeSymbol]);
 
-  // Batch update multiple symbols in one React render pass (used by 5s REST polling)
-  const batchUpdatePrices = useCallback((items: Array<{ symbol: string; rawPrice: number }>) => {
+  // Batch update multiple symbol prices in one React render pass
+  const batchUpdatePrices = useCallback((items: Array<{ symbol: string; rawPrice: number }>, source: PriceSource = 'REST') => {
     if (items.length === 0) return;
     const now = Date.now();
 
@@ -116,16 +173,17 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           volume24h: current ? current.volume24h : '--',
           tickDirection: tick,
           lastUpdated: now,
-          source: 'REST'
+          source
         };
       });
       return next;
     });
     setLastTickTime(now);
     setIsConnected(true);
+    setPollError(null);
   }, [normalizeSymbol]);
 
-  // Batch update 24hr stats (real change24h, high24h, low24h, quoteVolume from Binance)
+  // Batch update full 24hr stats (real price, change24h, high24h, low24h, quoteVolume)
   const batchUpdate24hrStats = useCallback((items: Array<{
     symbol: string;
     lastPrice: number;
@@ -133,7 +191,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     high24h: number;
     low24h: number;
     quoteVolume: number;
-  }>) => {
+  }>, source: PriceSource = 'REST', overwritePrice = false) => {
     if (items.length === 0) return;
     const now = Date.now();
     setPrices(prev => {
@@ -141,27 +199,257 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       items.forEach(item => {
         const norm = normalizeSymbol(item.symbol);
         const current = prev[norm];
-        const livePrice = current && current.price > 0 ? current.price : item.lastPrice;
+        const livePrice = overwritePrice
+          ? item.lastPrice
+          : (current && current.price > 0 ? current.price : item.lastPrice);
         if (!livePrice || livePrice <= 0) return;
+        const oldPrice = current ? current.price : livePrice;
+        const tick: 'up' | 'down' | 'none' = overwritePrice
+          ? (livePrice > oldPrice ? 'up' : livePrice < oldPrice ? 'down' : 'none')
+          : (current ? current.tickDirection : 'none');
+
         next[norm] = {
           symbol: norm,
           price: livePrice,
-          rawApiPrice: current ? current.rawApiPrice : item.lastPrice,
+          rawApiPrice: overwritePrice ? item.lastPrice : (current ? current.rawApiPrice : item.lastPrice),
           change24h: item.change24h,
           high24h: item.high24h > 0 ? item.high24h : livePrice,
           low24h: item.low24h > 0 ? item.low24h : livePrice,
-          volume24h: formatVolumeUsd(item.quoteVolume),
-          tickDirection: current ? current.tickDirection : 'none',
-          lastUpdated: current ? Math.max(current.lastUpdated, now) : now,
-          source: current ? current.source : 'REST'
+          volume24h: item.quoteVolume > 0 ? formatVolumeUsd(item.quoteVolume) : (current ? current.volume24h : '--'),
+          tickDirection: tick,
+          lastUpdated: now,
+          source: current?.source === 'WebSocket' ? 'WebSocket' : source
         };
       });
       return next;
     });
+    setLastTickTime(now);
     setIsConnected(true);
+    setPollError(null);
   }, [normalizeSymbol, formatVolumeUsd]);
 
-  // REST Polling Function: Polls Binance Public REST API for tracked symbols
+  // Helper: fetch CORS-friendly CoinGecko market + simple price data for tracked symbols
+  const fetchCoinGeckoBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
+    const symbolSet = new Set(symbols);
+    const updates: Array<{
+      symbol: string;
+      lastPrice: number;
+      change24h: number;
+      high24h: number;
+      low24h: number;
+      quoteVolume: number;
+    }> = [];
+    const foundSymbols = new Set<string>();
+
+    try {
+      const url = 'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=150&page=1&price_change_percentage=24h';
+      const res = await fetch(url);
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list)) {
+          const byBase = new Map<string, any>();
+          list.forEach((coin: any) => {
+            const base = typeof coin?.symbol === 'string' ? coin.symbol.toUpperCase() : '';
+            if (base && !byBase.has(base)) {
+              byBase.set(base, coin);
+            }
+          });
+          symbols.forEach(sym => {
+            const base = sym.replace(/USDT$|USD$/i, '').toUpperCase();
+            const coin = byBase.get(base);
+            const p = Number(coin?.current_price);
+            if (Number.isFinite(p) && p > 0 && symbolSet.has(sym)) {
+              foundSymbols.add(sym);
+              updates.push({
+                symbol: sym,
+                lastPrice: p,
+                change24h: Number(coin?.price_change_percentage_24h) || 0,
+                high24h: Number(coin?.high_24h) > 0 ? Number(coin.high_24h) : p,
+                low24h: Number(coin?.low_24h) > 0 ? Number(coin.low_24h) : p,
+                quoteVolume: Number(coin?.total_volume) || 0
+              });
+            }
+          });
+        }
+      }
+    } catch {
+      // Try simple/price below
+    }
+
+    // Check any missing symbols via mapped CoinGecko IDs
+    const missing = symbols.filter(s => !foundSymbols.has(s));
+    const missingIds = Array.from(
+      new Set(
+        missing
+          .map(s => COINGECKO_ID_MAP[s.replace(/USDT$|USD$/i, '').toUpperCase()])
+          .filter(Boolean)
+      )
+    );
+    if (missingIds.length > 0) {
+      try {
+        const simpleUrl = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(missingIds.join(','))}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
+        const simpleRes = await fetch(simpleUrl);
+        if (simpleRes.ok) {
+          const simpleJson = await simpleRes.json();
+          missing.forEach(sym => {
+            const id = COINGECKO_ID_MAP[sym.replace(/USDT$|USD$/i, '').toUpperCase()];
+            const entry = id ? simpleJson?.[id] : null;
+            const p = Number(entry?.usd);
+            if (Number.isFinite(p) && p > 0) {
+              foundSymbols.add(sym);
+              updates.push({
+                symbol: sym,
+                lastPrice: p,
+                change24h: Number(entry?.usd_24h_change) || 0,
+                high24h: p,
+                low24h: p,
+                quoteVolume: Number(entry?.usd_24h_vol) || 0
+              });
+            }
+          });
+        }
+      } catch {
+        // Ignore simple price fallback error
+      }
+    }
+
+    if (updates.length > 0) {
+      if (includeStats) {
+        batchUpdate24hrStats(updates, 'CoinGecko', true);
+      } else {
+        batchUpdatePrices(
+          updates.map(u => ({ symbol: u.symbol, rawPrice: u.lastPrice })),
+          'CoinGecko'
+        );
+      }
+      return true;
+    }
+    return false;
+  }, [symbols, batchUpdate24hrStats, batchUpdatePrices]);
+
+  // Helper: fetch CORS-friendly OKX SPOT public tickers backup
+  const fetchOkxBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
+    try {
+      const res = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT');
+      if (!res.ok) return false;
+      const json = await res.json();
+      const rows = Array.isArray(json?.data) ? json.data : [];
+      if (!rows.length) return false;
+
+      const byPair = new Map<string, any>();
+      rows.forEach((r: any) => {
+        if (typeof r?.instId === 'string' && r.instId.endsWith('-USDT')) {
+          byPair.set(r.instId.replace('-', '').toUpperCase(), r);
+        }
+      });
+
+      const updates: Array<{
+        symbol: string;
+        lastPrice: number;
+        change24h: number;
+        high24h: number;
+        low24h: number;
+        quoteVolume: number;
+      }> = [];
+
+      symbols.forEach(sym => {
+        const t = byPair.get(sym);
+        if (!t) return;
+        const last = parseFloat(t.last);
+        const open24 = parseFloat(t.open24h);
+        const high24 = parseFloat(t.high24h);
+        const low24 = parseFloat(t.low24h);
+        const volCcy = parseFloat(t.volCcy24h);
+        if (Number.isFinite(last) && last > 0) {
+          const chg = Number.isFinite(open24) && open24 > 0 ? ((last - open24) / open24) * 100 : 0;
+          updates.push({
+            symbol: sym,
+            lastPrice: last,
+            change24h: chg,
+            high24h: Number.isFinite(high24) && high24 > 0 ? high24 : last,
+            low24h: Number.isFinite(low24) && low24 > 0 ? low24 : last,
+            quoteVolume: Number.isFinite(volCcy) && volCcy > 0 ? volCcy : 0
+          });
+        }
+      });
+
+      if (updates.length > 0) {
+        if (includeStats) {
+          batchUpdate24hrStats(updates, 'OKX', true);
+        } else {
+          batchUpdatePrices(
+            updates.map(u => ({ symbol: u.symbol, rawPrice: u.lastPrice })),
+            'OKX'
+          );
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [symbols, batchUpdate24hrStats, batchUpdatePrices]);
+
+  // Helper: fetch CORS-friendly CoinPaprika public tickers backup
+  const fetchCoinPaprikaBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
+    try {
+      const res = await fetch('https://api.coinpaprika.com/v1/tickers?limit=250');
+      if (!res.ok) return false;
+      const rows = await res.json();
+      if (!Array.isArray(rows) || !rows.length) return false;
+
+      const byBase = new Map<string, any>();
+      rows.forEach((r: any) => {
+        const base = typeof r?.symbol === 'string' ? r.symbol.toUpperCase() : '';
+        if (base && !byBase.has(base)) {
+          byBase.set(base, r);
+        }
+      });
+
+      const updates: Array<{
+        symbol: string;
+        lastPrice: number;
+        change24h: number;
+        high24h: number;
+        low24h: number;
+        quoteVolume: number;
+      }> = [];
+
+      symbols.forEach(sym => {
+        const base = sym.replace(/USDT$|USD$/i, '').toUpperCase();
+        const item = byBase.get(base);
+        const usd = item?.quotes?.USD;
+        const p = Number(usd?.price);
+        if (Number.isFinite(p) && p > 0) {
+          updates.push({
+            symbol: sym,
+            lastPrice: p,
+            change24h: Number(usd?.percent_change_24h) || 0,
+            high24h: p,
+            low24h: p,
+            quoteVolume: Number(usd?.volume_24h) || 0
+          });
+        }
+      });
+
+      if (updates.length > 0) {
+        if (includeStats) {
+          batchUpdate24hrStats(updates, 'CoinPaprika', true);
+        } else {
+          batchUpdatePrices(
+            updates.map(u => ({ symbol: u.symbol, rawPrice: u.lastPrice })),
+            'CoinPaprika'
+          );
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [symbols, batchUpdate24hrStats, batchUpdatePrices]);
+
+  // REST Polling Function: Binance Public REST -> Server Proxy -> CORS-friendly Public Backups (CoinGecko / OKX / CoinPaprika)
   const fetchBinanceRestPrices = useCallback(async () => {
     if (symbols.length === 0) return;
 
@@ -176,64 +464,53 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           }
         }
       });
-      batchUpdatePrices(updates);
-      setPollError(null);
+      if (updates.length > 0) {
+        batchUpdatePrices(updates, 'REST');
+        return true;
+      }
+      return false;
     };
 
     try {
-      // 1. Try targeted Binance batch if <= 10 symbols, otherwise fetch full ticker list so non-Binance-spot pairs don't 400 the batch
       if (symbols.length <= 10) {
         const encodedSymbols = encodeURIComponent(JSON.stringify(symbols));
         const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbols=${encodedSymbols}`);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data)) {
-            applyTickerArray(data);
-            return;
+          if (Array.isArray(data) && applyTickerArray(data)) return;
+        }
+      }
+
+      for (const endpoint of [
+        'https://api.binance.com/api/v3/ticker/price',
+        'https://data-api.binance.vision/api/v3/ticker/price',
+        '/api/binance/prices'
+      ]) {
+        try {
+          const res = await fetch(endpoint);
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data) && applyTickerArray(data)) return;
           }
+        } catch {
+          // Try next endpoint
         }
       }
 
-      // 2. Direct full Binance ticker endpoint
-      const allRes = await fetch('https://api.binance.com/api/v3/ticker/price');
-      if (allRes.ok) {
-        const allData = await allRes.json();
-        if (Array.isArray(allData)) {
-          applyTickerArray(allData);
-          return;
-        }
-      }
+      // Public CORS-friendly backups if Binance REST/Proxy are blocked or unavailable
+      if (await fetchCoinGeckoBackup(false)) return;
+      if (await fetchOkxBackup(false)) return;
+      if (await fetchCoinPaprikaBackup(false)) return;
 
-      // 3. Official Binance data mirror fallback (bypasses HTTP 451 geo-restrictions)
-      const mirrorRes = await fetch('https://data-api.binance.vision/api/v3/ticker/price');
-      if (mirrorRes.ok) {
-        const mirrorData = await mirrorRes.json();
-        if (Array.isArray(mirrorData)) {
-          applyTickerArray(mirrorData);
-          return;
-        }
-      }
-      throw new Error(`Binance REST returned ${allRes.status}`);
+      setPollError('API Connection Error');
+      setIsConnected(false);
     } catch {
-      // 4. Fallback to local server proxy endpoint if direct browser call hits CORS/rate-limit
-      try {
-        const proxyRes = await fetch('/api/binance/prices');
-        if (proxyRes.ok) {
-          const proxyData = await proxyRes.json();
-          if (Array.isArray(proxyData)) {
-            applyTickerArray(proxyData);
-            return;
-          }
-        }
-        throw new Error(`Proxy returned ${proxyRes.status}`);
-      } catch (err: any) {
-        setPollError(err?.message || 'Unable to reach Binance API. Retrying...');
-        setIsConnected(false);
-      }
+      setPollError('API Connection Error');
+      setIsConnected(false);
     }
-  }, [symbols, batchUpdatePrices]);
+  }, [symbols, batchUpdatePrices, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup]);
 
-  // Fetch 24hr stats (real 24h % change, high, low, volume) from Binance Public API
+  // Fetch 24hr stats (real 24h % change, high, low, volume) from Binance or CORS-friendly public backups
   const fetchBinance24hrStats = useCallback(async () => {
     if (symbols.length === 0) return;
     const symbolSet = new Set(symbols);
@@ -267,8 +544,10 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         }
       });
       if (updates.length > 0) {
-        batchUpdate24hrStats(updates);
+        batchUpdate24hrStats(updates, 'REST', false);
+        return true;
       }
+      return false;
     };
 
     for (const url of [
@@ -280,8 +559,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         const res = await fetch(url);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data)) {
-            apply24hrArray(data);
+          if (Array.isArray(data) && apply24hrArray(data)) {
             return;
           }
         }
@@ -289,23 +567,31 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         // Try next endpoint
       }
     }
-  }, [symbols, batchUpdate24hrStats]);
+
+    if (await fetchCoinGeckoBackup(true)) return;
+    if (await fetchOkxBackup(true)) return;
+    await fetchCoinPaprikaBackup(true);
+  }, [symbols, batchUpdate24hrStats, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup]);
 
   // WebSocket Connection + 5s REST Polling + 30s 24hr Stats Polling
   useEffect(() => {
     if (symbols.length === 0) return;
     let isMounted = true;
 
-    // Fetch immediately on mount
     fetchBinanceRestPrices();
     fetchBinance24hrStats();
 
-    // Setup Binance WebSocket multi-stream for real-time trade ticks
     const streamParams = symbols.map(s => `${s.toLowerCase()}@trade`).join('/');
-    const wsUrl = `wss://stream.binance.com:9443/stream?streams=${streamParams}`;
+    const wsEndpoints = [
+      `wss://stream.binance.com:9443/stream?streams=${streamParams}`,
+      `wss://data-stream.binance.vision/stream?streams=${streamParams}`
+    ];
 
     function connectWebSocket() {
       if (!isMounted) return;
+      const wsUrl = wsEndpoints[wsEndpointIdxRef.current % wsEndpoints.length];
+      wsEndpointIdxRef.current += 1;
+
       try {
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
@@ -321,13 +607,11 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           if (!isMounted) return;
           try {
             const msg = JSON.parse(event.data);
-            if (msg && msg.data) {
-              const d = msg.data;
-              const sym = d.s; // Symbol (e.g. "BTCUSDT")
-              const p = parseFloat(d.p); // Trade price
-              if (sym && !isNaN(p) && p > 0) {
-                updatePriceData(sym, p, undefined, undefined, undefined, 'WebSocket');
-              }
+            const d = msg?.data || msg;
+            const sym = d?.s;
+            const p = parseFloat(d?.p);
+            if (sym && !isNaN(p) && p > 0) {
+              updatePriceData(sym, p, undefined, undefined, undefined, 'WebSocket');
             }
           } catch (err) {
             console.error('Error parsing Binance WS message:', err);
@@ -357,7 +641,6 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
 
     connectWebSocket();
 
-    // Continuous REST polling every 5 seconds & 24hr stats every 30 seconds
     const pollInterval = setInterval(() => {
       fetchBinanceRestPrices();
     }, 5000);
@@ -379,7 +662,6 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     };
   }, [symbols, fetchBinanceRestPrices, fetchBinance24hrStats, updatePriceData]);
 
-  // Helper method to look up a price for any coin format (e.g. "BTC", "BTC/USDT", "BTCUSDT")
   const getLivePrice = useCallback((coinOrPair: string): number => {
     let norm = normalizeSymbol(coinOrPair);
     if (!norm.endsWith('USDT') && !norm.endsWith('USD')) {

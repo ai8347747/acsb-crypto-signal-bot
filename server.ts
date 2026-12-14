@@ -192,7 +192,73 @@ async function startServer() {
     res.json({ status: 'active', engine: 'Amtola Crypto Signal Bot (ACSB) v5.0' });
   });
 
-  // Binance public price proxy endpoint (fallback if browser CORS/WebSocket drops)
+  // Helper: fetch backup spot tickers formatted like Binance ticker/24hr from OKX or CoinGecko
+  async function fetchBackupMarketTickers(): Promise<any[]> {
+    try {
+      const okx = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 8000);
+      if (Array.isArray(okx?.data) && okx.data.length > 0) {
+        const mapped = okx.data
+          .filter((r: any) => typeof r?.instId === 'string' && r.instId.endsWith('-USDT'))
+          .map((r: any) => {
+            const last = parseFloat(r.last);
+            const open24 = parseFloat(r.open24h) || last;
+            const high24 = parseFloat(r.high24h) || last;
+            const low24 = parseFloat(r.low24h) || last;
+            const volUsd = parseFloat(r.volCcy24h) || 0;
+            const chg = open24 > 0 ? ((last - open24) / open24) * 100 : 0;
+            return {
+              symbol: r.instId.replace('-', '').toUpperCase(),
+              price: String(last),
+              lastPrice: String(last),
+              openPrice: String(open24),
+              highPrice: String(high24),
+              lowPrice: String(low24),
+              weightedAvgPrice: String((high24 + low24 + last) / 3),
+              priceChangePercent: chg.toFixed(4),
+              quoteVolume: String(volUsd)
+            };
+          })
+          .filter((t: any) => parseFloat(t.lastPrice) > 0);
+        if (mapped.length > 0) return mapped;
+      }
+    } catch {
+      // Try CoinGecko next
+    }
+
+    try {
+      const cg = await fetchJsonWithTimeout(
+        'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1&price_change_percentage=24h',
+        8000
+      );
+      if (Array.isArray(cg) && cg.length > 0) {
+        return cg
+          .filter((c: any) => typeof c?.symbol === 'string' && Number(c?.current_price) > 0)
+          .map((c: any) => {
+            const p = Number(c.current_price);
+            const high24 = Number(c.high_24h) > 0 ? Number(c.high_24h) : p;
+            const low24 = Number(c.low_24h) > 0 ? Number(c.low_24h) : p;
+            const chg = Number(c.price_change_percentage_24h) || 0;
+            const vol = Number(c.total_volume) || 0;
+            return {
+              symbol: `${c.symbol.toUpperCase()}USDT`,
+              price: String(p),
+              lastPrice: String(p),
+              openPrice: String(chg !== -100 ? p / (1 + chg / 100) : p),
+              highPrice: String(high24),
+              lowPrice: String(low24),
+              weightedAvgPrice: String((high24 + low24 + p) / 3),
+              priceChangePercent: chg.toFixed(4),
+              quoteVolume: String(vol)
+            };
+          });
+      }
+    } catch {
+      // All backups failed
+    }
+    return [];
+  }
+
+  // Binance public price proxy endpoint (with OKX/CoinGecko backup if Binance fails)
   app.get('/api/binance/prices', async (req, res) => {
     try {
       const symbolsParam = typeof req.query.symbols === 'string' ? req.query.symbols : '';
@@ -214,15 +280,21 @@ async function startServer() {
         }
       }
       if (!data) {
-        throw new Error('All Binance ticker mirrors failed');
+        const backup = await fetchBackupMarketTickers();
+        if (backup.length > 0) {
+          data = backup.map((b) => ({ symbol: b.symbol, price: b.price }));
+        }
+      }
+      if (!data) {
+        return res.status(502).json({ error: 'API Connection Error' });
       }
       res.json(data);
-    } catch (err: any) {
-      res.status(502).json({ error: 'Failed to fetch from Binance', message: err.message });
+    } catch {
+      res.status(502).json({ error: 'API Connection Error' });
     }
   });
 
-  // Binance 24hr ticker proxy endpoint (real 24h change %, high, low, quoteVolume)
+  // Binance 24hr ticker proxy endpoint (with OKX/CoinGecko backup if Binance fails)
   app.get('/api/binance/ticker24hr', async (req, res) => {
     try {
       const symbolParam = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
@@ -242,11 +314,17 @@ async function startServer() {
         }
       }
       if (!data) {
-        throw new Error('Failed to fetch 24hr ticker from Binance');
+        const backup = await fetchBackupMarketTickers();
+        if (backup.length > 0) {
+          data = symbolParam ? backup.find((b) => b.symbol === symbolParam) || null : backup;
+        }
+      }
+      if (!data) {
+        return res.status(502).json({ error: 'API Connection Error' });
       }
       res.json(data);
-    } catch (err: any) {
-      res.status(502).json({ error: 'Failed to fetch 24hr ticker from Binance', message: err.message });
+    } catch {
+      res.status(502).json({ error: 'API Connection Error' });
     }
   });
 
@@ -317,7 +395,7 @@ async function startServer() {
     res.json({ ...result, state });
   });
 
-  // Real-Time Binance 24hr Universe & Dynamic Market Scanner
+  // Real-Time Binance 24hr Universe & Dynamic Market Scanner (with OKX/CoinGecko backup)
   app.get('/api/market/scanner-live', async (_req, res) => {
     try {
       let tickers: any[] = [];
@@ -329,7 +407,10 @@ async function startServer() {
         }
       }
       if (!tickers.length) {
-        return res.status(502).json({ error: 'Binance 24hr ticker feed unavailable' });
+        tickers = await fetchBackupMarketTickers();
+      }
+      if (!tickers.length) {
+        return res.status(502).json({ error: 'API Connection Error' });
       }
 
       const usdtTickers = tickers.filter(
@@ -933,17 +1014,18 @@ async function startServer() {
     }
   });
 
-  // Helper: fetch live Binance spot price and 24h stats without API key
+  // Helper: fetch live market spot price and 24h stats without API key (Binance -> OKX -> CoinGecko)
   async function fetchLiveBinanceStats(rawSymbol: string) {
     const clean = rawSymbol.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     const pairSymbol = clean.endsWith('USDT') ? clean : `${clean}USDT`;
+    const baseAsset = pairSymbol.replace(/USDT$/, '');
     let price = 0;
     let change24h = 0;
     let high24h = 0;
     let low24h = 0;
     let quoteVol = 0;
 
-    for (const host of ['https://api.binance.com', 'https://data-api.binance.vision']) {
+    for (const host of BINANCE_HOSTS) {
       try {
         const res = await fetch(`${host}/api/v3/ticker/24hr?symbol=${encodeURIComponent(pairSymbol)}`);
         if (res.ok) {
@@ -963,7 +1045,7 @@ async function startServer() {
       }
     }
     if (price <= 0) {
-      for (const host of ['https://api.binance.com', 'https://data-api.binance.vision']) {
+      for (const host of BINANCE_HOSTS) {
         try {
           const res = await fetch(`${host}/api/v3/ticker/price?symbol=${encodeURIComponent(pairSymbol)}`);
           if (res.ok) {
@@ -971,14 +1053,52 @@ async function startServer() {
             const p = parseFloat(d?.price);
             if (Number.isFinite(p) && p > 0) {
               price = p;
-              high24h = p * 1.02;
-              low24h = p * 0.98;
+              high24h = p;
+              low24h = p;
               break;
             }
           }
         } catch {
           // Try next mirror
         }
+      }
+    }
+    if (price <= 0) {
+      try {
+        const okx = await fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(baseAsset + '-USDT')}`, 7000);
+        const t = Array.isArray(okx?.data) ? okx.data[0] : null;
+        const p = parseFloat(t?.last);
+        if (Number.isFinite(p) && p > 0) {
+          const open24 = parseFloat(t?.open24h) || p;
+          price = p;
+          change24h = open24 > 0 ? ((p - open24) / open24) * 100 : 0;
+          high24h = parseFloat(t?.high24h) || p;
+          low24h = parseFloat(t?.low24h) || p;
+          quoteVol = parseFloat(t?.volCcy24h) || 0;
+        }
+      } catch {
+        // Try CoinGecko next
+      }
+    }
+    if (price <= 0) {
+      try {
+        const cg = await fetchJsonWithTimeout(
+          'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=150&page=1&price_change_percentage=24h',
+          7000
+        );
+        if (Array.isArray(cg)) {
+          const match = cg.find((c: any) => typeof c?.symbol === 'string' && c.symbol.toUpperCase() === baseAsset);
+          const p = Number(match?.current_price);
+          if (Number.isFinite(p) && p > 0) {
+            price = p;
+            change24h = Number(match?.price_change_percentage_24h) || 0;
+            high24h = Number(match?.high_24h) > 0 ? Number(match.high_24h) : p;
+            low24h = Number(match?.low_24h) > 0 ? Number(match.low_24h) : p;
+            quoteVol = Number(match?.total_volume) || 0;
+          }
+        }
+      } catch {
+        // All sources exhausted
       }
     }
     const fmt = (v: number) => {
@@ -991,13 +1111,16 @@ async function startServer() {
     return { pairSymbol, price, change24h, high24h, low24h, quoteVol, fmt };
   }
 
-  // ACSB Professional Futures Signal endpoint (strictly live Binance prices)
+  // ACSB Professional Futures Signal endpoint (strictly live market prices)
   app.post('/api/generate-signal', async (req, res) => {
     try {
       const { coin } = req.body;
       const coinSymbol = (coin || 'BTC').replace(/USDT$/i, '').toUpperCase();
       const live = await fetchLiveBinanceStats(coinSymbol);
       const p = live.price;
+      if (!Number.isFinite(p) || p <= 0) {
+        return res.status(502).json({ error: 'API Connection Error' });
+      }
       const isLong = live.change24h >= -1.5;
       const dir = isLong ? 'LONG' : 'SHORT';
       const entryLow = p * 0.9975;
@@ -1088,13 +1211,16 @@ async function startServer() {
     }
   });
 
-  // AI Institutional Crypto Analytics endpoint (strictly live Binance prices)
+  // AI Institutional Crypto Analytics endpoint (strictly live market prices)
   app.post('/api/ai-analyze', async (req, res) => {
     try {
       const { prompt, coin, timeframe } = req.body;
       const live = await fetchLiveBinanceStats(coin || 'BTCUSDT');
       const p = live.price;
-      const currentPrice = p > 0 ? `$${live.fmt(p)}` : 'Live feed unavailable';
+      if (!Number.isFinite(p) || p <= 0) {
+        return res.status(502).json({ error: 'API Connection Error' });
+      }
+      const currentPrice = `$${live.fmt(p)}`;
       const isBull = live.change24h >= 0;
 
       const templateResponse = `━━━━━━━━━━━━━━━━━━
@@ -1177,6 +1303,9 @@ $${live.fmt(isBull ? p * 1.05 : p * 0.95)}
   app.get('/api/market-intelligence', async (_req, res) => {
     try {
       const btc = await fetchLiveBinanceStats('BTCUSDT');
+      if (!Number.isFinite(btc.price) || btc.price <= 0) {
+        return res.status(502).json({ error: 'API Connection Error' });
+      }
       res.json({
         headline: 'Monitoring Global Crypto Markets 24/7',
         stats: {
@@ -1187,8 +1316,8 @@ $${live.fmt(isBull ? p * 1.05 : p * 0.95)}
           globalSentiment: btc.change24h >= 0 ? 'Bullish' : 'Bearish'
         }
       });
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
+    } catch {
+      res.status(502).json({ error: 'API Connection Error' });
     }
   });
 

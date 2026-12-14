@@ -137,6 +137,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         <div className={`flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-xl font-bold font-mono border shrink-0 ${
           isWebSocketActive || isConnected
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+            : pollError
+            ? 'bg-rose-500/15 border-rose-500/30 text-rose-400'
             : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
         }`}>
           <span className="relative flex h-2.5 w-2.5">
@@ -144,10 +146,10 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
             )}
             <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${
-              isWebSocketActive || isConnected ? 'bg-emerald-400' : 'bg-amber-400'
+              isWebSocketActive || isConnected ? 'bg-emerald-400' : pollError ? 'bg-rose-400' : 'bg-amber-400'
             }`} />
           </span>
-          <span>{isWebSocketActive ? 'LIVE WS' : isConnected ? 'LIVE 5s REST' : 'CONNECTING'}</span>
+          <span>{isWebSocketActive ? 'LIVE WS' : isConnected ? 'LIVE REST' : pollError ? 'API ERROR' : 'CONNECTING'}</span>
         </div>
       </div>
 
@@ -167,16 +169,16 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </div>
       )}
 
-      {/* Graceful Error Banner if Binance API connection drops */}
-      {pollError && !isWebSocketActive && (
-        <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 mb-4 flex items-center justify-between text-xs text-amber-300 z-10 relative">
+      {/* Graceful Error Banner if live market API connection drops */}
+      {pollError && !isWebSocketActive && !isConnected && (
+        <div className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-3 mb-4 flex items-center justify-between text-xs text-rose-300 z-10 relative">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span>Feed interrupted: {pollError}</span>
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span className="font-bold">{pollError}</span>
           </div>
           <button
             onClick={() => refetchNow()}
-            className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 rounded-lg font-bold text-amber-200 cursor-pointer shrink-0 ml-2"
+            className="px-2.5 py-1 bg-rose-500/20 hover:bg-rose-500/30 rounded-lg font-bold text-rose-200 cursor-pointer shrink-0 ml-2"
           >
             Retry
           </button>
@@ -375,9 +377,21 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
 
                 <div className="flex items-center justify-between">
                   <div className={`text-xl font-black font-mono tracking-tight transition-colors ${
-                    !sig.hasLivePrice ? 'text-slate-400 text-base' : sig.tickDirection === 'up' ? 'text-emerald-400' : sig.tickDirection === 'down' ? 'text-rose-400' : 'text-white'
+                    !sig.hasLivePrice
+                      ? pollError && !isConnected && !isWebSocketActive
+                        ? 'text-rose-400 text-sm'
+                        : 'text-slate-400 text-base'
+                      : sig.tickDirection === 'up'
+                      ? 'text-emerald-400'
+                      : sig.tickDirection === 'down'
+                      ? 'text-rose-400'
+                      : 'text-white'
                   }`}>
-                    {sig.hasLivePrice ? `$${formatDynamicPrice(sig.livePrice)}` : 'Fetching...'}
+                    {sig.hasLivePrice
+                      ? `$${formatDynamicPrice(sig.livePrice)}`
+                      : pollError && !isConnected && !isWebSocketActive
+                      ? 'API Connection Error'
+                      : 'Fetching...'}
                   </div>
 
                   {/* Live ROI & PnL */}
@@ -400,7 +414,9 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                 <div className="text-[9px] text-slate-400 font-mono mt-2 pt-1.5 border-t border-slate-800/70 flex items-center justify-between gap-2">
                   <span className="truncate">
                     {!sig.hasLivePrice
-                      ? 'Waiting for live Binance price tick...'
+                      ? pollError && !isConnected && !isWebSocketActive
+                        ? 'API Connection Error'
+                        : 'Waiting for live market price tick...'
                       : isLong
                       ? `ROI = ((${formatDynamicPrice(sig.livePrice)} - ${formatDynamicPrice(sig.entryPrice)}) / ${formatDynamicPrice(sig.entryPrice)}) * ${sig.leverageNum}x * 100`
                       : `ROI = ((${formatDynamicPrice(sig.entryPrice)} - ${formatDynamicPrice(sig.livePrice)}) / ${formatDynamicPrice(sig.entryPrice)}) * ${sig.leverageNum}x * 100`}

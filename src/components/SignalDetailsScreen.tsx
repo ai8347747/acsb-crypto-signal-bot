@@ -71,7 +71,8 @@ function computeRsi14(closes: number[]): number | null {
 }
 
 export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentScreen }) => {
-  const { syncedSignals, toAcsbSignalFormat, getPriceData } = useSignalSync();
+  const { syncedSignals, toAcsbSignalFormat, getPriceData, pollError, isConnected, isWebSocketActive } = useSignalSync();
+  const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   const activeSignal: CryptoSignal | null = useMemo(() => {
     if (signal) return signal;
@@ -131,6 +132,8 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
   const [ma25, setMa25] = useState<number | null>(null);
   const [rsi14, setRsi14] = useState<number | null>(null);
   const [metricsLoaded, setMetricsLoaded] = useState(false);
+  const [metricsError, setMetricsError] = useState(false);
+  const [klinesError, setKlinesError] = useState(false);
 
   const [metrics, setMetrics] = useState<InstitutionalMetrics>({
     symbol: rawSymbol,
@@ -162,6 +165,8 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
   useEffect(() => {
     let isMounted = true;
     setMetricsLoaded(false);
+    setMetricsError(false);
+    setKlinesError(false);
 
     async function fetchMetrics() {
       try {
@@ -171,10 +176,13 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           if (isMounted && data && data.symbol) {
             setMetrics(data);
             setMetricsLoaded(true);
+            setMetricsError(false);
+            return;
           }
         }
+        if (isMounted) setMetricsError(true);
       } catch {
-        // Keep last state
+        if (isMounted) setMetricsError(true);
       }
     }
 
@@ -223,11 +231,13 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           setMa25(maVal);
           setRsi14(rsiVal);
           setCandles(bars);
+          setKlinesError(false);
           return;
         } catch {
           // Try next endpoint
         }
       }
+      if (isMounted) setKlinesError(true);
     }
 
     fetchMetrics();
@@ -346,6 +356,8 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
             <p className="text-[10px] text-slate-400">
               {metricsLoaded
                 ? `Passed ${metrics.passedCount}/5 Live Structure, CVD, VWAP & Futures Checks`
+                : metricsError
+                ? 'API Connection Error'
                 : 'Fetching live Binance klines, depth & Coinbase spot feed...'}
             </p>
           </div>
@@ -390,9 +402,13 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
               Binance 1H Chart ({activeSignal.pair}) {liveBinanceDisplay > 0 ? `• $${formatDynamicPrice(liveBinanceDisplay)}` : ''}
             </span>
             <span className={`font-semibold ${
-              !liveTick ? 'text-slate-400' : liveTick.change24h >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              !liveTick ? (hasFeedError ? 'text-rose-400' : 'text-slate-400') : liveTick.change24h >= 0 ? 'text-emerald-400' : 'text-rose-400'
             }`}>
-              {liveTick ? `${liveTick.change24h >= 0 ? '+' : ''}${liveTick.change24h.toFixed(2)}% (24H)` : 'Loading...'}
+              {liveTick
+                ? `${liveTick.change24h >= 0 ? '+' : ''}${liveTick.change24h.toFixed(2)}% (24H)`
+                : hasFeedError
+                ? 'API Connection Error'
+                : 'Loading...'}
             </span>
           </div>
 
@@ -407,7 +423,9 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
                 </div>
               ))
             ) : (
-              <div className="text-[11px] text-slate-500 self-center font-mono">Loading Binance 1H klines...</div>
+              <div className={`text-[11px] self-center font-mono ${klinesError ? 'text-rose-400' : 'text-slate-500'}`}>
+                {klinesError ? 'API Connection Error' : 'Loading Binance 1H klines...'}
+              </div>
             )}
           </div>
 

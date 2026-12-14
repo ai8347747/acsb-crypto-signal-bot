@@ -11,7 +11,9 @@ import {
   setPushNotificationsEnabled,
   getNotificationPermissionState,
   requestNotificationPermissionAndRegisterFcm,
-  getNotificationHistory
+  getNotificationHistory,
+  getSavedFcmToken,
+  saveFcmTokenToFirestore
 } from '../services/notifications';
 
 const OVERVIEW_COINS = [
@@ -32,8 +34,10 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     prices,
     isConnected,
     isWebSocketActive,
+    pollError,
     getLivePrice,
     getPriceData,
+    refetchNow,
     syncedSignals,
     todayProfit10Signals,
     todayLoss10Signals,
@@ -48,6 +52,8 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   const [unreadCount, setUnreadCount] = useState<number>(
     () => getNotificationHistory().filter((n) => !n.read).length
   );
+  const [alertStatusToast, setAlertStatusToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const [enablingAlerts, setEnablingAlerts] = useState(false);
 
   useEffect(() => {
     const syncNotifState = () => {
@@ -64,14 +70,37 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   }, []);
 
   const handleToggleTopBellPush = async () => {
+    if (enablingAlerts) return;
     if (!pushEnabled || permState !== 'granted') {
-      setPushNotificationsEnabled(true);
-      setPushEnabled(true);
-      const res = await requestNotificationPermissionAndRegisterFcm();
-      setPermState(res.permission);
+      setEnablingAlerts(true);
+      try {
+        setPushNotificationsEnabled(true);
+        setPushEnabled(true);
+        const res = await requestNotificationPermissionAndRegisterFcm(undefined, {
+          forceSyncFirestore: true
+        });
+        setPermState(res.permission);
+        if (res.permission !== 'granted') {
+          setPushNotificationsEnabled(false);
+          setPushEnabled(false);
+        }
+        setAlertStatusToast({
+          ok: res.permission === 'granted' && (res.firestoreSaved ?? true),
+          text: res.message
+        });
+        setTimeout(() => setAlertStatusToast(null), 4500);
+      } finally {
+        setEnablingAlerts(false);
+      }
     } else {
       setPushNotificationsEnabled(false);
       setPushEnabled(false);
+      const existingToken = getSavedFcmToken();
+      if (existingToken) {
+        void saveFcmTokenToFirestore(existingToken, { force: true, enabled: false });
+      }
+      setAlertStatusToast({ ok: true, text: 'Push alerts paused on this device.' });
+      setTimeout(() => setAlertStatusToast(null), 3000);
     }
   };
   const displayName = user
@@ -141,12 +170,13 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           <button
             type="button"
             onClick={handleToggleTopBellPush}
+            disabled={enablingAlerts}
             title={
               pushEnabled && permState === 'granted'
                 ? 'Push Alerts Enabled (Tap to mute)'
-                : 'Enable Push Alerts'
+                : 'Enable Background Push Alerts'
             }
-            className={`px-2.5 h-10 rounded-2xl border flex items-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer ${
+            className={`px-2.5 h-10 rounded-2xl border flex items-center gap-1.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 ${
               pushEnabled && permState === 'granted'
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : 'bg-[#111827] border-slate-800 text-[#94A3B8] hover:text-white'
@@ -157,7 +187,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             ) : (
               <BellOff className="w-3.5 h-3.5 text-slate-400" />
             )}
-            <span>{pushEnabled && permState === 'granted' ? 'Alerts ON' : 'Enable Alerts'}</span>
+            <span>{enablingAlerts ? 'Enabling...' : pushEnabled && permState === 'granted' ? 'Alerts ON' : 'Enable Alerts'}</span>
           </button>
 
           <button 
@@ -176,6 +206,16 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           </button>
         </div>
       </div>
+
+      {alertStatusToast && (
+        <div className={`mb-4 rounded-2xl px-3.5 py-2.5 text-xs font-semibold border ${
+          alertStatusToast.ok
+            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+            : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+        }`}>
+          {alertStatusToast.text}
+        </div>
+      )}
 
       {/* Institutional Headline & Live Counter */}
       <div className="bg-gradient-to-r from-[#111827] to-slate-900 border border-blue-500/30 rounded-3xl p-5 mb-6 relative overflow-hidden shadow-xl">
@@ -211,8 +251,8 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           </div>
           <div>
             <div className="text-[10px] text-[#94A3B8]">Feed</div>
-            <div className="text-xs font-bold text-emerald-400">
-              {isWebSocketActive ? 'WS LIVE' : isConnected ? 'REST LIVE' : 'SYNCING'}
+            <div className={`text-xs font-bold ${pollError && !isConnected && !isWebSocketActive ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {isWebSocketActive ? 'WS LIVE' : isConnected ? 'REST LIVE' : pollError ? 'API ERROR' : 'SYNCING'}
             </div>
           </div>
           <div>
@@ -220,6 +260,19 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             <div className="text-xs font-bold text-purple-400">24/7 LIVE</div>
           </div>
         </div>
+
+        {pollError && !isConnected && !isWebSocketActive && (
+          <div className="mt-3 bg-rose-500/15 border border-rose-500/40 rounded-2xl px-3 py-2 flex items-center justify-between text-xs text-rose-300">
+            <span className="font-bold">API Connection Error</span>
+            <button
+              type="button"
+              onClick={() => refetchNow()}
+              className="px-2.5 py-1 bg-rose-500/25 hover:bg-rose-500/35 rounded-lg font-bold text-white cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Today 10%+ Profit / Loss Clickable Counters */}
         <div className="grid grid-cols-2 gap-2.5 mt-3.5 pt-3.5 border-t border-slate-800/80">
@@ -301,13 +354,16 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
 
       {/* Live Market Breadth & Sentiment */}
       {(() => {
+        const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
         const liveTicks = Object.values(prices).filter(t => t && t.price > 0);
         const totalTicks = liveTicks.length;
         const greenCount = liveTicks.filter(t => t.change24h >= 0).length;
         const bullishPct = totalTicks > 0 ? Math.round((greenCount / totalTicks) * 100) : null;
         const sentimentLabel =
           bullishPct === null
-            ? 'Loading Binance...'
+            ? hasFeedError
+              ? 'API Connection Error'
+              : 'Loading Live Feed...'
             : bullishPct >= 65
             ? '🟢 Bullish Momentum'
             : bullishPct >= 45
@@ -345,15 +401,23 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 <div className={`text-xl font-black ${bullishPct === null ? 'text-slate-400' : bullishPct >= 50 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   {bullishPct !== null ? `${bullishPct} / 100` : '--'}
                 </div>
-                <div className="text-[10px] text-emerald-400 font-semibold mt-1">{sentimentLabel}</div>
+                <div className={`text-[10px] font-semibold mt-1 ${hasFeedError && bullishPct === null ? 'text-rose-400' : 'text-emerald-400'}`}>{sentimentLabel}</div>
               </div>
               <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
                 <div className="text-xs text-[#94A3B8] mb-1">Market Sentiment</div>
-                <div className="text-xl font-black text-blue-400">
-                  {bullishPct !== null ? `${bullishPct >= 50 ? 'Bullish' : 'Bearish'} ${bullishPct >= 50 ? bullishPct : 100 - bullishPct}%` : 'Syncing...'}
+                <div className={`text-xl font-black ${hasFeedError && bullishPct === null ? 'text-rose-400 text-sm' : 'text-blue-400'}`}>
+                  {bullishPct !== null
+                    ? `${bullishPct >= 50 ? 'Bullish' : 'Bearish'} ${bullishPct >= 50 ? bullishPct : 100 - bullishPct}%`
+                    : hasFeedError
+                    ? 'API Connection Error'
+                    : 'Syncing...'}
                 </div>
                 <div className="text-[10px] text-[#94A3B8] mt-1">
-                  {totalTicks > 0 ? `${greenCount}/${totalTicks} pairs green (24H)` : 'Connecting to Binance'}
+                  {totalTicks > 0
+                    ? `${greenCount}/${totalTicks} pairs green (24H)`
+                    : hasFeedError
+                    ? 'Unable to reach live market APIs'
+                    : 'Connecting to live feed'}
                 </div>
               </div>
             </div>
@@ -387,8 +451,8 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                         </div>
                       </div>
                       <div className="text-right">
-                        <div className="font-bold text-sm text-white font-mono flex items-center justify-end gap-1">
-                          <span>{lp > 0 ? `$${formatDynamicPrice(lp)}` : 'Fetching...'}</span>
+                        <div className={`font-bold text-sm font-mono flex items-center justify-end gap-1 ${lp <= 0 && hasFeedError ? 'text-rose-400 text-xs' : 'text-white'}`}>
+                          <span>{lp > 0 ? `$${formatDynamicPrice(lp)}` : hasFeedError ? 'API Connection Error' : 'Fetching...'}</span>
                         </div>
                         <div className={`text-xs font-semibold ${!hasTick ? 'text-slate-400' : chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                           {hasTick ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '--'}
