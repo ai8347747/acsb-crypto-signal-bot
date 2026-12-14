@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 
@@ -740,9 +740,24 @@ async function sendTelegramMessage(token, chatId, htmlText) {
 
 function getFirebaseAdminServices() {
   try {
-    const app = getApps().length
-      ? getApp()
-      : initializeApp({ projectId: FIREBASE_PROJECT_ID });
+    let app;
+    if (getApps().length) {
+      app = getApp();
+    } else {
+      const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
+      if (rawServiceAccount) {
+        const serviceAccount = JSON.parse(rawServiceAccount);
+        if (typeof serviceAccount.private_key === 'string' && !serviceAccount.private_key.includes('\n')) {
+          serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+        }
+        app = initializeApp({
+          credential: cert(serviceAccount),
+          projectId: serviceAccount.project_id || FIREBASE_PROJECT_ID
+        });
+      } else {
+        app = initializeApp({ projectId: FIREBASE_PROJECT_ID });
+      }
+    }
     const db = getFirestore(app);
     const messaging = getMessaging(app);
     return { app, db, messaging };

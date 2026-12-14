@@ -197,6 +197,9 @@ export function formatDynamicPrice(p: number): string {
 
 // Live Elapsed Period Formatter (e.g., "2 days 4 hours", "15m 30s", "42s")
 export function formatElapsedPeriod(createdAtMs: number, nowMs: number = Date.now()): string {
+  if (!Number.isFinite(createdAtMs) || createdAtMs <= 0) {
+    return '—';
+  }
   const diffSec = Math.max(0, Math.floor((nowMs - createdAtMs) / 1000));
   const days = Math.floor(diffSec / 86400);
   const hours = Math.floor((diffSec % 86400) / 3600);
@@ -240,6 +243,31 @@ function readBoolStorage(key: string, defaultVal: boolean): boolean {
     // Ignore storage error
   }
   return defaultVal;
+}
+
+function parseSignalTimestampMs(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    // Convert Unix seconds to milliseconds if needed
+    return value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 1e12 ? numeric * 1000 : numeric;
+    }
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignalItem | null {
@@ -308,8 +336,14 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     positionSizeUsd: margin * leverageNum
   });
 
-  const createdAtMs = typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now();
-  const lastCheckedAtMs = typeof raw.lastCheckedAtMs === 'number' ? raw.lastCheckedAtMs : createdAtMs;
+  const parsedCreatedAtMs =
+    parseSignalTimestampMs(raw.createdAtMs) ??
+    parseSignalTimestampMs(raw.createdAt) ??
+    parseSignalTimestampMs(raw.generatedAtMs) ??
+    parseSignalTimestampMs(raw.generatedAt) ??
+    parseSignalTimestampMs(raw.timestamp);
+  const createdAtMs = parsedCreatedAtMs ?? 0;
+  const lastCheckedAtMs = parseSignalTimestampMs(raw.lastCheckedAtMs) ?? createdAtMs;
   const highestPriceSinceSignal =
     typeof raw.highestPriceSinceSignal === 'number' && raw.highestPriceSinceSignal > 0
       ? raw.highestPriceSinceSignal
@@ -394,6 +428,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   });
   const [closedSignals, setClosedSignals] = useState<SyncedSignalItem[]>([]);
   const [portfolioFilter, setPortfolioFilter] = useState<PortfolioFilterMode>('all');
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getLocalDateKey());
   const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(true);
   const [lastGitHubSyncAt, setLastGitHubSyncAt] = useState<string | null>(null);
   const [gitHubSyncError, setGitHubSyncError] = useState<string | null>(null);
@@ -674,6 +709,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     syncFromGitHub(true);
 
     const pollTimer = setInterval(() => {
+      const currentKey = getLocalDateKey();
+      setTodayDateKey(prev => (prev === currentKey ? prev : currentKey));
       syncFromGitHub(false);
     }, 30_000);
 
@@ -704,22 +741,32 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   } = useBinancePrices(trackedSymbols);
 
   // Shared Today 10%+ Profit & Today 10%+ Loss computation (1:1 parity between Home Dashboard and Portfolio Tab)
+  // Strict Rule: Include ONLY signals whose creation/generation timestamp falls within today's local calendar date (00:00:00.000 - 23:59:59.999).
+  // Signals generated yesterday or earlier are strictly excluded even if they hit TP, SL, or +/-10% today.
   const { todayProfit10Signals, todayLoss10Signals } = useMemo(() => {
     const startOfDay = new Date();
     startOfDay.setHours(0, 0, 0, 0);
     const startOfTodayMs = startOfDay.getTime();
 
+    const endOfDay = new Date();
+    endOfDay.setHours(23, 59, 59, 999);
+    const endOfTodayMs = endOfDay.getTime();
+
+    const isCreatedToday = (sig: SyncedSignalItem): boolean =>
+      Number.isFinite(sig.createdAtMs) &&
+      sig.createdAtMs > 0 &&
+      sig.createdAtMs >= startOfTodayMs &&
+      sig.createdAtMs <= endOfTodayMs;
+
     const candidateMap = new Map<string, SyncedSignalItem>();
     syncedSignals.forEach(sig => {
-      candidateMap.set(sig.id, sig);
+      if (isCreatedToday(sig)) {
+        candidateMap.set(sig.id, sig);
+      }
     });
     closedSignals.forEach(sig => {
       if (candidateMap.has(sig.id)) return;
-      const touchedToday =
-        sig.createdAtMs >= startOfTodayMs ||
-        (sig.stoppedOut && sig.stoppedOutAt !== undefined && sig.stoppedOutAt >= startOfTodayMs) ||
-        sig.targets.some(t => t.hit && t.hitAt !== undefined && t.hitAt >= startOfTodayMs);
-      if (touchedToday) {
+      if (isCreatedToday(sig)) {
         candidateMap.set(sig.id, sig);
       }
     });
@@ -735,7 +782,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           : null;
 
       const hitTpRois = sig.targets
-        .filter(t => t.hit && (!sig.isClosedHistory || !t.hitAt || t.hitAt >= startOfTodayMs))
+        .filter(t => t.hit)
         .map(t => t.hitRoiPct ?? t.expectedRoiPct);
       const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
 
@@ -768,7 +815,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       todayProfit10Signals: profitList.map(x => x.sig),
       todayLoss10Signals: lossList.map(x => x.sig)
     };
-  }, [syncedSignals, closedSignals, prices, getLivePrice]);
+  }, [syncedSignals, closedSignals, prices, getLivePrice, todayDateKey]);
 
   useEffect(() => {
     try {

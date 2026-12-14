@@ -267,7 +267,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
             </div>
             <p className="text-xs text-[#94A3B8] mb-4">
               {portfolioFilter !== 'all'
-                ? 'No tracked signals currently meet this 10%+ ROI threshold for today.'
+                ? 'No signals created today (00:00–23:59 local time) currently meet this 10%+ ROI threshold.'
                 : 'Displaying active signals directly from data/signals-state.json (auto-refreshes every 30s).'}
             </p>
             <div className="flex items-center justify-center gap-2">
