@@ -39,11 +39,12 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
     return () => clearInterval(interval);
   }, []);
 
-  // Compute live signals PnL & exact ROI math from GitHub syncedSignals + real-time Binance prices
+  // Compute live signals PnL & exact ROI math from syncedSignals + real-time Binance prices
   const computedSignals = useMemo(() => {
     return syncedSignals.map(sig => {
       const rawLive = getLivePrice(sig.symbol);
-      const livePrice = rawLive > 0 ? rawLive : sig.entryPrice;
+      const hasLivePrice = rawLive > 0;
+      const livePrice = rawLive;
       const priceData = getPriceData(sig.symbol);
       const isLong = sig.direction === 'LONG';
 
@@ -51,7 +52,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
       // LONG:  ROI % = ((Live Price - Entry Price) / Entry Price) * Leverage * 100
       // SHORT: ROI % = ((Entry Price - Live Price) / Entry Price) * Leverage * 100
       // If STOPPED OUT, lock ROI at the stoppedOutRoiPct
-      const rawPriceDiffPct = sig.entryPrice > 0
+      const rawPriceDiffPct = hasLivePrice && sig.entryPrice > 0
         ? isLong
           ? (livePrice - sig.entryPrice) / sig.entryPrice
           : (sig.entryPrice - livePrice) / sig.entryPrice
@@ -59,7 +60,9 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
 
       const roiPct = sig.stoppedOut && sig.stoppedOutRoiPct !== undefined
         ? sig.stoppedOutRoiPct
-        : rawPriceDiffPct * sig.leverageNum * 100;
+        : hasLivePrice
+        ? rawPriceDiffPct * sig.leverageNum * 100
+        : 0;
 
       // Exact PnL Formula:
       // PnL = (Margin * ROI) / 100
@@ -67,6 +70,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
 
       return {
         ...sig,
+        hasLivePrice,
         livePrice,
         tickDirection: priceData?.tickDirection || 'none',
         roiPct,
@@ -230,6 +234,11 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                     {sig.direction} {sig.leverageNum}X
                   </span>
                   <span className="text-[10px] text-[#94A3B8]">{sig.timeframe}</span>
+                  {sig.entryHit && (
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-black">
+                      EP HIT 🎯
+                    </span>
+                  )}
                 </div>
 
                 {/* Dynamic Status Pill */}
@@ -242,7 +251,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
               <div className="flex items-center justify-between text-[10px] font-mono mb-2.5 px-1">
                 <span className="text-emerald-400/90 font-semibold flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>GitHub Bot Live Feed</span>
+                  <span>Binance Public Feed</span>
                 </span>
                 <span className="text-blue-300 font-bold flex items-center gap-1 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-lg">
                   <Clock className="w-3 h-3 text-blue-400" />
@@ -275,18 +284,18 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
 
                 <div className="flex items-center justify-between">
                   <div className={`text-xl font-black font-mono tracking-tight transition-colors ${
-                    sig.tickDirection === 'up' ? 'text-emerald-400' : sig.tickDirection === 'down' ? 'text-rose-400' : 'text-white'
+                    !sig.hasLivePrice ? 'text-slate-400 text-base' : sig.tickDirection === 'up' ? 'text-emerald-400' : sig.tickDirection === 'down' ? 'text-rose-400' : 'text-white'
                   }`}>
-                    ${formatDynamicPrice(sig.livePrice)}
+                    {sig.hasLivePrice ? `$${formatDynamicPrice(sig.livePrice)}` : 'Fetching...'}
                   </div>
 
                   {/* Live ROI & PnL */}
                   <div className="text-right">
-                    <div className={`text-base font-black font-mono ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {isProfit ? '+' : ''}{sig.roiPct.toFixed(2)}% ROI
+                    <div className={`text-base font-black font-mono ${!sig.hasLivePrice && !sig.stoppedOut ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {sig.hasLivePrice || sig.stoppedOut ? `${isProfit ? '+' : ''}${sig.roiPct.toFixed(2)}% ROI` : '--'}
                     </div>
-                    <div className={`text-xs font-bold font-mono ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {isProfit ? '+' : ''}${sig.pnlUsd.toFixed(2)} PnL
+                    <div className={`text-xs font-bold font-mono ${!sig.hasLivePrice && !sig.stoppedOut ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {sig.hasLivePrice || sig.stoppedOut ? `${isProfit ? '+' : ''}$${sig.pnlUsd.toFixed(2)} PnL` : '--'}
                     </div>
                   </div>
                 </div>
@@ -294,7 +303,9 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                 {/* Dark Inset Math Box showing exact ROI formula string */}
                 <div className="text-[9px] text-slate-400 font-mono mt-2 pt-1.5 border-t border-slate-800/70 flex items-center justify-between gap-2">
                   <span className="truncate">
-                    {isLong
+                    {!sig.hasLivePrice
+                      ? 'Waiting for live Binance price tick...'
+                      : isLong
                       ? `ROI = ((${formatDynamicPrice(sig.livePrice)} - ${formatDynamicPrice(sig.entryPrice)}) / ${formatDynamicPrice(sig.entryPrice)}) * ${sig.leverageNum}x * 100`
                       : `ROI = ((${formatDynamicPrice(sig.entryPrice)} - ${formatDynamicPrice(sig.livePrice)}) / ${formatDynamicPrice(sig.entryPrice)}) * ${sig.leverageNum}x * 100`}
                   </span>

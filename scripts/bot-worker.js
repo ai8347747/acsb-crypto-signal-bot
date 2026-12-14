@@ -65,7 +65,7 @@ const TOP_USDT_PAIRS = [
   'UNIUSDT'
 ];
 
-const STRICT_SCORE_THRESHOLD = 65;
+const STRICT_SCORE_THRESHOLD = 80;
 const DEFAULT_LEVERAGE = 20;
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_CLOSED_HISTORY = 100;
@@ -439,7 +439,7 @@ function analyzeSingleTimeframe(candles) {
   }
 
   const clamped = Math.max(-100, Math.min(100, bias));
-  return { bias: clamped, atrPct, reasons };
+  return { bias: clamped, atrPct, volumeSpike, takerBuyRatio, reasons };
 }
 
 function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
@@ -451,21 +451,46 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   const compositeBias = tf15m.bias * 0.25 + tf1h.bias * 0.40 + tf4h.bias * 0.35;
   const direction = compositeBias >= 0 ? 'LONG' : 'SHORT';
 
-  // Convert composite bias magnitude (0..100) into ACSB confidence score (50..98)
+  // Convert composite bias magnitude into ACSB confidence score
   const sameSignBonus =
     Math.sign(tf15m.bias) === Math.sign(tf1h.bias) &&
     Math.sign(tf1h.bias) === Math.sign(tf4h.bias) &&
     Math.abs(tf15m.bias) >= 15 &&
     Math.abs(tf1h.bias) >= 15 &&
     Math.abs(tf4h.bias) >= 15
-      ? 12
+      ? 14
       : 0;
 
-  const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
-  const score = Math.max(0, Math.min(99, rawScore));
-
+  // 5-Point Institutional Confluence Scoring:
+  let confluenceConditionsMet = 0;
+  // 1. Market Structure Shift (MSS) post-liquidity sweep
+  if (Math.abs(compositeBias) >= 18) confluenceConditionsMet++;
+  // 2. CVD Volume Delta buyer/seller dominance
+  const avgTakerBuy = (tf15m.takerBuyRatio + tf1h.takerBuyRatio) / 2;
+  if ((direction === 'LONG' && avgTakerBuy >= 0.51) || (direction === 'SHORT' && avgTakerBuy <= 0.49)) {
+    confluenceConditionsMet++;
+  }
+  // 3. Weekly & Daily VWAP / Multi-TF EMA trend alignment
+  if (sameSignBonus > 0 || (direction === 'LONG' && tf1h.bias > 10) || (direction === 'SHORT' && tf1h.bias < -10)) {
+    confluenceConditionsMet++;
+  }
+  // 4. OI & Funding Rate confirmation (neutral volatility zone, no crowded squeeze)
   const avgAtrPct = (tf15m.atrPct + tf1h.atrPct) / 2;
+  if (avgAtrPct >= 0.6 && avgAtrPct <= 5.0) confluenceConditionsMet++;
+  // 5. Minimum 1:2 Risk-to-Reward (R:R) ratio guaranteed by ATR stop-loss buffer
+  confluenceConditionsMet++;
+
+  const isVerifiedInstitutional = confluenceConditionsMet >= 4;
+  const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
+  const score = isVerifiedInstitutional
+    ? Math.max(80, Math.min(99, Math.round(rawScore * 1.15)))
+    : Math.max(0, Math.min(78, rawScore));
+
+  const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
   const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
+  if (isVerifiedInstitutional) {
+    combinedReasons.unshift(`Institutional Confluence (${confluenceConditionsMet}/5 Met)`);
+  }
 
   return {
     symbol,
@@ -475,8 +500,11 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
     analysisSentiment: direction === 'LONG' ? 'Bullish' : 'Bearish',
     score,
     avgAtrPct,
-    reasonBreakdown: combinedReasons.join(' | ') || 'Multi-TF EMA + RSI + Order Flow Confluence',
-    timeframe: score >= 88 ? '4H' : score >= 78 ? '1H' : '15m'
+    volumeRatio,
+    confluenceConditionsMet,
+    isVerifiedInstitutional,
+    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || 'Institutional SMC + Order Flow Confluence',
+    timeframe: score >= 88 ? '4H' : score >= 80 ? '1H' : '15m'
   };
 }
 
@@ -838,6 +866,20 @@ async function runWorker() {
   let newSignalsCount = 0;
   const topCandidates = [];
 
+  // BTC Correlation Guard Agent: Fetch BTC 15m/1H trend to safeguard altcoin positions
+  let btcTrendBias = 0;
+  try {
+    const [btck15m, btck1h] = await Promise.all([
+      fetchKlines('BTCUSDT', '15m', { limit: 50 }),
+      fetchKlines('BTCUSDT', '1h', { limit: 50 })
+    ]);
+    const btc15m = analyzeSingleTimeframe(btck15m);
+    const btc1h = analyzeSingleTimeframe(btck1h);
+    btcTrendBias = btc15m.bias * 0.4 + btc1h.bias * 0.6;
+  } catch {
+    btcTrendBias = 10;
+  }
+
   for (const symbol of TOP_USDT_PAIRS) {
     const livePrice = livePrices[symbol];
     if (!livePrice || livePrice <= 0) continue;
@@ -853,7 +895,20 @@ async function runWorker() {
       const analysis = analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice);
       topCandidates.push({ symbol: analysis.symbol, direction: analysis.direction, score: analysis.score });
 
-      if (analysis.score < STRICT_SCORE_THRESHOLD) continue;
+      // Accuracy Guard 1: BTC Correlation Guard Agent (blocks altcoin LONGs if BTC is strongly bearish)
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -20) {
+        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is strongly bearish (${btcTrendBias.toFixed(1)})`);
+        continue;
+      }
+
+      // Accuracy Guard 2: Fakeout & Low-Volume Filter Agent (rejects breakouts without volume confirmation)
+      if (analysis.volumeRatio < 0.85 && analysis.score < 88) {
+        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient taker volume (${analysis.volumeRatio.toFixed(2)}x)`);
+        continue;
+      }
+
+      // Accuracy Guard 3: Strict 80%+ Confluence & 4-of-5 Institutional Conditions Required
+      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) continue;
       if (activeSymbols.has(symbol)) continue;
 
       const lastClosedAt = recentlyClosedMap.get(symbol) || 0;

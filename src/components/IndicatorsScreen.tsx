@@ -346,10 +346,9 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     );
   };
 
-  // Live prices for BTC and ETH
-  const btcPrice = getLivePrice('BTCUSDT') || 95200;
-  const ethPrice = getLivePrice('ETHUSDT') || 3420;
-  const solPrice = getLivePrice('SOLUSDT') || 215.5;
+  // Live prices strictly from public Binance API (0 until hydrated)
+  const btcPrice = getLivePrice('BTCUSDT');
+  const ethPrice = getLivePrice('ETHUSDT');
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-white pb-28 px-4 pt-6 max-w-md mx-auto relative overflow-hidden">
@@ -466,11 +465,15 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
             <div className="grid grid-cols-2 gap-3 mb-4">
               <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
                 <div className="text-[10px] text-[#94A3B8]">BTC/USDT Live Price</div>
-                <div className="text-sm font-bold text-emerald-400 mt-0.5">${btcPrice.toLocaleString()}</div>
+                <div className="text-sm font-bold text-emerald-400 mt-0.5">
+                  {btcPrice > 0 ? `$${btcPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Fetching...'}
+                </div>
               </div>
               <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
                 <div className="text-[10px] text-[#94A3B8]">ETH/USDT Live Price</div>
-                <div className="text-sm font-bold text-blue-400 mt-0.5">${ethPrice.toLocaleString()}</div>
+                <div className="text-sm font-bold text-blue-400 mt-0.5">
+                  {ethPrice > 0 ? `$${ethPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Fetching...'}
+                </div>
               </div>
             </div>
 
@@ -484,15 +487,17 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#94A3B8]">Key Resistance / Target</span>
-                <span className="font-bold text-white">${(btcPrice * 1.025).toFixed(2)}</span>
+                <span className="font-bold text-white">{btcPrice > 0 ? `$${(btcPrice * 1.025).toFixed(2)}` : '--'}</span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#94A3B8]">Support / Invalidation</span>
-                <span className="font-bold text-white">${(btcPrice * 0.982).toFixed(2)}</span>
+                <span className="font-bold text-white">{btcPrice > 0 ? `$${(btcPrice * 0.982).toFixed(2)}` : '--'}</span>
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[#94A3B8]">Liquidation Magnet</span>
-                <span className="font-bold text-amber-400">${(btcPrice * 1.015).toFixed(2)} (Short Squeeze Zone)</span>
+                <span className="font-bold text-amber-400">
+                  {btcPrice > 0 ? `$${(btcPrice * 1.015).toFixed(2)} (Short Squeeze Zone)` : '--'}
+                </span>
               </div>
             </div>
 

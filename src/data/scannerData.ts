@@ -985,7 +985,7 @@ export const TOP_50_SCANNED_COINS: ScannedCoin[] = [
     sparkline: [68, 64, 62, 58, 55, 52, 48, 45, 42, 39],
     color: 'from-blue-600 to-rose-600'
   },
-  // Under 65% (Monitoring, awaiting trigger)
+  // Under 80% (Monitoring, awaiting trigger)
   {
     id: 'matic',
     symbol: 'MATIC',

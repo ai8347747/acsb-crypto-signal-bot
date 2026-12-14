@@ -1,18 +1,34 @@
 import React, { useState } from 'react';
-import { Bot, Sparkles, Send, TrendingUp, ShieldCheck, ArrowRight, RefreshCw, Zap } from 'lucide-react';
+import { Bot, Send, RefreshCw } from 'lucide-react';
 import { ScreenType } from '../types';
+import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 
 interface AiProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
+function detectTargetCoin(input: string): string {
+  const lower = input.toLowerCase();
+  if (lower.includes('eth')) return 'ETHUSDT';
+  if (lower.includes('sol')) return 'SOLUSDT';
+  if (lower.includes('bnb')) return 'BNBUSDT';
+  if (lower.includes('xrp')) return 'XRPUSDT';
+  if (lower.includes('ada')) return 'ADAUSDT';
+  if (lower.includes('doge')) return 'DOGEUSDT';
+  if (lower.includes('sui')) return 'SUIUSDT';
+  if (lower.includes('pepe')) return 'PEPEUSDT';
+  if (lower.includes('vet')) return 'VETUSDT';
+  return 'BTCUSDT';
+}
+
 export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
+  const { syncedSignals, prices } = useSignalSync();
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [chatHistory, setChatHistory] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([
     {
       role: 'assistant',
-      text: 'Hello! I am **AmtolaWhale AI**, your professional crypto trading assistant and market intelligence system. \n\nHow can I help you today? You can try commands like `/btc`, `/eth`, `/signals`, `/whales`, `/smc`, or ask for a detailed market analysis in English or Bangla.'
+      text: 'Hello! I am **AmtolaWhale AI**, your professional crypto trading assistant powered by live Binance market data. \n\nHow can I help you today? You can try commands like `/btc`, `/eth`, `/signals`, `/whales`, `/feargreed`, `/smc`, or ask for a live analysis of any coin.'
     }
   ]);
 
@@ -22,33 +38,47 @@ export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
     if (!textToSend.trim()) return;
 
     const userMessage = textToSend;
+    const lower = userMessage.toLowerCase();
     setChatHistory(prev => [...prev, { role: 'user', text: userMessage }]);
     setQuery('');
     setLoading(true);
 
     try {
+      const targetCoin = detectTargetCoin(userMessage);
       const res = await fetch('/api/ai-analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: userMessage, coin: userMessage.includes('eth') ? 'ETHUSDT' : 'BTCUSDT', timeframe: '4H' })
+        body: JSON.stringify({ prompt: userMessage, coin: targetCoin, timeframe: '4H' })
       });
       const data = await res.json();
+      let reply: string = data.analysis || 'Live analysis unavailable right now.';
 
-      let reply = data.analysis;
-
-      // If user typed specific commands, format them according to AmtolaWhale AI rules
-      if (userMessage.toLowerCase().includes('/btc') || userMessage.toLowerCase().includes('btc')) {
-        reply = `📊 **Market Trend:** Bullish\n💰 **Current Price:** $94,520.00\n🟢 **Support Levels:** $92,500 | $90,800\n🔴 **Resistance Levels:** $96,800 | $98,500\n🎯 **Entry Zone:** $94,000 - $94,500\n✅ **Take Profit:** TP1: $96,500 | TP2: $98,800 | TP3: $102,000\n🛑 **Stop Loss:** $92,900\n📈 **Risk Reward Ratio:** 1:3.2\n🎯 **Confidence:** 93%\n⚠ **Risk Level:** Medium\n\n📝 **Reason:**\n- RSI Analysis: 62.4 (Neutral-Bullish continuation)\n- MACD Analysis: Bullish crossover on 4H chart\n- Volume Analysis: Institutional volume spike (+28%)\n- Trend Analysis: Higher highs and higher lows in macro uptrend\n- SMC Analysis: Mitigated order block at $93,800 support zone\n\n⚠ This is not financial advice. Trade with proper risk management.`;
-      } else if (userMessage.toLowerCase().includes('/signals') || userMessage.toLowerCase().includes('signal')) {
-        reply = `🚀 **SIGNAL ALERT**\n\n**Pair:** BTCUSDT\n**Direction:** LONG\n**Entry:** $94,200 - $94,800\n\n**Take Profit:**\n- TP1: $96,500\n- TP2: $98,800\n- TP3: $102,000\n\n**Stop Loss:** $92,900\n**Confidence:** 94%\n**Risk:** Medium\n\n**Reason:** Smart Money mitigation block combined with whale net inflow of +14,250 BTC on Binance institutional desk.\n\n⚠ This is not financial advice. Trade with proper risk management.`;
-      } else if (userMessage.toLowerCase().includes('/whales') || userMessage.toLowerCase().includes('whale')) {
-        reply = `🐋 **Whale Tracking Intelligence (24/7):**\n\n1. **14,200 BTC ($1.34B)** transferred from unknown wallet to Binance Institutional Desk (Bullish Accumulation).\n2. **85,000 ETH ($302M)** accumulated by Whale Group #42.\n3. **50,000,000 USDT** minted at Tether Treasury (High liquidity injection into spot markets).\n\n⚠ This is not financial advice. Trade with proper risk management.`;
-      } else if (userMessage.toLowerCase().includes('/feargreed') || userMessage.toLowerCase().includes('sentiment')) {
-        reply = `📊 **Market Sentiment & Fear & Greed Index:**\n\n- **Fear & Greed Index:** 78 / 100 (🟢 Extreme Greed)\n- **Global Bullish Sentiment:** 78%\n- **News Impact:** Positive regulatory updates and ETF inflows driving institutional demand.\n\n⚠ This is not financial advice. Trade with proper risk management.`;
+      if (lower.includes('/signals') || lower === 'signals') {
+        if (syncedSignals.length > 0) {
+          const top = syncedSignals.slice(0, 3);
+          const listStr = top
+            .map(s => {
+              const tp1 = s.targets[0]?.priceFormatted || 'N/A';
+              const tp3 = s.targets[2]?.priceFormatted || 'N/A';
+              return `• **${s.pair}** (${s.direction} • ${s.score}%)\n  Entry: ${s.entryRange} | TP1: $${tp1} | TP3: $${tp3} | SL: $${s.stopLossFormatted}`;
+            })
+            .join('\n\n');
+          reply = `🚀 **LIVE ACTIVE SIGNALS (${syncedSignals.length} Total):**\n\n${listStr}\n\n⚠ Trade with proper risk management.`;
+        }
+      } else if (lower.includes('/whales') || lower.includes('/feargreed')) {
+        const liveTicks = Object.values(prices).filter(t => t && t.price > 0);
+        const greenCount = liveTicks.filter(t => t.change24h >= 0).length;
+        const breadth = liveTicks.length > 0 ? Math.round((greenCount / liveTicks.length) * 100) : 50;
+        const topMovers = [...liveTicks]
+          .sort((a, b) => Math.abs(b.change24h) - Math.abs(a.change24h))
+          .slice(0, 3)
+          .map(t => `• **${t.symbol}**: $${formatDynamicPrice(t.price)} (${t.change24h >= 0 ? '+' : ''}${t.change24h.toFixed(2)}% 24H | Vol ${t.volume24h})`)
+          .join('\n');
+        reply = `📊 **Live Binance Market Breadth & Volatility:**\n\n- **Market Breadth:** ${breadth}/100 (${greenCount}/${liveTicks.length} pairs positive 24H)\n\n**Top High-Volume Movers:**\n${topMovers || 'Syncing live Binance feed...'}\n\n⚠ Based strictly on live public Binance spot data.`;
       }
 
       setChatHistory(prev => [...prev, { role: 'assistant', text: reply }]);
-    } catch (err) {
+    } catch {
       setChatHistory(prev => [...prev, { role: 'assistant', text: 'Error connecting to AmtolaWhale AI engine. Please try again.\n\n⚠ This is not financial advice. Trade with proper risk management.' }]);
     } finally {
       setLoading(false);

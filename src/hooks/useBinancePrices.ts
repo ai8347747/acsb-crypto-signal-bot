@@ -23,54 +23,7 @@ const DEFAULT_SYMBOLS = [
   'ADAUSDT'
 ];
 
-const FALLBACK_RAW_PRICES: Record<string, number> = {
-  BTCUSDT: 47480,
-  ETHUSDT: 1460,
-  SOLUSDT: 57.7,
-  XRPUSDT: 0.78,
-  BNBUSDT: 318,
-  DOGEUSDT: 0.19,
-  ADAUSDT: 0.45,
-  LINKUSDT: 22.45,
-  NEARUSDT: 6.95,
-  ATOMUSDT: 7.40,
-  AVAXUSDT: 42.30,
-  SUIUSDT: 3.45,
-  PEPEUSDT: 0.0000195,
-  APTUSDT: 13.20,
-  OPUSDT: 2.15,
-  LTCUSDT: 112.40,
-  UNIUSDT: 12.80,
-  AAVEUSDT: 245.00,
-  WIFUSDT: 3.15,
-  INJUSDT: 28.60,
-  FETUSDT: 1.64,
-  TIAUSDT: 6.20,
-  ARBUSDT: 0.92,
-  DOTUSDT: 8.75,
-  SHIBUSDT: 0.000024,
-  KITEUSDT: 0.0778,
-  TAOUSDT: 524.80,
-  ONDOUSDT: 1.42,
-  RENDERUSDT: 9.20,
-  FTMUSDT: 0.95,
-  JUPUSDT: 1.18,
-  SEIUSDT: 0.54,
-  STXUSDT: 2.10,
-  XLMUSDT: 0.48,
-  HBARUSDT: 0.28,
-  WLDUSDT: 2.85,
-  CRVUSDT: 0.85,
-  BONKUSDT: 0.000038,
-  ICPUSDT: 12.40,
-  FLOKIUSDT: 0.00022,
-  GALAUSDT: 0.038,
-  LDOUSDT: 1.95,
-  SANDUSDT: 0.42,
-  AXSUSDT: 8.20
-};
-
-// Pass through exact real Binance market price 1:1 so GitHub signals & live WebSocket ROI% match identically
+// Pass through exact real Binance market price 1:1 so signals and live ticker feeds match real market movements
 export function calibrateToRealMarket(_symbol: string, rawPrice: number): number {
   return rawPrice;
 }
@@ -86,26 +39,8 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     return Array.from(set);
   }, [symbolsKey]);
 
-  const [prices, setPrices] = useState<Record<string, PriceTick>>(() => {
-    const init: Record<string, PriceTick> = {};
-    symbols.forEach(sym => {
-      const baseRaw = FALLBACK_RAW_PRICES[sym] || 100;
-      const calibrated = calibrateToRealMarket(sym, baseRaw);
-      init[sym] = {
-        symbol: sym,
-        price: calibrated,
-        rawApiPrice: baseRaw,
-        change24h: 3.25,
-        high24h: calibrated * 1.025,
-        low24h: calibrated * 0.975,
-        volume24h: '$2.8B',
-        tickDirection: 'none',
-        lastUpdated: Date.now(),
-        source: 'Initial'
-      };
-    });
-    return init;
-  });
+  // Zero hardcoded mock prices: state starts empty and hydrates strictly via public Binance REST & WebSocket
+  const [prices, setPrices] = useState<Record<string, PriceTick>>({});
 
   const [isConnected, setIsConnected] = useState(false);
   const [isWebSocketActive, setIsWebSocketActive] = useState(false);
@@ -117,6 +52,14 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   // Normalize symbol (e.g. "BTC/USDT" -> "BTCUSDT")
   const normalizeSymbol = useCallback((sym: string): string => {
     return sym.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  }, []);
+
+  const formatVolumeUsd = useCallback((quoteVol: number): string => {
+    if (!Number.isFinite(quoteVol) || quoteVol <= 0) return '--';
+    if (quoteVol >= 1e9) return `$${(quoteVol / 1e9).toFixed(2)}B`;
+    if (quoteVol >= 1e6) return `$${(quoteVol / 1e6).toFixed(1)}M`;
+    if (quoteVol >= 1e3) return `$${(quoteVol / 1e3).toFixed(1)}K`;
+    return `$${quoteVol.toFixed(0)}`;
   }, []);
 
   // Update single symbol state (used by real-time WebSocket trade ticks)
@@ -135,10 +78,10 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           symbol: norm,
           price: finalPrice,
           rawApiPrice: rawPrice,
-          change24h: change24h !== undefined ? change24h : (current ? current.change24h : 3.2),
-          high24h: high ? calibrateToRealMarket(norm, high) : (current ? current.high24h : finalPrice * 1.025),
-          low24h: low ? calibrateToRealMarket(norm, low) : (current ? current.low24h : finalPrice * 0.975),
-          volume24h: current ? current.volume24h : '$3.4B',
+          change24h: change24h !== undefined ? change24h : (current ? current.change24h : 0),
+          high24h: high ? calibrateToRealMarket(norm, high) : (current && current.high24h > 0 ? Math.max(current.high24h, finalPrice) : finalPrice),
+          low24h: low ? calibrateToRealMarket(norm, low) : (current && current.low24h > 0 ? Math.min(current.low24h, finalPrice) : finalPrice),
+          volume24h: current ? current.volume24h : '--',
           tickDirection: tick,
           lastUpdated: Date.now(),
           source
@@ -167,10 +110,10 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           symbol: norm,
           price: finalPrice,
           rawApiPrice: rawPrice,
-          change24h: current ? current.change24h : 3.2,
-          high24h: current ? Math.max(current.high24h, finalPrice) : finalPrice * 1.025,
-          low24h: current ? Math.min(current.low24h, finalPrice) : finalPrice * 0.975,
-          volume24h: current ? current.volume24h : '$3.4B',
+          change24h: current ? current.change24h : 0,
+          high24h: current && current.high24h > 0 ? Math.max(current.high24h, finalPrice) : finalPrice,
+          low24h: current && current.low24h > 0 ? Math.min(current.low24h, finalPrice) : finalPrice,
+          volume24h: current ? current.volume24h : '--',
           tickDirection: tick,
           lastUpdated: now,
           source: 'REST'
@@ -181,6 +124,42 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     setLastTickTime(now);
     setIsConnected(true);
   }, [normalizeSymbol]);
+
+  // Batch update 24hr stats (real change24h, high24h, low24h, quoteVolume from Binance)
+  const batchUpdate24hrStats = useCallback((items: Array<{
+    symbol: string;
+    lastPrice: number;
+    change24h: number;
+    high24h: number;
+    low24h: number;
+    quoteVolume: number;
+  }>) => {
+    if (items.length === 0) return;
+    const now = Date.now();
+    setPrices(prev => {
+      const next = { ...prev };
+      items.forEach(item => {
+        const norm = normalizeSymbol(item.symbol);
+        const current = prev[norm];
+        const livePrice = current && current.price > 0 ? current.price : item.lastPrice;
+        if (!livePrice || livePrice <= 0) return;
+        next[norm] = {
+          symbol: norm,
+          price: livePrice,
+          rawApiPrice: current ? current.rawApiPrice : item.lastPrice,
+          change24h: item.change24h,
+          high24h: item.high24h > 0 ? item.high24h : livePrice,
+          low24h: item.low24h > 0 ? item.low24h : livePrice,
+          volume24h: formatVolumeUsd(item.quoteVolume),
+          tickDirection: current ? current.tickDirection : 'none',
+          lastUpdated: current ? Math.max(current.lastUpdated, now) : now,
+          source: current ? current.source : 'REST'
+        };
+      });
+      return next;
+    });
+    setIsConnected(true);
+  }, [normalizeSymbol, formatVolumeUsd]);
 
   // REST Polling Function: Polls Binance Public REST API for tracked symbols
   const fetchBinanceRestPrices = useCallback(async () => {
@@ -254,13 +233,72 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     }
   }, [symbols, batchUpdatePrices]);
 
-  // WebSocket Connection + 5s REST Polling
+  // Fetch 24hr stats (real 24h % change, high, low, volume) from Binance Public API
+  const fetchBinance24hrStats = useCallback(async () => {
+    if (symbols.length === 0) return;
+    const symbolSet = new Set(symbols);
+
+    const apply24hrArray = (data: any[]) => {
+      const updates: Array<{
+        symbol: string;
+        lastPrice: number;
+        change24h: number;
+        high24h: number;
+        low24h: number;
+        quoteVolume: number;
+      }> = [];
+      data.forEach(d => {
+        if (d && symbolSet.has(d.symbol)) {
+          const lastPrice = parseFloat(d.lastPrice);
+          const change24h = parseFloat(d.priceChangePercent);
+          const high24h = parseFloat(d.highPrice);
+          const low24h = parseFloat(d.lowPrice);
+          const quoteVolume = parseFloat(d.quoteVolume);
+          if (Number.isFinite(lastPrice) && lastPrice > 0) {
+            updates.push({
+              symbol: d.symbol,
+              lastPrice,
+              change24h: Number.isFinite(change24h) ? change24h : 0,
+              high24h: Number.isFinite(high24h) ? high24h : lastPrice,
+              low24h: Number.isFinite(low24h) ? low24h : lastPrice,
+              quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0
+            });
+          }
+        }
+      });
+      if (updates.length > 0) {
+        batchUpdate24hrStats(updates);
+      }
+    };
+
+    for (const url of [
+      'https://api.binance.com/api/v3/ticker/24hr',
+      'https://data-api.binance.vision/api/v3/ticker/24hr',
+      '/api/binance/ticker24hr'
+    ]) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) {
+            apply24hrArray(data);
+            return;
+          }
+        }
+      } catch {
+        // Try next endpoint
+      }
+    }
+  }, [symbols, batchUpdate24hrStats]);
+
+  // WebSocket Connection + 5s REST Polling + 30s 24hr Stats Polling
   useEffect(() => {
     if (symbols.length === 0) return;
     let isMounted = true;
 
     // Fetch immediately on mount
     fetchBinanceRestPrices();
+    fetchBinance24hrStats();
 
     // Setup Binance WebSocket multi-stream for real-time trade ticks
     const streamParams = symbols.map(s => `${s.toLowerCase()}@trade`).join('/');
@@ -319,14 +357,18 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
 
     connectWebSocket();
 
-    // Continuous REST polling every 5 seconds
+    // Continuous REST polling every 5 seconds & 24hr stats every 30 seconds
     const pollInterval = setInterval(() => {
       fetchBinanceRestPrices();
     }, 5000);
+    const statsInterval = setInterval(() => {
+      fetchBinance24hrStats();
+    }, 30000);
 
     return () => {
       isMounted = false;
       clearInterval(pollInterval);
+      clearInterval(statsInterval);
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
@@ -335,7 +377,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         wsRef.current = null;
       }
     };
-  }, [symbols, fetchBinanceRestPrices, updatePriceData]);
+  }, [symbols, fetchBinanceRestPrices, fetchBinance24hrStats, updatePriceData]);
 
   // Helper method to look up a price for any coin format (e.g. "BTC", "BTC/USDT", "BTCUSDT")
   const getLivePrice = useCallback((coinOrPair: string): number => {
@@ -343,10 +385,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     if (!norm.endsWith('USDT') && !norm.endsWith('USD')) {
       norm += 'USDT';
     }
-    if (prices[norm]) {
-      return prices[norm].price;
-    }
-    return FALLBACK_RAW_PRICES[norm] || 0;
+    return prices[norm]?.price || 0;
   }, [prices, normalizeSymbol]);
 
   const getPriceData = useCallback((coinOrPair: string): PriceTick | undefined => {

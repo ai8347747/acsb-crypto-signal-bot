@@ -4,7 +4,6 @@ import {
   Activity, Search, Send, TrendingUp, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
-import { MARKET_OVERVIEW } from '../data/mockData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -15,14 +14,21 @@ import {
   getNotificationHistory
 } from '../services/notifications';
 
+const OVERVIEW_COINS = [
+  { symbol: 'BTC', name: 'Bitcoin' },
+  { symbol: 'ETH', name: 'Ethereum' },
+  { symbol: 'BNB', name: 'Binance Coin' },
+  { symbol: 'SOL', name: 'Solana' }
+];
+
 interface HomeProps {
   setCurrentScreen: (screen: ScreenType) => void;
-  signals: CryptoSignal[];
+  signals?: CryptoSignal[];
   setSelectedSignal: (sig: CryptoSignal) => void;
 }
 
-export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, setSelectedSignal }) => {
-  const { getLivePrice, getPriceData, syncedSignals } = useSignalSync();
+export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelectedSignal }) => {
+  const { prices, getLivePrice, getPriceData, syncedSignals, toAcsbSignalFormat } = useSignalSync();
   const { user } = useAuth();
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushNotificationsEnabled());
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -228,110 +234,165 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, signals, 
         </div>
       </div>
 
-      {/* Market Sentiment & Fear & Greed */}
-      <div className="grid grid-cols-2 gap-3 mb-6">
-        <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
-          <div className="text-xs text-[#94A3B8] mb-1">Fear & Greed Index</div>
-          <div className="text-xl font-black text-emerald-400">78 / 100</div>
-          <div className="text-[10px] text-emerald-400 font-semibold mt-1">🟢 Extreme Greed</div>
-        </div>
-        <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
-          <div className="text-xs text-[#94A3B8] mb-1">Market Sentiment</div>
-          <div className="text-xl font-black text-blue-400">Bullish 78%</div>
-          <div className="text-[10px] text-[#94A3B8] mt-1">22% Bearish Pressure</div>
-        </div>
-      </div>
+      {/* Live Market Breadth & Sentiment */}
+      {(() => {
+        const liveTicks = Object.values(prices).filter(t => t && t.price > 0);
+        const totalTicks = liveTicks.length;
+        const greenCount = liveTicks.filter(t => t.change24h >= 0).length;
+        const bullishPct = totalTicks > 0 ? Math.round((greenCount / totalTicks) * 100) : null;
+        const sentimentLabel =
+          bullishPct === null
+            ? 'Loading Binance...'
+            : bullishPct >= 65
+            ? '🟢 Bullish Momentum'
+            : bullishPct >= 45
+            ? '🟡 Neutral / Mixed'
+            : '🔴 Bearish Pressure';
+        const topSynced = syncedSignals[0];
+        const topSignalCard: CryptoSignal | null = topSynced
+          ? (() => {
+              const acsb = toAcsbSignalFormat(topSynced);
+              return {
+                id: topSynced.id,
+                pair: acsb.coin,
+                type: acsb.direction === 'LONG' ? 'BUY' : 'SELL',
+                category: 'Futures',
+                entryZone: acsb.entryRange,
+                tp1: acsb.scalpingTargets[0]?.price || 'N/A',
+                tp2: acsb.scalpingTargets[1]?.price || 'N/A',
+                tp3: acsb.scalpingTargets[2]?.price || 'N/A',
+                stopLoss: acsb.stopLoss,
+                confidenceScore: topSynced.score,
+                riskLevel: topSynced.score >= 88 ? 'Low' : 'Medium',
+                timeframe: topSynced.timeframe || '1H',
+                status: acsb.status,
+                exchange: acsb.exchange || 'Binance',
+                createdAt: acsb.timeAgo
+              };
+            })()
+          : null;
 
-      {/* Market Overview List */}
-      <div className="mb-6">
-        <div className="flex justify-between items-center mb-3">
-          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Market Overview</h2>
-          <button onClick={() => setCurrentScreen('scanner')} className="text-xs text-blue-400 hover:underline">Scanner</button>
-        </div>
-        <div className="space-y-2.5">
-          {MARKET_OVERVIEW.slice(0, 4).map((coin) => (
-            <div 
-              key={coin.symbol}
-              onClick={() => setCurrentScreen('scanner')}
-              className="bg-[#111827] border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between cursor-pointer hover:bg-slate-800/50 transition-all"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/20 flex items-center justify-center font-bold text-blue-400">
-                  {coin.symbol[0]}
+        return (
+          <>
+            <div className="grid grid-cols-2 gap-3 mb-6">
+              <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
+                <div className="text-xs text-[#94A3B8] mb-1">Live Market Breadth</div>
+                <div className={`text-xl font-black ${bullishPct === null ? 'text-slate-400' : bullishPct >= 50 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {bullishPct !== null ? `${bullishPct} / 100` : '--'}
                 </div>
-                <div>
-                  <div className="font-bold text-sm">{coin.symbol}/USDT</div>
-                  <div className="text-xs text-[#94A3B8]">{coin.name} • Vol {coin.volume}</div>
+                <div className="text-[10px] text-emerald-400 font-semibold mt-1">{sentimentLabel}</div>
+              </div>
+              <div className="bg-[#111827] border border-slate-800 p-4 rounded-2xl">
+                <div className="text-xs text-[#94A3B8] mb-1">Market Sentiment</div>
+                <div className="text-xl font-black text-blue-400">
+                  {bullishPct !== null ? `${bullishPct >= 50 ? 'Bullish' : 'Bearish'} ${bullishPct >= 50 ? bullishPct : 100 - bullishPct}%` : 'Syncing...'}
+                </div>
+                <div className="text-[10px] text-[#94A3B8] mt-1">
+                  {totalTicks > 0 ? `${greenCount}/${totalTicks} pairs green (24H)` : 'Connecting to Binance'}
                 </div>
               </div>
-              <div className="text-right">
-                <div className="font-bold text-sm text-white font-mono flex items-center justify-end gap-1">
-                  <span>${(() => {
-                    const lp = getLivePrice(coin.symbol);
-                    return formatDynamicPrice(lp);
-                  })()}</span>
-                </div>
-                <div className={`text-xs font-semibold ${(() => {
+            </div>
+
+            {/* Market Overview List */}
+            <div className="mb-6">
+              <div className="flex justify-between items-center mb-3">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider">Market Overview</h2>
+                <button onClick={() => setCurrentScreen('scanner')} className="text-xs text-blue-400 hover:underline">Scanner</button>
+              </div>
+              <div className="space-y-2.5">
+                {OVERVIEW_COINS.map((coin) => {
                   const pd = getPriceData(coin.symbol);
-                  const chg = pd ? pd.change24h : (coin.isUp ? 3.5 : -1.2);
-                  return chg >= 0 ? 'text-emerald-400' : 'text-rose-400';
-                })()}`}>
-                  {(() => {
-                    const pd = getPriceData(coin.symbol);
-                    const chg = pd ? pd.change24h : (coin.isUp ? 3.5 : -1.2);
-                    return `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
-                  })()}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
+                  const lp = pd?.price || getLivePrice(coin.symbol);
+                  const hasTick = Boolean(pd && pd.price > 0);
+                  const chg = pd ? pd.change24h : 0;
 
-      {/* Active Top Signal Highlight */}
-      <div>
-        <div className="flex justify-between items-center mb-3">
-          <h2 className="text-sm font-bold text-white uppercase tracking-wider">Top Live Signal</h2>
-          <button onClick={() => setCurrentScreen('signals')} className="text-xs text-blue-400 hover:underline">View All ({syncedSignals.length})</button>
-        </div>
-        {signals[0] && (
-          <div 
-            onClick={() => { setSelectedSignal(signals[0]); setCurrentScreen('signal-detail'); }}
-            className="bg-gradient-to-r from-blue-950/40 to-[#111827] border border-blue-500/40 p-4 rounded-2xl cursor-pointer hover:border-blue-500 transition-all"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-base">{signals[0].pair}</span>
-                <span className="bg-emerald-500/20 text-emerald-400 text-xs px-2 py-0.5 rounded font-bold border border-emerald-500/30">
-                  {signals[0].type}
-                </span>
-                <span className="bg-amber-500/20 text-amber-400 text-[10px] px-2 py-0.5 rounded font-bold">
-                  {signals[0].category}
-                </span>
-              </div>
-              <span className="text-xs text-emerald-400 font-semibold">{signals[0].confidenceScore}% AI Confidence</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs py-2 border-y border-slate-800 my-2">
-              <div>
-                <div className="text-[#94A3B8]">Entry Zone</div>
-                <div className="font-bold text-white">{signals[0].entryZone}</div>
-              </div>
-              <div>
-                <div className="text-[#94A3B8]">Take Profit 1</div>
-                <div className="font-bold text-emerald-400">{signals[0].tp1}</div>
-              </div>
-              <div>
-                <div className="text-[#94A3B8]">Stop Loss</div>
-                <div className="font-bold text-rose-400">{signals[0].stopLoss}</div>
+                  return (
+                    <div 
+                      key={coin.symbol}
+                      onClick={() => setCurrentScreen('scanner')}
+                      className="bg-[#111827] border border-slate-800 p-3.5 rounded-2xl flex items-center justify-between cursor-pointer hover:bg-slate-800/50 transition-all"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/20 flex items-center justify-center font-bold text-blue-400">
+                          {coin.symbol[0]}
+                        </div>
+                        <div>
+                          <div className="font-bold text-sm">{coin.symbol}/USDT</div>
+                          <div className="text-xs text-[#94A3B8]">{coin.name} • Vol {pd?.volume24h || '--'}</div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-bold text-sm text-white font-mono flex items-center justify-end gap-1">
+                          <span>{lp > 0 ? `$${formatDynamicPrice(lp)}` : 'Fetching...'}</span>
+                        </div>
+                        <div className={`text-xs font-semibold ${!hasTick ? 'text-slate-400' : chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {hasTick ? `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%` : '--'}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
-            <div className="flex justify-between items-center text-xs text-[#94A3B8] pt-1">
-              <span>Exchange: {signals[0].exchange}</span>
-              <span className="text-blue-400 font-semibold flex items-center gap-1">Tap for Chart & Details →</span>
+
+            {/* Active Top Signal Highlight */}
+            <div>
+              <div className="flex justify-between items-center mb-3">
+                <h2 className="text-sm font-bold text-white uppercase tracking-wider">Top Live Signal</h2>
+                <button onClick={() => setCurrentScreen('signals')} className="text-xs text-blue-400 hover:underline">View All ({syncedSignals.length})</button>
+              </div>
+              {topSignalCard ? (
+                <div 
+                  onClick={() => { setSelectedSignal(topSignalCard); setCurrentScreen('signal-detail'); }}
+                  className="bg-gradient-to-r from-blue-950/40 to-[#111827] border border-blue-500/40 p-4 rounded-2xl cursor-pointer hover:border-blue-500 transition-all"
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-base">{topSignalCard.pair}</span>
+                      <span className={`text-xs px-2 py-0.5 rounded font-bold border ${
+                        topSignalCard.type === 'BUY'
+                          ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                          : 'bg-rose-500/20 text-rose-400 border-rose-500/30'
+                      }`}>
+                        {topSignalCard.type}
+                      </span>
+                      <span className="bg-amber-500/20 text-amber-400 text-[10px] px-2 py-0.5 rounded font-bold">
+                        {topSignalCard.timeframe}
+                      </span>
+                    </div>
+                    <span className="text-xs text-emerald-400 font-semibold">{topSignalCard.confidenceScore}% Confluence</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-xs py-2 border-y border-slate-800 my-2">
+                    <div>
+                      <div className="text-[#94A3B8]">Entry Zone</div>
+                      <div className="font-bold text-white">{topSignalCard.entryZone}</div>
+                    </div>
+                    <div>
+                      <div className="text-[#94A3B8]">Take Profit 1</div>
+                      <div className="font-bold text-emerald-400">{topSignalCard.tp1}</div>
+                    </div>
+                    <div>
+                      <div className="text-[#94A3B8]">Stop Loss</div>
+                      <div className="font-bold text-rose-400">{topSignalCard.stopLoss}</div>
+                    </div>
+                  </div>
+                  <div className="flex justify-between items-center text-xs text-[#94A3B8] pt-1">
+                    <span>Exchange: {topSignalCard.exchange}</span>
+                    <span className="text-blue-400 font-semibold flex items-center gap-1">Tap for Chart & Details →</span>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  onClick={() => setCurrentScreen('signals')}
+                  className="bg-[#111827] border border-slate-800 p-4 rounded-2xl text-center text-xs text-[#94A3B8] cursor-pointer hover:border-blue-500/40"
+                >
+                  Scanning live Binance markets for ≥80% Institutional Confluence signals...
+                </div>
+              )}
             </div>
-          </div>
-        )}
-      </div>
+          </>
+        );
+      })()}
 
       {/* Settings Floating Action Button (FAB) constrained to mobile shell */}
       <div className="fixed bottom-20 left-1/2 -translate-x-1/2 w-full max-w-md px-4 flex justify-end pointer-events-none z-40">

@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Search, RefreshCw, TrendingUp, TrendingDown } from 'lucide-react';
 import { ScreenType } from '../types';
-import { MARKET_OVERVIEW } from '../data/mockData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { showMobileSystemNotification } from '../services/notifications';
 
@@ -9,35 +8,62 @@ interface ScannerProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
-function parseChangePct(changeStr: string): number {
-  const num = parseFloat(changeStr.replace(/[^0-9.-]/g, ''));
-  return isNaN(num) ? 0 : num;
-}
+const SCANNER_COINS = [
+  { symbol: 'BTC', name: 'Bitcoin' },
+  { symbol: 'ETH', name: 'Ethereum' },
+  { symbol: 'BNB', name: 'Binance Coin' },
+  { symbol: 'SOL', name: 'Solana' },
+  { symbol: 'XRP', name: 'Ripple' },
+  { symbol: 'ADA', name: 'Cardano' },
+  { symbol: 'DOGE', name: 'Dogecoin' },
+  { symbol: 'SUI', name: 'Sui Network' },
+  { symbol: 'PEPE', name: 'Pepe' },
+  { symbol: 'AVAX', name: 'Avalanche' },
+  { symbol: 'LINK', name: 'Chainlink' },
+  { symbol: 'NEAR', name: 'NEAR Protocol' }
+];
 
 function parseVolUsd(volStr: string): number {
   const num = parseFloat(volStr.replace(/[^0-9.]/g, '')) || 0;
   if (volStr.toUpperCase().includes('B')) return num * 1e9;
   if (volStr.toUpperCase().includes('M')) return num * 1e6;
+  if (volStr.toUpperCase().includes('K')) return num * 1e3;
   return num;
 }
 
 export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }) => {
-  const { getPriceData } = useSignalSync();
+  const { getPriceData, refetchNow } = useSignalSync();
   const [tab, setTab] = useState<'gainers' | 'losers' | 'volume' | 'breakout'>('gainers');
   const [isScanning, setIsScanning] = useState(false);
 
-  const handleRefresh = () => {
+  const enrichedItems = useMemo(() => {
+    return SCANNER_COINS.map((coin) => {
+      const tick = getPriceData(coin.symbol);
+      const priceNum = tick?.price || 0;
+      const changeNum = tick ? tick.change24h : 0;
+      const volumeStr = tick?.volume24h || '--';
+      return {
+        symbol: coin.symbol,
+        name: coin.name,
+        hasTick: Boolean(tick && tick.price > 0),
+        priceNum,
+        changeNum,
+        isUp: changeNum >= 0,
+        volumeStr,
+        volumeUsd: parseVolUsd(volumeStr)
+      };
+    });
+  }, [getPriceData]);
+
+  const handleRefresh = async () => {
     setIsScanning(true);
-    const hotCoin = [...MARKET_OVERVIEW]
-      .sort((a, b) => Math.abs(parseChangePct(b.change)) - Math.abs(parseChangePct(a.change)))[0];
+    await refetchNow();
+    const hotCoin = [...enrichedItems]
+      .filter((c) => c.hasTick)
+      .sort((a, b) => Math.abs(b.changeNum) - Math.abs(a.changeNum))[0];
     if (hotCoin) {
-      const liveTick = getPriceData(hotCoin.symbol);
-      const priceLabel =
-        liveTick && liveTick.price > 0 ? `$${formatDynamicPrice(liveTick.price)}` : hotCoin.price;
-      const chgLabel =
-        liveTick && liveTick.source !== 'Initial'
-          ? `${liveTick.change24h >= 0 ? '+' : ''}${liveTick.change24h.toFixed(2)}%`
-          : hotCoin.change;
+      const priceLabel = `$${formatDynamicPrice(hotCoin.priceNum)}`;
+      const chgLabel = `${hotCoin.changeNum >= 0 ? '+' : ''}${hotCoin.changeNum.toFixed(2)}%`;
       void showMobileSystemNotification({
         title: `⚡ Scanner Alert: ${hotCoin.symbol}/USDT`,
         body: `High Volatility Detected (${chgLabel}) • Live Price: ${priceLabel}`,
@@ -45,22 +71,22 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
         tag: `scanner-${hotCoin.symbol}`
       });
     }
-    setTimeout(() => setIsScanning(false), 1200);
+    setTimeout(() => setIsScanning(false), 800);
   };
 
   const listItems = useMemo(() => {
-    const items = [...MARKET_OVERVIEW];
+    const items = [...enrichedItems];
     if (tab === 'gainers') {
-      return items.sort((a, b) => parseChangePct(b.change) - parseChangePct(a.change));
+      return items.sort((a, b) => b.changeNum - a.changeNum);
     }
     if (tab === 'losers') {
-      return items.sort((a, b) => parseChangePct(a.change) - parseChangePct(b.change));
+      return items.sort((a, b) => a.changeNum - b.changeNum);
     }
     if (tab === 'volume') {
-      return items.sort((a, b) => parseVolUsd(b.volume) - parseVolUsd(a.volume));
+      return items.sort((a, b) => b.volumeUsd - a.volumeUsd);
     }
-    return items.sort((a, b) => Math.abs(parseChangePct(b.change)) - Math.abs(parseChangePct(a.change)));
-  }, [tab]);
+    return items.sort((a, b) => Math.abs(b.changeNum) - Math.abs(a.changeNum));
+  }, [enrichedItems, tab]);
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto">
@@ -70,7 +96,7 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
           <h1 className="text-xl font-extrabold flex items-center gap-2">
             <Search className="w-6 h-6 text-blue-400" /> Real-Time Scanner
           </h1>
-          <p className="text-xs text-[#94A3B8]">Auto-scanning 45+ exchanges for breakout setups</p>
+          <p className="text-xs text-[#94A3B8]">Live Binance public market feed with zero API key needed</p>
         </div>
         <button
           onClick={handleRefresh}
@@ -87,11 +113,11 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
           <div className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
           <div>
             <div className="text-xs font-bold text-emerald-400">Scanner Engine Active</div>
-            <div className="text-[10px] text-[#94A3B8]">Last scan: 2 seconds ago • 1,420 pairs monitored</div>
+            <div className="text-[10px] text-[#94A3B8]">Streaming real-time Binance REST & WebSocket ticks</div>
           </div>
         </div>
         <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-xl font-semibold border border-emerald-500/30">
-          Auto 24/7
+          LIVE 24/7
         </span>
       </div>
 
@@ -120,11 +146,10 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
       {/* List */}
       <div className="space-y-3">
         {listItems.map((item) => {
-          const liveTick = getPriceData(item.symbol);
-          const displayPrice =
-            liveTick && liveTick.source !== 'Initial' && liveTick.price > 0
-              ? `$${formatDynamicPrice(liveTick.price)}`
-              : item.price;
+          const displayPrice = item.hasTick ? `$${formatDynamicPrice(item.priceNum)}` : 'Fetching...';
+          const displayChange = item.hasTick
+            ? `${item.changeNum >= 0 ? '+' : ''}${item.changeNum.toFixed(2)}%`
+            : '--';
 
           return (
             <div
@@ -139,16 +164,20 @@ export const MarketScannerScreen: React.FC<ScannerProps> = ({ setCurrentScreen }
                 <div>
                   <div className="font-extrabold text-sm flex items-center gap-2">
                     <span>{item.symbol}/USDT</span>
-                    <span className="text-[10px] bg-amber-500/20 text-amber-400 px-1.5 py-0.2 rounded font-semibold">HOT</span>
+                    {Math.abs(item.changeNum) >= 3 && (
+                      <span className="text-[10px] bg-amber-500/20 text-amber-400 px-1.5 py-0.2 rounded font-semibold">HOT</span>
+                    )}
                   </div>
-                  <div className="text-xs text-[#94A3B8]">{item.name} • Vol {item.volume}</div>
+                  <div className="text-xs text-[#94A3B8]">{item.name} • Vol {item.volumeStr}</div>
                 </div>
               </div>
               <div className="text-right">
                 <div className="font-bold text-sm font-mono">{displayPrice}</div>
-                <div className={`text-xs font-semibold flex items-center justify-end gap-1 ${item.isUp ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {item.isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                  {item.change}
+                <div className={`text-xs font-semibold flex items-center justify-end gap-1 ${
+                  !item.hasTick ? 'text-slate-400' : item.isUp ? 'text-emerald-400' : 'text-rose-400'
+                }`}>
+                  {item.hasTick && (item.isUp ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />)}
+                  {displayChange}
                 </div>
               </div>
             </div>

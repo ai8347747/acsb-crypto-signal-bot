@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { ScannedCoin, AcsbSignal, computeSignalRiskMetrics } from '../data/scannerData';
+import { ScannedCoin, AcsbSignal, TOP_50_SCANNED_COINS, computeSignalRiskMetrics } from '../data/scannerData';
 import { useBinancePrices, PriceTick } from '../hooks/useBinancePrices';
 import {
   verifyAndTestTelegramConnection,
@@ -70,6 +70,8 @@ export interface SyncedSignalItem {
   highestPriceSinceSignal: number;
   lowestPriceSinceSignal: number;
   status: SyncedTradeStatus;
+  entryHit?: boolean;
+  entryHitAt?: number;
   highestTpHit: number;
   stoppedOut: boolean;
   stoppedOutAt?: number;
@@ -310,6 +312,13 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
       : entryPrice;
 
   const highestTpHit = typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0;
+  const entryHit = Boolean(raw.entryHit) || highestTpHit > 0;
+  const entryHitAt =
+    typeof raw.entryHitAtMs === 'number'
+      ? raw.entryHitAtMs
+      : typeof raw.entryHitAt === 'number'
+      ? raw.entryHitAt
+      : undefined;
   const stoppedOut = Boolean(raw.stoppedOut);
   const stoppedOutAt =
     typeof raw.stoppedOutAtMs === 'number'
@@ -354,6 +363,8 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     highestPriceSinceSignal,
     lowestPriceSinceSignal,
     status,
+    entryHit,
+    entryHitAt,
     highestTpHit,
     stoppedOut,
     stoppedOutAt,
@@ -507,16 +518,35 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Fetch active signals strictly from GitHub data/signals-state.json
+  // Fetch active signals strictly from live Binance market data (/api/signals-state or GitHub data/signals-state.json)
   const syncFromGitHub = useCallback(async (forceReplace = false): Promise<number> => {
     setIsSyncingGitHub(true);
     try {
-      const url = `${GITHUB_SIGNALS_STATE_URL}?t=${Date.now()}`;
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) {
-        throw new Error(`GitHub returned HTTP ${res.status}`);
+      let data: any = null;
+
+      // 1. Prioritize live server endpoint populated strictly from Binance public REST API
+      try {
+        const localRes = await fetch('/api/signals-state', { cache: 'no-store' });
+        if (localRes.ok) {
+          const localJson = await localRes.json();
+          if (localJson && Array.isArray(localJson.activeSignals)) {
+            data = localJson;
+          }
+        }
+      } catch {
+        // Fallback to GitHub
       }
-      const data = await res.json();
+
+      // 2. Fallback to GitHub raw file if running in decoupled mode
+      if (!data) {
+        const url = `${GITHUB_SIGNALS_STATE_URL}?t=${Date.now()}`;
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Signals state returned HTTP ${res.status}`);
+        }
+        data = await res.json();
+      }
+
       const rawActive = Array.isArray(data?.activeSignals) ? data.activeSignals : [];
       const mapped: SyncedSignalItem[] = rawActive
         .map((item: unknown) =>
@@ -583,6 +613,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               };
             });
             const stopped = gh.stoppedOut || existing.stoppedOut;
+            const entryHit = Boolean(gh.entryHit || existing.entryHit || highestHit > 0);
             const status: SyncedTradeStatus = stopped
               ? 'STOPPED OUT'
               : highestHit > 0
@@ -594,6 +625,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               highestPriceSinceSignal: mergedHigh,
               lowestPriceSinceSignal: mergedLow,
               targets: mergedTargets,
+              entryHit,
+              entryHitAt: gh.entryHitAt || existing.entryHitAt,
               highestTpHit: highestHit,
               stoppedOut: stopped,
               stoppedOutAt: gh.stoppedOutAt || existing.stoppedOutAt,
@@ -627,9 +660,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => clearInterval(pollTimer);
   }, [syncFromGitHub]);
 
-  // Collect all symbols from GitHub syncedSignals + Spot Holdings / Market Overview
+  // Collect all symbols from GitHub syncedSignals + Spot Holdings / Market Overview / Top 50 Scanner
   const trackedSymbols = useMemo(() => {
     const syms = new Set<string>(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT']);
+    TOP_50_SCANNED_COINS.forEach(c => {
+      const sym = c.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      syms.add(sym.endsWith('USDT') ? sym : `${sym}USDT`);
+    });
     syncedSignals.forEach(s => syms.add(s.symbol));
     return Array.from(syms);
   }, [syncedSignals]);
@@ -768,6 +805,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             const isLong = current.direction === 'LONG';
             let nextHigh = current.highestPriceSinceSignal || current.entryPrice;
             let nextLow = current.lowestPriceSinceSignal || current.entryPrice;
+            let nextEntryHit = Boolean(current.entryHit);
+            let nextEntryHitAt = current.entryHitAt;
             let highestHit = current.highestTpHit;
             let stopped: boolean = current.stoppedOut;
             let stoppedAt = current.stoppedOutAt;
@@ -787,6 +826,16 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 nextLow = Math.min(nextLow, candleLow);
               }
 
+              if (!nextEntryHit && !isNaN(candleHigh) && !isNaN(candleLow)) {
+                const epReached = isLong
+                  ? candleLow <= current.entryPrice * 1.002 && candleHigh >= current.entryPrice * 0.995
+                  : candleHigh >= current.entryPrice * 0.998 && candleLow <= current.entryPrice * 1.005;
+                if (epReached) {
+                  nextEntryHit = true;
+                  nextEntryHitAt = candleCloseTime;
+                }
+              }
+
               if (!stopped) {
                 const slHitInCandle = isLong ? candleLow <= current.stopLossPrice : candleHigh >= current.stopLossPrice;
                 if (slHitInCandle) {
@@ -804,6 +853,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                     t.hit = true;
                     t.hitAt = candleCloseTime;
                     t.hitRoiPct = computeLevelRoiPct(current.direction, current.entryPrice, t.price, current.leverageNum);
+                    nextEntryHit = true;
+                    if (!nextEntryHitAt) nextEntryHitAt = candleCloseTime;
                     if (t.level > highestHit) {
                       highestHit = t.level;
                     }
@@ -823,6 +874,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               highestPriceSinceSignal: nextHigh,
               lowestPriceSinceSignal: nextLow,
               targets: nextTargets,
+              entryHit: nextEntryHit,
+              entryHitAt: nextEntryHitAt,
               highestTpHit: highestHit,
               stoppedOut: stopped,
               stoppedOutAt: stoppedAt,
@@ -891,14 +944,25 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ? livePrice <= sig.entryPrice * 1.002 && livePrice >= sig.entryPrice * 0.995
           : livePrice >= sig.entryPrice * 0.998 && livePrice <= sig.entryPrice * 1.005;
 
-      if (enteredZone && !sentAlertsRef.current.has(entryKey)) {
-        sentAlertsRef.current.add(entryKey);
-        void showMobileSystemNotification({
-          title: `🎯 ENTRY HIT: ${sig.pair}`,
-          body: `${sig.pair} entered at $${formatDynamicPrice(livePrice)} — Trade Active!`,
-          category: 'entry',
-          tag: `notif-${entryKey}`
-        });
+      let nextEntryHit = Boolean(sig.entryHit);
+      let nextEntryHitAt = sig.entryHitAt;
+      let entryUpdated = false;
+
+      if (enteredZone) {
+        if (!nextEntryHit) {
+          nextEntryHit = true;
+          nextEntryHitAt = now;
+          entryUpdated = true;
+        }
+        if (!sentAlertsRef.current.has(entryKey)) {
+          sentAlertsRef.current.add(entryKey);
+          void showMobileSystemNotification({
+            title: `🎯 ENTRY HIT: ${sig.pair}`,
+            body: `${sig.pair} entered at $${formatDynamicPrice(livePrice)} — Trade Active!`,
+            category: 'entry',
+            tag: `notif-${entryKey}`
+          });
+        }
       }
 
       // Check Stop Loss using tracked low (LONG) or high (SHORT)
@@ -956,6 +1020,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           ...sig,
           highestPriceSinceSignal: nextHigh,
           lowestPriceSinceSignal: nextLow,
+          entryHit: nextEntryHit,
+          entryHitAt: nextEntryHitAt,
           stoppedOut: true,
           stoppedOutAt: now,
           stoppedOutRoiPct: slRoiPct,
@@ -972,6 +1038,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const reached = isLong ? nextHigh >= t.price : nextLow <= t.price;
         if (reached) {
           targetUpdated = true;
+          if (!nextEntryHit) {
+            nextEntryHit = true;
+            nextEntryHitAt = now;
+          }
           if (t.level > highestHit) {
             highestHit = t.level;
           }
@@ -1033,7 +1103,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return t;
       });
 
-      if (targetUpdated || extremeChanged) {
+      if (targetUpdated || extremeChanged || entryUpdated) {
         didChange = true;
         const nextStatus: SyncedTradeStatus = highestHit > 0
           ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
@@ -1044,6 +1114,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           highestPriceSinceSignal: nextHigh,
           lowestPriceSinceSignal: nextLow,
           targets: nextTargets,
+          entryHit: nextEntryHit,
+          entryHitAt: nextEntryHitAt,
           highestTpHit: highestHit,
           status: nextStatus
         };

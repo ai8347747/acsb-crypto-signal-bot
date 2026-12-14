@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { ScreenType, CryptoSignal } from './types';
-import { INITIAL_SIGNALS } from './data/mockData';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen, RegisterScreen, ForgotPasswordScreen, OtpVerificationScreen } from './components/AuthScreens';
 import { HomeDashboard } from './components/HomeDashboard';
@@ -30,8 +29,7 @@ const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'ot
 function AppContent() {
   const { user, authLoading } = useAuth();
   const [currentScreen, setCurrentScreen] = useState<ScreenType>('splash');
-  const [signals] = useState<CryptoSignal[]>(INITIAL_SIGNALS);
-  const [selectedSignal, setSelectedSignal] = useState<CryptoSignal>(INITIAL_SIGNALS[0]);
+  const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
 
   useEffect(() => {
     if (!authLoading && user && AUTH_SCREENS.includes(currentScreen)) {
@@ -69,13 +67,11 @@ function AppContent() {
           {currentScreen === 'home' && (
             <HomeDashboard
               setCurrentScreen={setCurrentScreen}
-              signals={signals}
               setSelectedSignal={setSelectedSignal}
             />
           )}
           {currentScreen === 'signals' && (
             <SignalsScreen
-              signals={signals}
               setCurrentScreen={setCurrentScreen}
               setSelectedSignal={setSelectedSignal}
             />

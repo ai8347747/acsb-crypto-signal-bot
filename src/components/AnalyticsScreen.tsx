@@ -14,22 +14,38 @@ interface AnalyticsProps {
 }
 
 export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) => {
-  const { getPriceData } = useSignalSync();
+  const { getPriceData, refetchNow } = useSignalSync();
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [scanTimestamp, setScanTimestamp] = useState('Just now');
 
-  const handleRescan = () => {
+  const handleRescan = async () => {
     setIsScanning(true);
+    await refetchNow();
     setTimeout(() => {
       setIsScanning(false);
       setScanTimestamp('Updated seconds ago');
-    }, 1200);
+    }, 600);
   };
 
+  // Overlay real-time Binance price, 24h change %, and 24h volume onto Top 50 pairs
+  const liveCoins = TOP_50_SCANNED_COINS.map(coin => {
+    const tick = getPriceData(coin.symbol);
+    const hasLive = Boolean(tick && tick.price > 0);
+    const liveRawChange = tick ? tick.change24h : 0;
+    return {
+      ...coin,
+      hasLive,
+      livePriceDisplay: hasLive && tick ? `$${formatDynamicPrice(tick.price)}` : 'Fetching...',
+      liveRawChange,
+      liveChangeDisplay: tick ? `${liveRawChange >= 0 ? '+' : ''}${liveRawChange.toFixed(2)}%` : '--',
+      liveVolumeDisplay: tick?.volume24h || '--'
+    };
+  });
+
   // Filter and sort the Top 50 scanned coins
-  const filteredAndSortedCoins = [...TOP_50_SCANNED_COINS]
+  const filteredAndSortedCoins = liveCoins
     .filter(coin => {
       const q = searchQuery.trim().toLowerCase();
       const matchesSearch =
@@ -38,16 +54,16 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         coin.symbol.toLowerCase().includes(q);
       if (!matchesSearch) return false;
       if (filter === 'Strongest') {
-        return coin.score >= 65;
+        return coin.score >= 80;
       }
       return true;
     })
     .sort((a, b) => {
       if (filter === 'Gainers') {
-        return b.rawChange - a.rawChange;
+        return b.liveRawChange - a.liveRawChange;
       }
       if (filter === 'Losers') {
-        return a.rawChange - b.rawChange;
+        return a.liveRawChange - b.liveRawChange;
       }
       if (filter === 'Strongest') {
         return b.score - a.score;
@@ -57,8 +73,8 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
 
   const totalScanned = 10482;
   const top50Count = TOP_50_SCANNED_COINS.length;
-  const triggeredSignalsCount = TOP_50_SCANNED_COINS.filter(c => c.score >= 65).length;
-  const underThresholdCount = TOP_50_SCANNED_COINS.filter(c => c.score < 65).length;
+  const triggeredSignalsCount = TOP_50_SCANNED_COINS.filter(c => c.score >= 80).length;
+  const underThresholdCount = TOP_50_SCANNED_COINS.filter(c => c.score < 80).length;
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-white pb-28 px-4 pt-6 max-w-md mx-auto relative overflow-hidden font-sans">
@@ -109,17 +125,17 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
             <div className="text-xs font-black text-blue-400 mt-0.5">Top 50</div>
           </div>
           <div className="border-r border-slate-800 pr-1">
-            <div className="text-[9px] text-emerald-400 uppercase tracking-wider font-semibold">Triggered (≥65%)</div>
+            <div className="text-[9px] text-emerald-400 uppercase tracking-wider font-semibold">Verified (≥80%)</div>
             <div className="text-xs font-black text-emerald-400 mt-0.5">{triggeredSignalsCount} Ready</div>
           </div>
           <div>
-            <div className="text-[9px] text-amber-400 uppercase tracking-wider font-semibold">Standby (&lt;65%)</div>
+            <div className="text-[9px] text-amber-400 uppercase tracking-wider font-semibold">Standby (&lt;80%)</div>
             <div className="text-xs font-black text-amber-300 mt-0.5">{underThresholdCount} Idle</div>
           </div>
         </div>
       </div>
 
-      {/* Strict 65% Auto-Signal Automation Banner */}
+      {/* Strict 80% Auto-Signal Automation Banner */}
       <div className="bg-gradient-to-r from-blue-950/40 to-[#131722] border border-blue-500/30 rounded-2xl p-3 mb-4 z-10 relative flex items-center justify-between shadow-lg">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
@@ -127,10 +143,10 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </div>
           <div>
             <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
-              <span>ACSB Strict Signal Engine (≥65%)</span>
+              <span>ACSB High-Accuracy Engine (≥80%)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] leading-tight">
-              Only coins reaching 65%+ generate live signals. Below 65% stays in radar standby.
+              Only coins reaching 80%+ institutional confluence generate live signals. Below 80% stays in radar standby.
             </p>
           </div>
         </div>
@@ -177,7 +193,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                 : 'bg-[#131722] border border-slate-800 text-[#94A3B8] hover:text-white'
             }`}
           >
-            ⚡ Strongest Signals (65%+) ({triggeredSignalsCount})
+            ⚡ Strongest Signals (80%+) ({triggeredSignalsCount})
           </button>
 
           <button
@@ -213,7 +229,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         ) : (
           filteredAndSortedCoins.map((coin, index) => {
             const isBull = coin.sentiment === 'Bullish';
-            const isTriggered = coin.score >= 65;
+            const isTriggered = coin.score >= 80;
 
             return (
               <div
@@ -245,17 +261,12 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="font-bold text-xs text-slate-200 font-mono">
-                          {(() => {
-                            const tick = getPriceData(coin.symbol);
-                            return tick && tick.source !== 'Initial' && tick.price > 0
-                              ? `$${formatDynamicPrice(tick.price)}`
-                              : coin.price;
-                          })()}
+                          {coin.livePriceDisplay}
                         </span>
-                        <span className={`text-[10px] font-bold ${coin.rawChange >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {coin.change24h}
+                        <span className={`text-[10px] font-bold ${!coin.hasLive ? 'text-slate-400' : coin.liveRawChange >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {coin.liveChangeDisplay}
                         </span>
-                        <span className="text-[9px] text-slate-500">• Vol {coin.volume}</span>
+                        <span className="text-[9px] text-slate-500">• Vol {coin.liveVolumeDisplay}</span>
                       </div>
                     </div>
                   </div>
@@ -286,7 +297,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                     }`}>
                       <span className="flex items-center gap-1.5">
                         <Zap className="w-3 h-3 animate-pulse" />
-                        <span>⚡ ACSB AUTO-SIGNAL GENERATED ({coin.score}% ≥ 65%)</span>
+                        <span>⚡ ACSB AUTO-SIGNAL GENERATED ({coin.score}% ≥ 80%)</span>
                       </span>
                       <button
                         onClick={() => setCurrentScreen('signals')}
@@ -298,7 +309,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                     </div>
                   ) : (
                     <div className="py-1 px-2.5 rounded-xl text-[10px] font-semibold bg-slate-900/60 text-slate-400 border border-slate-800/80 flex items-center justify-between">
-                      <span>⏳ Monitoring ({coin.score}% &lt; 65% threshold)</span>
+                      <span>⏳ Monitoring ({coin.score}% &lt; 80% threshold)</span>
                       <span className="text-[9px] text-slate-500">No signal generated</span>
                     </div>
                   )}
