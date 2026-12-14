@@ -24,14 +24,17 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-       - name: Install dependencies
+
+      - name: Install dependencies
         run: npm install --omit=dev --legacy-peer-deps
+
       - name: Run ACSB Binance scanner & FCM/Telegram alert worker
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: npm run bot
+
       - name: Commit updated signal state
         run: |
           git config user.name "github-actions[bot]"
