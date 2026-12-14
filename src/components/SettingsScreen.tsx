@@ -37,36 +37,42 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
   const [autoTrade, setAutoTrade] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  // Exchange API Integration State
-  const [selectedExchange, setSelectedExchange] = useState<'Binance' | 'Bybit' | 'OKX'>('Binance');
-  const [apiKey, setApiKey] = useState('bn_live_948293758201948572019485');
-  const [apiSecret, setApiSecret] = useState('sec_live_a98f72b6c193e481940172635481');
+  // Exchange API Integration State (stored strictly in browser localStorage; empty until user saves)
+  const [selectedExchange, setSelectedExchange] = useState<'Binance' | 'Bybit' | 'OKX'>(() => {
+    const savedEx = localStorage.getItem('acsb_selected_exchange');
+    return savedEx === 'Bybit' || savedEx === 'OKX' ? savedEx : 'Binance';
+  });
+  const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem('acsb_api_key') || '');
+  const [apiSecret, setApiSecret] = useState<string>(() => localStorage.getItem('acsb_api_secret') || '');
   const [showSecret, setShowSecret] = useState(false);
   const [isTestingKeys, setIsTestingKeys] = useState(false);
-  const [keysConnected, setKeysConnected] = useState(true);
+  const [keysConnected, setKeysConnected] = useState<boolean>(
+    () => Boolean(localStorage.getItem('acsb_api_key') && localStorage.getItem('acsb_api_secret'))
+  );
   const [apiTestSuccess, setApiTestSuccess] = useState<string | null>(null);
-
-  useEffect(() => {
-    // Load stored keys if present
-    const savedKey = localStorage.getItem('acsb_api_key');
-    const savedSecret = localStorage.getItem('acsb_api_secret');
-    if (savedKey) setApiKey(savedKey);
-    if (savedSecret) setApiSecret(savedSecret);
-  }, []);
+  const [activeLlm, setActiveLlm] = useState<string>(() => localStorage.getItem('acsb_active_llm') || 'groq');
+  const [voiceAlertsEnabled, setVoiceAlertsEnabled] = useState<boolean>(
+    () => localStorage.getItem('acsb_voice_alerts_enabled') !== 'false'
+  );
 
   const handleTestAndSaveKeys = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanKey = apiKey.trim();
+    const cleanSecret = apiSecret.trim();
+    if (cleanKey.length < 8 || cleanSecret.length < 8) {
+      setApiTestSuccess('Please enter a valid exchange Read-Only API Key and Secret.');
+      return;
+    }
     setIsTestingKeys(true);
     setApiTestSuccess(null);
 
-    setTimeout(() => {
-      setIsTestingKeys(false);
-      setKeysConnected(true);
-      setApiTestSuccess(`${selectedExchange} Read-Only API Keys Verified & Linked Successfully!`);
-      localStorage.setItem('acsb_api_key', apiKey);
-      localStorage.setItem('acsb_api_secret', apiSecret);
-      setTimeout(() => setApiTestSuccess(null), 4000);
-    }, 1200);
+    localStorage.setItem('acsb_selected_exchange', selectedExchange);
+    localStorage.setItem('acsb_api_key', cleanKey);
+    localStorage.setItem('acsb_api_secret', cleanSecret);
+    setKeysConnected(true);
+    setIsTestingKeys(false);
+    setApiTestSuccess(`${selectedExchange} Read-Only API Keys saved locally.`);
+    setTimeout(() => setApiTestSuccess(null), 4000);
   };
 
   const handleDisconnectKeys = () => {
@@ -465,11 +471,12 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
                   type="button"
                   onClick={() => {
                     localStorage.setItem('acsb_active_llm', model.id);
+                    setActiveLlm(model.id);
                     setSaved(true);
                     setTimeout(() => setSaved(false), 2000);
                   }}
                   className={`py-2 px-1 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
-                    (localStorage.getItem('acsb_active_llm') || 'groq') === model.id
+                    activeLlm === model.id
                       ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
                       : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
                   }`}
@@ -696,16 +703,17 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
             <button
               type="button"
               onClick={() => {
-                const current = localStorage.getItem('acsb_voice_alerts_enabled') !== 'false';
-                localStorage.setItem('acsb_voice_alerts_enabled', (!current).toString());
-                if (!current) {
+                const next = !voiceAlertsEnabled;
+                setVoiceAlertsEnabled(next);
+                localStorage.setItem('acsb_voice_alerts_enabled', next.toString());
+                if (next) {
                   speakAlertText('Voice alerts enabled successfully.');
                 }
                 setSaved(true);
                 setTimeout(() => setSaved(false), 2000);
               }}
               className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
-                localStorage.getItem('acsb_voice_alerts_enabled') !== 'false' ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+                voiceAlertsEnabled ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
               }`}
             >
               <div className="w-5 h-5 rounded-full bg-white shadow-md" />

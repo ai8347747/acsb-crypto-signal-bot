@@ -1,32 +1,81 @@
 import React, { useState } from 'react';
 import { Headphones, MessageSquare, Send, ChevronDown, ChevronUp } from 'lucide-react';
 import { ScreenType } from '../types';
-import { FAQ_ITEMS } from '../data/mockData';
 import { useSignalSync } from '../context/SignalSyncContext';
 
 interface SupportProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
+const LIVE_FAQ_ITEMS = [
+  {
+    q: 'Where do ACSB signal prices and hit validations come from?',
+    a: 'All prices, 1m historical candle backfills, and real-time EP/TP/SL tracking stream strictly from the public Binance API and WebSocket feed with zero hardcoded or mock prices.'
+  },
+  {
+    q: 'Why does a coin require 80%+ confluence to generate a signal?',
+    a: 'ACSB enforces multi-condition institutional confluence across market structure, taker volume delta, 24h VWAP alignment, funding rate/open interest checks, and ATR risk buffers before publishing.'
+  },
+  {
+    q: 'How do Telegram instant signal & TP/SL alerts work?',
+    a: 'Connect your Telegram Bot Token and destination @channel or numeric Chat ID in the Telegram screen. ACSB dispatches real HTML messages via Telegram Bot API whenever a new signal or TP/SL milestone hits.'
+  },
+  {
+    q: 'Are exchange API keys required to use the scanner and signals?',
+    a: 'No. Market scanning, indicator calculation, orderbook depth, Coinbase Premium, Mempool fees, Deribit options, DefiLlama TVL, and live TP/SL tracking work with zero API keys.'
+  }
+];
+
 export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
   const { connectedChannel, telegramConnectionStatus } = useSignalSync();
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
-  const [chatMessages, setChatMessages] = useState([
-    { sender: 'Agent', text: 'Connected to ACSB VIP Support Desk. How can we assist you today?', time: 'Now' }
+  const [sending, setSending] = useState(false);
+  const [chatMessages, setChatMessages] = useState<Array<{ sender: string; text: string; time: string }>>([
+    {
+      sender: 'ACSB Assistant',
+      text: 'Ask any question about signals, live Binance metrics, Telegram setup, or risk settings.',
+      time: 'Live'
+    }
   ]);
 
-  const handleSendMessage = (e: React.FormEvent) => {
+  const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const msg = chatInput.trim();
-    if (!msg) return;
-    setChatMessages(prev => [
-      ...prev,
-      { sender: 'You', text: msg, time: 'Just now' },
-      { sender: 'Agent', text: 'Thanks! A senior analyst has received your ticket and will respond shortly.', time: 'Just now' }
-    ]);
+    if (!msg || sending) return;
+    const nowLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setChatMessages(prev => [...prev, { sender: 'You', text: msg, time: nowLabel }]);
     setChatInput('');
+    setSending(true);
+
+    try {
+      const res = await fetch('/api/ai-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: msg, coin: 'BTCUSDT', timeframe: '1H' })
+      });
+      const data = await res.json();
+      setChatMessages(prev => [
+        ...prev,
+        {
+          sender: 'ACSB Assistant',
+          text: data?.analysis || 'Unable to reach AI desk right now. Please try again.',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
+    } catch {
+      setChatMessages(prev => [
+        ...prev,
+        {
+          sender: 'ACSB Assistant',
+          text: 'Connection error while reaching the live analysis endpoint.',
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -37,25 +86,25 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
           <h1 className="text-xl font-extrabold flex items-center gap-2">
             <Headphones className="w-6 h-6 text-purple-400" /> Support Center
           </h1>
-          <p className="text-xs text-[#94A3B8]">24/7 Live assistance & FAQs</p>
+          <p className="text-xs text-[#94A3B8]">Live AI Help Desk & Platform FAQs</p>
         </div>
       </div>
 
       {/* Contact cards */}
       <div className="grid grid-cols-2 gap-3 mb-4">
-        <div 
+        <div
           onClick={() => setChatOpen(prev => !prev)}
           className={`bg-[#111827] border p-4 rounded-3xl text-center cursor-pointer transition-all ${
             chatOpen ? 'border-purple-500 shadow-lg shadow-purple-500/20' : 'border-slate-800 hover:border-purple-500'
           }`}
         >
           <MessageSquare className="w-8 h-8 text-purple-400 mx-auto mb-2" />
-          <div className="font-bold text-sm">Live Chat</div>
+          <div className="font-bold text-sm">Live Assistant</div>
           <div className="text-[10px] text-emerald-400 mt-0.5">
-            {chatOpen ? '● Chat Connected' : '🟢 Online Now'}
+            {chatOpen ? '● Connected' : 'Ask a Question'}
           </div>
         </div>
-        <div 
+        <div
           onClick={() => setCurrentScreen('telegram')}
           className="bg-[#111827] border border-slate-800 p-4 rounded-3xl text-center cursor-pointer hover:border-sky-500 transition-all"
         >
@@ -69,26 +118,27 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
         </div>
       </div>
 
-      {/* Inline VIP Live Chat Box */}
+      {/* Inline Live Chat Box */}
       {chatOpen && (
         <div className="bg-[#111827] border border-purple-500/40 rounded-3xl p-4 mb-6 shadow-xl">
           <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
             <div className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>ACSB VIP Desk • Connected</span>
+              <span>ACSB Live Assistant</span>
             </div>
             <button
+              type="button"
               onClick={() => setChatOpen(false)}
               className="text-[11px] text-[#94A3B8] hover:text-white cursor-pointer"
             >
               Close
             </button>
           </div>
-          <div className="space-y-2 max-h-40 overflow-y-auto mb-3 pr-1">
+          <div className="space-y-2 max-h-48 overflow-y-auto mb-3 pr-1">
             {chatMessages.map((m, i) => (
               <div
                 key={i}
-                className={`p-2.5 rounded-2xl text-xs ${
+                className={`p-2.5 rounded-2xl text-xs whitespace-pre-wrap ${
                   m.sender === 'You'
                     ? 'bg-blue-600/20 border border-blue-500/30 text-blue-100 ml-6'
                     : 'bg-[#0B1120] border border-slate-800 text-slate-300 mr-6'
@@ -104,14 +154,15 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Ask support a question..."
+              placeholder="Ask about a pair, setup, or feature..."
               className="flex-1 bg-[#0B1120] border border-slate-800 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-purple-500"
             />
             <button
               type="submit"
-              className="px-3 py-2 bg-purple-600 hover:bg-purple-500 rounded-xl text-xs font-bold text-white cursor-pointer"
+              disabled={sending}
+              className="px-3 py-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 rounded-xl text-xs font-bold text-white cursor-pointer"
             >
-              Send
+              {sending ? '...' : 'Send'}
             </button>
           </form>
         </div>
@@ -120,16 +171,17 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
       {/* FAQs */}
       <h2 className="text-xs font-bold uppercase tracking-wider text-[#94A3B8] mb-3">Frequently Asked Questions</h2>
       <div className="space-y-3">
-        {FAQ_ITEMS.map((item, idx) => {
+        {LIVE_FAQ_ITEMS.map((item, idx) => {
           const isOpen = openFaq === idx;
           return (
             <div key={idx} className="bg-[#111827] border border-slate-800 rounded-3xl p-4 overflow-hidden">
               <button
+                type="button"
                 onClick={() => setOpenFaq(isOpen ? null : idx)}
                 className="w-full flex items-center justify-between text-left font-bold text-sm cursor-pointer"
               >
                 <span>{item.q}</span>
-                {isOpen ? <ChevronUp className="w-4 h-4 text-purple-400" /> : <ChevronDown className="w-4 h-4 text-[#94A3B8]" />}
+                {isOpen ? <ChevronUp className="w-4 h-4 text-purple-400 shrink-0 ml-2" /> : <ChevronDown className="w-4 h-4 text-[#94A3B8] shrink-0 ml-2" />}
               </button>
               {isOpen && (
                 <p className="text-xs text-[#94A3B8] mt-3 pt-3 border-t border-slate-800 leading-relaxed">

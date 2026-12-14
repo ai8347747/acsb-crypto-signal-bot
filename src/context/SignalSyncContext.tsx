@@ -77,6 +77,7 @@ export interface SyncedSignalItem {
   stoppedOutAt?: number;
   stoppedOutRoiPct?: number;
   anchoredToLive: boolean;
+  isClosedHistory?: boolean;
   source: 'GITHUB_BOT';
 }
 
@@ -97,8 +98,15 @@ export interface TelegramFeedPost {
 
 export type TelegramConnectionStatus = 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
 
+export type PortfolioFilterMode = 'all' | 'profit10' | 'loss10';
+
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
+  closedSignals: SyncedSignalItem[];
+  todayProfit10Signals: SyncedSignalItem[];
+  todayLoss10Signals: SyncedSignalItem[];
+  portfolioFilter: PortfolioFilterMode;
+  setPortfolioFilter: (mode: PortfolioFilterMode) => void;
   isSyncingGitHub: boolean;
   lastGitHubSyncAt: string | null;
   gitHubSyncError: string | null;
@@ -384,6 +392,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     clearLegacySignalStorage();
     return [];
   });
+  const [closedSignals, setClosedSignals] = useState<SyncedSignalItem[]>([]);
+  const [portfolioFilter, setPortfolioFilter] = useState<PortfolioFilterMode>('all');
   const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(true);
   const [lastGitHubSyncAt, setLastGitHubSyncAt] = useState<string | null>(null);
   const [gitHubSyncError, setGitHubSyncError] = useState<string | null>(null);
@@ -554,6 +564,16 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         )
         .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
 
+      const rawClosed = Array.isArray(data?.closedSignals) ? data.closedSignals : [];
+      const mappedClosed: SyncedSignalItem[] = rawClosed
+        .map((item: unknown) => {
+          if (!item || typeof item !== 'object') return null;
+          const parsed = mapGitHubSignalToSyncedItem(item as Record<string, unknown>);
+          return parsed ? { ...parsed, isClosedHistory: true } : null;
+        })
+        .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
+      setClosedSignals(mappedClosed);
+
       // Prevent already-hit TP/SL alerts from GitHub from firing duplicate browser alerts
       mapped.forEach(sig => {
         if (sig.stoppedOut) {
@@ -660,7 +680,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => clearInterval(pollTimer);
   }, [syncFromGitHub]);
 
-  // Collect all symbols from GitHub syncedSignals + Spot Holdings / Market Overview / Top 50 Scanner
+  // Collect all symbols from GitHub syncedSignals + closedSignals + Spot Holdings / Market Overview / Top 50 Scanner
   const trackedSymbols = useMemo(() => {
     const syms = new Set<string>(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT']);
     TOP_50_SCANNED_COINS.forEach(c => {
@@ -668,8 +688,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       syms.add(sym.endsWith('USDT') ? sym : `${sym}USDT`);
     });
     syncedSignals.forEach(s => syms.add(s.symbol));
+    closedSignals.forEach(s => syms.add(s.symbol));
     return Array.from(syms);
-  }, [syncedSignals]);
+  }, [syncedSignals, closedSignals]);
 
   // Single global Binance WebSocket + 5s REST feed for all tracked pairs
   const {
@@ -681,6 +702,73 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     getPriceData,
     refetchNow
   } = useBinancePrices(trackedSymbols);
+
+  // Shared Today 10%+ Profit & Today 10%+ Loss computation (1:1 parity between Home Dashboard and Portfolio Tab)
+  const { todayProfit10Signals, todayLoss10Signals } = useMemo(() => {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const startOfTodayMs = startOfDay.getTime();
+
+    const candidateMap = new Map<string, SyncedSignalItem>();
+    syncedSignals.forEach(sig => {
+      candidateMap.set(sig.id, sig);
+    });
+    closedSignals.forEach(sig => {
+      if (candidateMap.has(sig.id)) return;
+      const touchedToday =
+        sig.createdAtMs >= startOfTodayMs ||
+        (sig.stoppedOut && sig.stoppedOutAt !== undefined && sig.stoppedOutAt >= startOfTodayMs) ||
+        sig.targets.some(t => t.hit && t.hitAt !== undefined && t.hitAt >= startOfTodayMs);
+      if (touchedToday) {
+        candidateMap.set(sig.id, sig);
+      }
+    });
+
+    const profitList: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
+    const lossList: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
+
+    candidateMap.forEach(sig => {
+      const livePrice = getLivePrice(sig.symbol);
+      const liveRoiPct =
+        livePrice > 0
+          ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
+          : null;
+
+      const hitTpRois = sig.targets
+        .filter(t => t.hit && (!sig.isClosedHistory || !t.hitAt || t.hitAt >= startOfTodayMs))
+        .map(t => t.hitRoiPct ?? t.expectedRoiPct);
+      const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
+
+      const ensuredProfitRoi = Math.max(
+        maxHitTpRoi,
+        !sig.stoppedOut && liveRoiPct !== null ? liveRoiPct : -Infinity
+      );
+
+      if (!sig.stoppedOut && ensuredProfitRoi >= 10) {
+        profitList.push({ sig, scoreRoi: ensuredProfitRoi });
+        return;
+      }
+
+      const slRoi = sig.stoppedOut
+        ? sig.stoppedOutRoiPct ??
+          computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum)
+        : null;
+
+      if (slRoi !== null && slRoi <= -10) {
+        lossList.push({ sig, scoreRoi: slRoi });
+      } else if (!sig.stoppedOut && maxHitTpRoi < 10 && liveRoiPct !== null && liveRoiPct <= -10) {
+        lossList.push({ sig, scoreRoi: liveRoiPct });
+      }
+    });
+
+    profitList.sort((a, b) => b.scoreRoi - a.scoreRoi);
+    lossList.sort((a, b) => a.scoreRoi - b.scoreRoi);
+
+    return {
+      todayProfit10Signals: profitList.map(x => x.sig),
+      todayLoss10Signals: lossList.map(x => x.sig)
+    };
+  }, [syncedSignals, closedSignals, prices, getLivePrice]);
 
   useEffect(() => {
     try {
@@ -1341,6 +1429,11 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const value: SignalSyncContextValue = {
     syncedSignals,
+    closedSignals,
+    todayProfit10Signals,
+    todayLoss10Signals,
+    portfolioFilter,
+    setPortfolioFilter,
     isSyncingGitHub,
     lastGitHubSyncAt,
     gitHubSyncError,

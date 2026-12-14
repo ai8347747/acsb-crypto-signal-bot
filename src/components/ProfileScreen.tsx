@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   User,
   Crown,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { useSignalSync } from '../context/SignalSyncContext';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileProps {
@@ -33,20 +34,64 @@ function getInitials(name: string, email: string | null): string {
 
 export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
   const { user, isGuest, logout } = useAuth();
+  const { syncedSignals, closedSignals, getLivePrice } = useSignalSync();
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const displayName = user
     ? user.displayName || user.email?.split('@')[0] || 'ACSB Trader'
-    : 'Guest Explorer';
+    : 'Guest Trader';
   const emailDisplay = user
     ? user.email || 'Authenticated User'
     : isGuest
-    ? 'Guest Demo Mode • Not signed in'
+    ? 'Guest Live Session • Public Feed'
     : 'Not signed in';
-  const shortUid = user ? `ID: #${user.uid.slice(0, 6).toUpperCase()}` : 'Demo Session';
+  const shortUid = user ? `ID: #${user.uid.slice(0, 6).toUpperCase()}` : 'Live Session';
   const initials = getInitials(displayName, user?.email ?? null);
   const isGoogleUser = Boolean(user?.providerData.some((p) => p.providerId === 'google.com'));
+
+  const liveStats = useMemo(() => {
+    const merged = new Map<string, (typeof syncedSignals)[number]>();
+    syncedSignals.forEach(s => merged.set(s.id, s));
+    closedSignals.forEach(s => {
+      if (!merged.has(s.id)) merged.set(s.id, s);
+    });
+    const all = Array.from(merged.values());
+    if (all.length === 0) {
+      return { totalCount: 0, winRateLabel: '--', netPnlLabel: '$0.00', isPositive: true };
+    }
+
+    let wins = 0;
+    let totalPnlUsd = 0;
+
+    all.forEach(sig => {
+      const live = getLivePrice(sig.symbol);
+      const isLong = sig.direction === 'LONG';
+      let roiPct = 0;
+
+      if (sig.stoppedOut && sig.stoppedOutRoiPct !== undefined) {
+        roiPct = sig.stoppedOutRoiPct;
+      } else if (live > 0 && sig.entryPrice > 0) {
+        roiPct = ((isLong ? live - sig.entryPrice : sig.entryPrice - live) / sig.entryPrice) * 100 * (sig.leverageNum || 20);
+      } else if (sig.highestTpHit > 0) {
+        const tp = sig.targets.find(t => t.level === sig.highestTpHit && t.hit);
+        roiPct = tp?.hitRoiPct ?? tp?.expectedRoiPct ?? 0;
+      }
+
+      if (sig.highestTpHit > 0 || (!sig.stoppedOut && roiPct > 0)) {
+        wins++;
+      }
+      totalPnlUsd += (sig.margin * roiPct) / 100;
+    });
+
+    const winRate = (wins / all.length) * 100;
+    return {
+      totalCount: all.length,
+      winRateLabel: `${winRate.toFixed(1)}%`,
+      netPnlLabel: `${totalPnlUsd >= 0 ? '+' : '-'}$${Math.abs(totalPnlUsd).toFixed(2)}`,
+      isPositive: totalPnlUsd >= 0
+    };
+  }, [syncedSignals, closedSignals, getLivePrice]);
 
   const handleLogout = async () => {
     setErrorMsg(null);
@@ -69,7 +114,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           <h1 className="text-xl font-extrabold flex items-center gap-2">
             <User className="w-6 h-6 text-blue-400" /> Trader Profile
           </h1>
-          <p className="text-xs text-[#94A3B8]">Account credentials & VIP status</p>
+          <p className="text-xs text-[#94A3B8]">Account credentials &amp; live signal stats</p>
         </div>
         <button
           type="button"
@@ -110,7 +155,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-extrabold text-base truncate">{displayName}</span>
             <span className="bg-amber-400 text-slate-950 font-black text-[10px] px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0">
-              <Crown className="w-3 h-3" /> {user ? 'VIP PRO' : 'GUEST'}
+              <Crown className="w-3 h-3" /> {user ? 'VIP PRO' : 'LIVE'}
             </span>
           </div>
           <div className="text-xs text-[#94A3B8] mt-0.5 truncate">
@@ -125,25 +170,27 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
                   : user.emailVerified
                   ? 'Firebase Email Verified'
                   : 'Firebase Account Active'
-                : 'Guest Demo Access'}
+                : 'Public Live Feed Access'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Stats row */}
+      {/* Real Live Signal Stats Row */}
       <div className="grid grid-cols-3 gap-2 mb-6">
         <div className="bg-[#111827] p-3 rounded-2xl border border-slate-800 text-center">
-          <div className="text-[10px] text-[#94A3B8]">Win Rate</div>
-          <div className="text-sm font-bold text-emerald-400 mt-1">86.4%</div>
+          <div className="text-[10px] text-[#94A3B8]">Live Win Rate</div>
+          <div className="text-sm font-bold text-emerald-400 mt-1">{liveStats.winRateLabel}</div>
         </div>
         <div className="bg-[#111827] p-3 rounded-2xl border border-slate-800 text-center">
-          <div className="text-[10px] text-[#94A3B8]">Total Profit</div>
-          <div className="text-sm font-bold text-blue-400 mt-1">+$48,250</div>
+          <div className="text-[10px] text-[#94A3B8]">Bot Net PnL</div>
+          <div className={`text-sm font-bold mt-1 ${liveStats.isPositive ? 'text-blue-400' : 'text-rose-400'}`}>
+            {liveStats.netPnlLabel}
+          </div>
         </div>
         <div className="bg-[#111827] p-3 rounded-2xl border border-slate-800 text-center">
-          <div className="text-[10px] text-[#94A3B8]">Signals Used</div>
-          <div className="text-sm font-bold text-amber-400 mt-1">342</div>
+          <div className="text-[10px] text-[#94A3B8]">Tracked Signals</div>
+          <div className="text-sm font-bold text-amber-400 mt-1">{liveStats.totalCount}</div>
         </div>
       </div>
 
@@ -158,7 +205,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
           { label: 'Exchange API Keys (Binance / Bybit)', icon: Key, screen: 'settings' as ScreenType },
           { label: 'VIP Subscription & Upgrade', icon: Crown, screen: 'vip' as ScreenType },
           { label: 'Telegram Bot & Channel', icon: Send, screen: 'telegram' as ScreenType },
-          { label: 'Global Leaderboard', icon: Award, screen: 'leaderboard' as ScreenType },
+          { label: 'Live Performance Rankings', icon: Award, screen: 'leaderboard' as ScreenType },
           { label: 'Support Center & FAQs', icon: Headphones, screen: 'support' as ScreenType },
           { label: 'Settings & Security', icon: Settings, screen: 'settings' as ScreenType },
         ].map((item, i) => {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Home, Zap, PieChart, BarChart3, User } from 'lucide-react';
 import { ScreenType } from '../types';
+import { useSignalSync } from '../context/SignalSyncContext';
 
 interface NavbarProps {
   currentScreen: ScreenType;
@@ -8,6 +9,7 @@ interface NavbarProps {
 }
 
 export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen }) => {
+  const { setPortfolioFilter } = useSignalSync();
   const navItems = [
     { id: 'home' as ScreenType, label: 'Home', icon: Home },
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap },
@@ -38,7 +40,12 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
         return (
           <button
             key={item.id}
-            onClick={() => setCurrentScreen(item.id)}
+            onClick={() => {
+              if (item.id === 'portfolio') {
+                setPortfolioFilter('all');
+              }
+              setCurrentScreen(item.id);
+            }}
             className={`flex flex-col items-center gap-1 transition-all cursor-pointer ${
               isActive ? 'text-blue-400 scale-105' : 'text-[#94A3B8] hover:text-white'
             }`}

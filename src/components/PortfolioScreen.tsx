@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  PieChart, ArrowUpRight, AlertTriangle, Lock, Clock, Radio, RotateCcw
+  PieChart, ArrowUpRight, AlertTriangle, Lock, Clock, Radio, RotateCcw, TrendingUp, TrendingDown
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { 
@@ -18,6 +18,10 @@ interface PortfolioProps {
 export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) => {
   const {
     syncedSignals,
+    todayProfit10Signals,
+    todayLoss10Signals,
+    portfolioFilter,
+    setPortfolioFilter,
     isSyncingGitHub,
     gitHubSyncError,
     isConnected,
@@ -39,9 +43,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
     return () => clearInterval(interval);
   }, []);
 
-  // Compute live signals PnL & exact ROI math from syncedSignals + real-time Binance prices
+  const sourceSignals = useMemo(() => {
+    if (portfolioFilter === 'profit10') return todayProfit10Signals;
+    if (portfolioFilter === 'loss10') return todayLoss10Signals;
+    return syncedSignals;
+  }, [portfolioFilter, syncedSignals, todayProfit10Signals, todayLoss10Signals]);
+
+  // Compute live signals PnL & exact ROI math from sourceSignals + real-time Binance prices
   const computedSignals = useMemo(() => {
-    return syncedSignals.map(sig => {
+    return sourceSignals.map(sig => {
       const rawLive = getLivePrice(sig.symbol);
       const hasLivePrice = rawLive > 0;
       const livePrice = rawLive;
@@ -58,11 +68,18 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
           : (sig.entryPrice - livePrice) / sig.entryPrice
         : 0;
 
+      const hitTpRois = sig.targets
+        .filter(t => t.hit)
+        .map(t => t.hitRoiPct ?? t.expectedRoiPct);
+      const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
+
       const roiPct = sig.stoppedOut && sig.stoppedOutRoiPct !== undefined
         ? sig.stoppedOutRoiPct
+        : sig.isClosedHistory && maxHitTpRoi > 0
+        ? maxHitTpRoi
         : hasLivePrice
         ? rawPriceDiffPct * sig.leverageNum * 100
-        : 0;
+        : maxHitTpRoi;
 
       // Exact PnL Formula:
       // PnL = (Margin * ROI) / 100
@@ -75,10 +92,11 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         tickDirection: priceData?.tickDirection || 'none',
         roiPct,
         pnlUsd,
+        maxHitTpRoi,
         positionSize: sig.margin * sig.leverageNum
       };
     });
-  }, [syncedSignals, getLivePrice, getPriceData]);
+  }, [sourceSignals, getLivePrice, getPriceData]);
 
   // Status Pill Styling for MONITORING, TP1..TP5 HIT ✅, STOPPED OUT
   const getStatusPillConfig = (status: SyncedTradeStatus) => {
@@ -165,12 +183,63 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </div>
       )}
 
-      {/* Live Trade Monitor Section (All GitHub Active Signal Cards) */}
+      {/* Filter Chips: All Live / Today 10%+ Profit / Today 10%+ Loss */}
+      <div className="grid grid-cols-3 gap-2 mb-4 z-10 relative">
+        <button
+          type="button"
+          onClick={() => setPortfolioFilter('all')}
+          className={`px-2 py-2 rounded-2xl text-[11px] font-bold border transition-all cursor-pointer truncate ${
+            portfolioFilter === 'all'
+              ? 'bg-blue-600/20 border-blue-500/50 text-blue-300 shadow-sm'
+              : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-white'
+          }`}
+        >
+          All Live ({syncedSignals.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setPortfolioFilter('profit10')}
+          className={`px-2 py-2 rounded-2xl text-[11px] font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 truncate ${
+            portfolioFilter === 'profit10'
+              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 shadow-sm'
+              : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-emerald-300'
+          }`}
+        >
+          <TrendingUp className="w-3 h-3 shrink-0" />
+          <span className="truncate">10%+ ({todayProfit10Signals.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPortfolioFilter('loss10')}
+          className={`px-2 py-2 rounded-2xl text-[11px] font-bold border transition-all cursor-pointer flex items-center justify-center gap-1 truncate ${
+            portfolioFilter === 'loss10'
+              ? 'bg-rose-500/20 border-rose-500/60 text-rose-300 shadow-sm'
+              : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-rose-300'
+          }`}
+        >
+          <TrendingDown className="w-3 h-3 shrink-0" />
+          <span className="truncate">-10%+ ({todayLoss10Signals.length})</span>
+        </button>
+      </div>
+
+      {/* Live Trade Monitor Section (All or Filtered Today 10%+ Coins) */}
       <div className="space-y-3.5 z-10 relative">
         <div className="flex items-center justify-between text-xs text-[#94A3B8] px-1">
           <span className="font-bold text-slate-200 flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-            <span>Live Trade Monitor ({computedSignals.length})</span>
+            <Radio className={`w-3.5 h-3.5 animate-pulse ${
+              portfolioFilter === 'profit10'
+                ? 'text-emerald-400'
+                : portfolioFilter === 'loss10'
+                ? 'text-rose-400'
+                : 'text-emerald-400'
+            }`} />
+            <span>
+              {portfolioFilter === 'profit10'
+                ? `Today 10%+ Profit (${computedSignals.length})`
+                : portfolioFilter === 'loss10'
+                ? `Today 10%+ Loss (${computedSignals.length})`
+                : `Live Trade Monitor (${computedSignals.length})`}
+            </span>
           </span>
           <button
             onClick={() => resetSyncedSignals()}
@@ -186,23 +255,40 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         {computedSignals.length === 0 ? (
           <div className="bg-[#131722]/90 border border-slate-800 rounded-3xl p-6 text-center shadow-xl">
             <div className="text-sm font-bold text-white mb-1">
-              {isSyncingGitHub ? 'Syncing Signals from GitHub...' : 'No Active Signals on GitHub'}
+              {isSyncingGitHub
+                ? 'Syncing Signals from GitHub...'
+                : portfolioFilter === 'profit10'
+                ? 'No Coins Hit 10%+ Profit Today'
+                : portfolioFilter === 'loss10'
+                ? 'No Coins Hit 10%+ Loss Today'
+                : 'No Active Signals on GitHub'}
             </div>
             <p className="text-xs text-[#94A3B8] mb-4">
-              Displaying active signals directly from data/signals-state.json (auto-refreshes every 30s).
+              {portfolioFilter !== 'all'
+                ? 'No tracked signals currently meet this 10%+ ROI threshold for today.'
+                : 'Displaying active signals directly from data/signals-state.json (auto-refreshes every 30s).'}
             </p>
             <div className="flex items-center justify-center gap-2">
-              <button
-                onClick={() => setCurrentScreen('signals')}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
-              >
-                Open Signals Tab
-              </button>
+              {portfolioFilter !== 'all' ? (
+                <button
+                  onClick={() => setPortfolioFilter('all')}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                >
+                  View All Live Signals
+                </button>
+              ) : (
+                <button
+                  onClick={() => setCurrentScreen('signals')}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                >
+                  Open Signals Tab
+                </button>
+              )}
               <button
                 onClick={() => resetSyncedSignals()}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
               >
-                Sync GitHub Now
+                Sync Now
               </button>
             </div>
           </div>
@@ -237,6 +323,11 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                   {sig.entryHit && (
                     <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-black">
                       EP HIT 🎯
+                    </span>
+                  )}
+                  {sig.isClosedHistory && (
+                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300 border border-slate-600/50 font-black">
+                      CLOSED TODAY
                     </span>
                   )}
                 </div>
@@ -291,12 +382,17 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
 
                   {/* Live ROI & PnL */}
                   <div className="text-right">
-                    <div className={`text-base font-black font-mono ${!sig.hasLivePrice && !sig.stoppedOut ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {sig.hasLivePrice || sig.stoppedOut ? `${isProfit ? '+' : ''}${sig.roiPct.toFixed(2)}% ROI` : '--'}
+                    <div className={`text-base font-black font-mono ${!sig.hasLivePrice && !sig.stoppedOut && !sig.isClosedHistory ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {sig.hasLivePrice || sig.stoppedOut || sig.isClosedHistory ? `${isProfit ? '+' : ''}${sig.roiPct.toFixed(2)}% ROI` : '--'}
                     </div>
-                    <div className={`text-xs font-bold font-mono ${!sig.hasLivePrice && !sig.stoppedOut ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {sig.hasLivePrice || sig.stoppedOut ? `${isProfit ? '+' : ''}$${sig.pnlUsd.toFixed(2)} PnL` : '--'}
+                    <div className={`text-xs font-bold font-mono ${!sig.hasLivePrice && !sig.stoppedOut && !sig.isClosedHistory ? 'text-slate-400' : isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {sig.hasLivePrice || sig.stoppedOut || sig.isClosedHistory ? `${isProfit ? '+' : ''}$${sig.pnlUsd.toFixed(2)} PnL` : '--'}
                     </div>
+                    {!sig.stoppedOut && sig.maxHitTpRoi >= 10 && sig.roiPct < 10 && (
+                      <div className="text-[9px] font-bold font-mono text-emerald-300">
+                        Peak TP: +{sig.maxHitTpRoi.toFixed(1)}%
+                      </div>
+                    )}
                   </div>
                 </div>
 

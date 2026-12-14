@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, 
-  Activity, Search, Send, TrendingUp, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
+  Activity, Search, Send, TrendingUp, TrendingDown, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -28,7 +28,18 @@ interface HomeProps {
 }
 
 export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelectedSignal }) => {
-  const { prices, getLivePrice, getPriceData, syncedSignals, toAcsbSignalFormat } = useSignalSync();
+  const {
+    prices,
+    isConnected,
+    isWebSocketActive,
+    getLivePrice,
+    getPriceData,
+    syncedSignals,
+    todayProfit10Signals,
+    todayLoss10Signals,
+    setPortfolioFilter,
+    toAcsbSignalFormat
+  } = useSignalSync();
   const { user } = useAuth();
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushNotificationsEnabled());
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -117,11 +128,11 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             <div className="flex items-center gap-1.5">
               <span className="font-bold text-sm truncate">{displayName}</span>
               <span className="bg-gradient-to-r from-amber-500 to-yellow-400 text-slate-950 text-[9px] font-black px-1.5 py-0.5 rounded-md flex items-center gap-1 shadow-sm shrink-0">
-                <Crown className="w-3 h-3" /> {user ? 'VIP' : 'DEMO'}
+                <Crown className="w-3 h-3" /> {user ? 'VIP' : 'LIVE'}
               </span>
             </div>
             <p className="text-xs text-[#94A3B8] truncate">
-              {user?.email || 'Guest Demo Mode'}
+              {user?.email || 'Guest Live Session'}
             </p>
           </div>
         </div>
@@ -183,27 +194,76 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           Monitoring Global Crypto Markets 24/7
         </h1>
         <p className="text-xs text-[#94A3B8] mb-4">
-          Bloomberg-grade multi-exchange feed tracking order blocks, liquidity heatmaps, and whale movements.
+          Live public Binance WebSocket &amp; REST feed tracking real-time prices, order flow, and institutional signals.
         </p>
-        
+
         {/* Live Counters */}
         <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-800/80 text-center">
           <div>
-            <div className="text-[10px] text-[#94A3B8]">Coins</div>
-            <div className="text-xs font-bold text-emerald-400">1000+</div>
+            <div className="text-[10px] text-[#94A3B8]">Tracked</div>
+            <div className="text-xs font-bold text-emerald-400">
+              {Object.keys(prices).length > 0 ? `${Object.keys(prices).length} Pairs` : '--'}
+            </div>
           </div>
           <div>
-            <div className="text-[10px] text-[#94A3B8]">Exchanges</div>
-            <div className="text-xs font-bold text-blue-400">20+</div>
+            <div className="text-[10px] text-[#94A3B8]">Signals</div>
+            <div className="text-xs font-bold text-blue-400">{syncedSignals.length} Active</div>
           </div>
           <div>
-            <div className="text-[10px] text-[#94A3B8]">Status</div>
-            <div className="text-xs font-bold text-emerald-400">LIVE</div>
+            <div className="text-[10px] text-[#94A3B8]">Feed</div>
+            <div className="text-xs font-bold text-emerald-400">
+              {isWebSocketActive ? 'WS LIVE' : isConnected ? 'REST LIVE' : 'SYNCING'}
+            </div>
           </div>
           <div>
-            <div className="text-[10px] text-[#94A3B8]">AI Engine</div>
-            <div className="text-xs font-bold text-purple-400">ACTIVE</div>
+            <div className="text-[10px] text-[#94A3B8]">Bot</div>
+            <div className="text-xs font-bold text-purple-400">24/7 LIVE</div>
           </div>
+        </div>
+
+        {/* Today 10%+ Profit / Loss Clickable Counters */}
+        <div className="grid grid-cols-2 gap-2.5 mt-3.5 pt-3.5 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              setPortfolioFilter('profit10');
+              setCurrentScreen('portfolio');
+            }}
+            className="bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 hover:border-emerald-400/60 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Today 10%+ Profit</span>
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
+            </div>
+            <div className="text-lg font-black text-emerald-400 font-mono leading-tight">
+              {todayProfit10Signals.length} {todayProfit10Signals.length === 1 ? 'Coin' : 'Coins'}
+            </div>
+            <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPortfolioFilter('loss10');
+              setCurrentScreen('portfolio');
+            }}
+            className="bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/30 hover:border-rose-400/60 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
+                <TrendingDown className="w-3.5 h-3.5 text-rose-400" />
+                <span>Today 10%+ Loss</span>
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
+            </div>
+            <div className="text-lg font-black text-rose-400 font-mono leading-tight">
+              {todayLoss10Signals.length} {todayLoss10Signals.length === 1 ? 'Coin' : 'Coins'}
+            </div>
+            <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
+          </button>
         </div>
       </div>
 
@@ -219,7 +279,12 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             return (
               <button
                 key={f.id}
-                onClick={() => setCurrentScreen(f.id)}
+                onClick={() => {
+                  if (f.id === 'portfolio') {
+                    setPortfolioFilter('all');
+                  }
+                  setCurrentScreen(f.id);
+                }}
                 className="bg-[#111827] border border-slate-800 hover:border-slate-700 p-3 rounded-2xl flex flex-col items-center gap-2 transition-all transform active:scale-95 cursor-pointer group"
               >
                 <div className={`w-11 h-11 rounded-xl bg-gradient-to-tr ${f.color} flex items-center justify-center shadow-lg group-hover:scale-105 transition-all`}>

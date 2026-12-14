@@ -19,7 +19,7 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
     }
   };
 
-  const handleExploreDemo = () => {
+  const handleOpenLiveDashboard = () => {
     enterGuestMode();
     setCurrentScreen('home');
   };
@@ -58,7 +58,7 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
           ACSB • Scan. Analyze. Profit.
         </div>
         <p className="text-[#94A3B8] text-sm leading-relaxed max-w-xs">
-          Advanced AI neural networks scanning 45+ crypto exchanges 24/7 with 89% proven signal accuracy.
+          Real-time Binance WebSocket price tracking, institutional confluence scanning, and Telegram signal alerts.
         </p>
       </div>
 
@@ -66,7 +66,7 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
       <div className="w-full max-w-sm z-10 pb-6 flex flex-col gap-3">
         <div className="flex items-center justify-center gap-2 text-xs text-[#94A3B8] mb-1">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>SSL Secured & Verified Binance / Bybit Partner</span>
+          <span>Zero-Key Public Binance API • SSL Secured</span>
         </div>
 
         <button
@@ -80,10 +80,10 @@ export const SplashScreen: React.FC<Props> = ({ setCurrentScreen }) => {
 
         <button
           type="button"
-          onClick={handleExploreDemo}
+          onClick={handleOpenLiveDashboard}
           className="w-full py-3 px-6 bg-[#111827] border border-slate-800 hover:bg-slate-800 text-[#94A3B8] hover:text-white font-medium rounded-2xl text-sm transition-all cursor-pointer"
         >
-          Explore Demo Dashboard
+          Open Live Dashboard
         </button>
 
         <PWAInstallButton variant="button" />

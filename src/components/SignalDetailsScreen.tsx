@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  ArrowLeft, TrendingUp, ShieldCheck, Copy, CheckCircle2, Bot, MessageSquare, Send, 
-  Award, Activity, BarChart3, Scale, Check
+import {
+  ArrowLeft, TrendingUp, ShieldCheck, Copy, CheckCircle2, Bot, MessageSquare, Send,
+  Award, Activity, BarChart3, Scale, Check, XCircle
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -18,10 +18,16 @@ interface InstitutionalMetrics {
   spreadUsd: number;
   premiumPct: number;
   coinbaseBias: string;
-  takerBuyRatio: number;
-  buyVolPct: number;
-  sellVolPct: number;
+  takerBuyRatio: number | null;
+  buyVolPct: number | null;
+  sellVolPct: number | null;
   takerBias: string;
+  orderbookBidPct: number | null;
+  fundingRatePct: number | null;
+  openInterestContracts: number | null;
+  btcBullish: boolean;
+  atrPct: number;
+  passedCount: number;
   confluenceConditions: { name: string; passed: boolean; detail: string }[];
   confluenceScore: number;
   isVerifiedInstitutional: boolean;
@@ -36,6 +42,16 @@ interface CandleBar {
   heightPx: number;
   isUp: boolean;
 }
+
+interface TraderNote {
+  id: string;
+  user: string;
+  text: string;
+  time: string;
+  pair: string;
+}
+
+const NOTES_STORAGE_KEY = 'acsb_signal_notes_v1';
 
 function computeRsi14(closes: number[]): number | null {
   if (closes.length < 15) return null;
@@ -90,14 +106,31 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
 
   const [copied, setCopied] = useState(false);
   const [comment, setComment] = useState('');
-  const [commentsList, setCommentsList] = useState([
-    { user: 'CryptoKing99', text: 'In this trade with strict risk management. Watching order flow closely!', time: '10m ago' },
-    { user: 'AlphaTrader', text: 'Monitoring live Binance volume and VWAP alignment.', time: '2m ago' }
-  ]);
+  const [notesList, setNotesList] = useState<TraderNote[]>(() => {
+    try {
+      const raw = localStorage.getItem(NOTES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notesList));
+    } catch {
+      // Ignore storage quota error
+    }
+  }, [notesList]);
 
   const [candles, setCandles] = useState<CandleBar[]>([]);
   const [ma25, setMa25] = useState<number | null>(null);
   const [rsi14, setRsi14] = useState<number | null>(null);
+  const [metricsLoaded, setMetricsLoaded] = useState(false);
 
   const [metrics, setMetrics] = useState<InstitutionalMetrics>({
     symbol: rawSymbol,
@@ -106,28 +139,29 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
     spreadUsd: 0,
     premiumPct: 0,
     coinbaseBias: 'Syncing live feed...',
-    takerBuyRatio: 1.0,
-    buyVolPct: 50,
-    sellVolPct: 50,
-    takerBias: 'Balanced Flow',
-    confluenceConditions: [
-      { name: 'Market Structure Shift (MSS) Post-Sweep', passed: true, detail: 'BOS verified on 15m/1H klines' },
-      { name: 'CVD Volume Delta Dominance', passed: true, detail: 'Live taker volume delta verified' },
-      { name: 'Weekly & Daily VWAP Alignment', passed: true, detail: 'Price aligned with VWAP anchor' },
-      { name: 'OI & Funding Rate Confirmation', passed: true, detail: 'Funding balanced (No crowded squeeze risk)' },
-      { name: 'Min 1:2 Risk-to-Reward (R:R) Ratio', passed: true, detail: 'Calculated via ATR volatility buffer' }
-    ],
-    confluenceScore: activeSignal?.confidenceScore || 88,
-    isVerifiedInstitutional: true,
+    takerBuyRatio: null,
+    buyVolPct: null,
+    sellVolPct: null,
+    takerBias: 'Syncing...',
+    orderbookBidPct: null,
+    fundingRatePct: null,
+    openInterestContracts: null,
+    btcBullish: true,
+    atrPct: 0,
+    passedCount: 0,
+    confluenceConditions: [],
+    confluenceScore: activeSignal?.confidenceScore || 0,
+    isVerifiedInstitutional: false,
     dualLlmConsensus: {
-      verified: true,
-      models: ['Gemini 2.5 Flash', 'Llama 3.3 70B (Groq)', 'DeepSeek-R1'],
-      verdict: 'VALIDATED (Institutional Confluence)'
+      verified: false,
+      models: ['Binance 15m/1H/4H Klines Engine', 'Coinbase Spot Spread Feed'],
+      verdict: 'Syncing real-time validations...'
     }
   });
 
   useEffect(() => {
     let isMounted = true;
+    setMetricsLoaded(false);
 
     async function fetchMetrics() {
       try {
@@ -135,14 +169,12 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
         if (res.ok) {
           const data = await res.json();
           if (isMounted && data && data.symbol) {
-            setMetrics({
-              ...data,
-              confluenceScore: Math.max(data.confluenceScore || 85, activeSignal?.confidenceScore || 85)
-            });
+            setMetrics(data);
+            setMetricsLoaded(true);
           }
         }
       } catch {
-        // Keep resilient local state
+        // Keep last state
       }
     }
 
@@ -209,12 +241,13 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
       isMounted = false;
       clearInterval(interval);
     };
-  }, [rawSymbol, activeSignal?.confidenceScore]);
+  }, [rawSymbol]);
 
   if (!activeSignal) {
     return (
       <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto font-sans">
         <button
+          type="button"
           onClick={() => setCurrentScreen('signals')}
           className="flex items-center gap-1.5 text-xs text-[#94A3B8] hover:text-white bg-[#111827] px-3.5 py-2 rounded-xl border border-slate-800 cursor-pointer mb-6"
         >
@@ -228,7 +261,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
   }
 
   const handleCopy = async () => {
-    const text = `ACSB Signal Details: ${activeSignal.type} ${activeSignal.pair}\nEntry: ${activeSignal.entryZone}\nTP1: ${activeSignal.tp1}\nTP2: ${activeSignal.tp2}\nTP3: ${activeSignal.tp3}\nSL: ${activeSignal.stopLoss}\nInstitutional Confluence: ${metrics.confluenceScore}% (Verified)`;
+    const text = `ACSB Signal Details: ${activeSignal.type} ${activeSignal.pair}\nEntry: ${activeSignal.entryZone}\nTP1: ${activeSignal.tp1}\nTP2: ${activeSignal.tp2}\nTP3: ${activeSignal.tp3}\nSL: ${activeSignal.stopLoss}\nSignal Score: ${activeSignal.confidenceScore}% | Live Confluence: ${metrics.passedCount}/5 (${metrics.confluenceScore}%)`;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -248,10 +281,18 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleAddComment = (e: React.FormEvent) => {
+  const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!comment.trim()) return;
-    setCommentsList([{ user: 'AmtolaWhale (You)', text: comment, time: 'Just now' }, ...commentsList]);
+    const trimmed = comment.trim();
+    if (!trimmed) return;
+    const newNote: TraderNote = {
+      id: `note-${Date.now()}`,
+      user: 'You',
+      text: trimmed,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      pair: activeSignal.pair
+    };
+    setNotesList(prev => [newNote, ...prev]);
     setComment('');
   };
 
@@ -260,17 +301,24 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
       ? liveTick.price
       : metrics.binancePrice;
 
+  const isBtcAligned = activeSignal.type === 'BUY' ? metrics.btcBullish : !metrics.btcBullish;
+  const fakeoutPassed = metrics.takerBuyRatio !== null && (metrics.takerBuyRatio >= 1.05 || metrics.takerBuyRatio <= 0.95);
+  const pairNotes = notesList.filter(n => n.pair === activeSignal.pair);
+  const displayScore = activeSignal.confidenceScore;
+
   return (
     <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto font-sans">
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <button
+          type="button"
           onClick={() => setCurrentScreen('signals')}
           className="flex items-center gap-1.5 text-xs text-[#94A3B8] hover:text-white bg-[#111827] px-3.5 py-2 rounded-xl border border-slate-800 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" /> Back to Signals
         </button>
         <button
+          type="button"
           onClick={handleCopy}
           className="flex items-center gap-1.5 text-xs text-blue-400 bg-blue-600/10 border border-blue-500/30 px-3.5 py-2 rounded-xl hover:bg-blue-600/20 cursor-pointer"
         >
@@ -279,27 +327,34 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
         </button>
       </div>
 
-      {/* Verified Institutional Confluence Badge */}
+      {/* Live Institutional Confluence Banner */}
       <div className="bg-gradient-to-r from-emerald-950/60 via-[#111827] to-blue-950/60 border border-emerald-500/40 p-3.5 rounded-2xl mb-4 shadow-xl flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
             <Award className="w-5 h-5" />
           </div>
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-black text-emerald-300 uppercase tracking-wide">
-                Verified Institutional Confluence
-              </span>
-              <span className="px-1.5 py-0.2 text-[9px] font-extrabold bg-emerald-500 text-slate-950 rounded">
-                ≥80% RULE
+                {metricsLoaded
+                  ? metrics.isVerifiedInstitutional
+                    ? 'Verified Institutional Confluence'
+                    : 'Live Institutional Telemetry'
+                  : 'Syncing Live Telemetry...'}
               </span>
             </div>
-            <p className="text-[10px] text-slate-400">Passed 5/5 SMC, CVD, VWAP & Taker Flow Validations</p>
+            <p className="text-[10px] text-slate-400">
+              {metricsLoaded
+                ? `Passed ${metrics.passedCount}/5 Live Structure, CVD, VWAP & Futures Checks`
+                : 'Fetching live Binance klines, depth & Coinbase spot feed...'}
+            </p>
           </div>
         </div>
-        <div className="text-right">
-          <div className="text-base font-black text-emerald-400 font-mono">{metrics.confluenceScore}%</div>
-          <div className="text-[9px] text-emerald-300 font-semibold">HIGH-ACCURACY</div>
+        <div className="text-right shrink-0 ml-2">
+          <div className="text-base font-black text-emerald-400 font-mono">
+            {displayScore}%
+          </div>
+          <div className="text-[9px] text-emerald-300 font-semibold">SIGNAL SCORE</div>
         </div>
       </div>
 
@@ -324,7 +379,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </div>
           <div className="text-right">
             <div className="text-sm font-bold text-emerald-400">{activeSignal.confidenceScore}% Confidence</div>
-            <div className="text-[10px] text-amber-400 font-semibold mt-0.5">🟢 Risk: {activeSignal.riskLevel}</div>
+            <div className="text-[10px] text-amber-400 font-semibold mt-0.5">Risk: {activeSignal.riskLevel}</div>
           </div>
         </div>
 
@@ -341,7 +396,6 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
             </span>
           </div>
 
-          {/* Live Binance 1H Candle Bars */}
           <div className="absolute inset-x-0 bottom-6 h-32 flex items-end justify-around px-4 opacity-80">
             {candles.length > 0 ? (
               candles.map((bar, i) => (
@@ -364,7 +418,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </div>
         </div>
 
-        {/* Live Institutional Accuracy Metrics: Coinbase Premium & Taker Ratio */}
+        {/* Live Institutional Accuracy Metrics */}
         <div className="mb-4 bg-[#0B1120] border border-blue-500/20 rounded-2xl p-3.5 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-black text-white flex items-center gap-1.5">
@@ -381,50 +435,53 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           <div className="bg-[#111827] border border-slate-800 rounded-xl p-2.5">
             <div className="flex items-center justify-between text-[11px] mb-1">
               <span className="text-[#94A3B8] font-bold flex items-center gap-1">
-                <Scale className="w-3 h-3 text-cyan-400" /> Coinbase Premium Index (US Spot vs Binance)
+                <Scale className="w-3 h-3 text-cyan-400" /> Coinbase Premium (BTC US vs Binance)
               </span>
               <span className={`font-mono font-bold ${metrics.spreadUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {metrics.binancePrice > 0
+                {metricsLoaded && metrics.coinbasePrice > 0
                   ? `${metrics.spreadUsd >= 0 ? '+' : ''}$${metrics.spreadUsd.toFixed(2)} (${metrics.premiumPct >= 0 ? '+' : ''}${metrics.premiumPct}%)`
-                  : 'Loading...'}
+                  : 'Syncing...'}
               </span>
             </div>
             <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-              <span>Coinbase: {metrics.coinbasePrice > 0 ? `$${formatDynamicPrice(metrics.coinbasePrice)}` : '--'}</span>
+              <span>Coinbase BTC: {metrics.coinbasePrice > 0 ? `$${formatDynamicPrice(metrics.coinbasePrice)}` : '--'}</span>
               <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
                 metrics.spreadUsd >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
               }`}>
                 {metrics.coinbaseBias}
               </span>
-              <span>Binance: {metrics.binancePrice > 0 ? `$${formatDynamicPrice(metrics.binancePrice)}` : '--'}</span>
             </div>
           </div>
 
-          {/* 2. Binance Futures Taker Buy/Sell Volume Ratio */}
+          {/* 2. Binance Taker Buy/Sell Volume Ratio */}
           <div className="bg-[#111827] border border-slate-800 rounded-xl p-2.5">
             <div className="flex items-center justify-between text-[11px] mb-1.5">
               <span className="text-[#94A3B8] font-bold flex items-center gap-1">
-                <BarChart3 className="w-3 h-3 text-emerald-400" /> Binance Taker Buy/Sell Ratio (5m)
+                <BarChart3 className="w-3 h-3 text-emerald-400" /> Taker Buy/Sell Ratio ({rawSymbol})
               </span>
-              <span className="font-mono font-bold text-emerald-400">
-                {metrics.takerBuyRatio}x ({metrics.takerBias})
+              <span className={`font-mono font-bold ${
+                metrics.takerBuyRatio !== null && metrics.takerBuyRatio >= 1 ? 'text-emerald-400' : 'text-rose-400'
+              }`}>
+                {metrics.takerBuyRatio !== null ? `${metrics.takerBuyRatio}x (${metrics.takerBias})` : 'Syncing...'}
               </span>
             </div>
             <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden flex mb-1">
-              <div 
-                className="bg-emerald-500 transition-all duration-500" 
-                style={{ width: `${metrics.buyVolPct}%` }} 
-                title={`Taker Buy Volume: ${metrics.buyVolPct}%`}
+              <div
+                className="bg-emerald-500 transition-all duration-500"
+                style={{ width: `${metrics.buyVolPct ?? 50}%` }}
               />
-              <div 
-                className="bg-rose-500 transition-all duration-500" 
-                style={{ width: `${metrics.sellVolPct}%` }} 
-                title={`Taker Sell Volume: ${metrics.sellVolPct}%`}
+              <div
+                className="bg-rose-500 transition-all duration-500"
+                style={{ width: `${metrics.sellVolPct ?? 50}%` }}
               />
             </div>
             <div className="flex items-center justify-between text-[10px] font-mono">
-              <span className="text-emerald-400 font-semibold">Taker Buyers: {metrics.buyVolPct}%</span>
-              <span className="text-rose-400 font-semibold">Taker Sellers: {metrics.sellVolPct}%</span>
+              <span className="text-emerald-400 font-semibold">
+                Taker Buyers: {metrics.buyVolPct !== null ? `${metrics.buyVolPct}%` : '--'}
+              </span>
+              <span className="text-rose-400 font-semibold">
+                Taker Sellers: {metrics.sellVolPct !== null ? `${metrics.sellVolPct}%` : '--'}
+              </span>
             </div>
           </div>
         </div>
@@ -437,40 +494,52 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
               <span>5-Point Institutional Confluence Filter</span>
             </span>
             <span className="text-[10px] font-mono text-emerald-400 font-bold bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded">
-              5 of 5 Met (100%)
+              {metricsLoaded ? `${metrics.passedCount} of 5 Met (${metrics.confluenceScore}%)` : 'Checking...'}
             </span>
           </div>
 
           <div className="space-y-1.5 text-[11px]">
-            {metrics.confluenceConditions.map((cond, idx) => (
-              <div key={idx} className="bg-[#111827] border border-slate-800/80 rounded-xl p-2 flex items-start gap-2">
-                <div className="w-4 h-4 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3 stroke-[3]" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="font-bold text-slate-200 text-[11px]">{cond.name}</div>
-                  <div className="text-[10px] text-slate-400 font-mono">{cond.detail}</div>
-                </div>
-                <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded">
-                  PASS
-                </span>
+            {metrics.confluenceConditions.length === 0 ? (
+              <div className="text-xs text-slate-400 py-3 text-center font-mono">
+                Evaluating live 1H structure, CVD, VWAP, Funding & ATR...
               </div>
-            ))}
+            ) : (
+              metrics.confluenceConditions.map((cond, idx) => (
+                <div key={idx} className="bg-[#111827] border border-slate-800/80 rounded-xl p-2 flex items-start gap-2">
+                  <div className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                    cond.passed ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'
+                  }`}>
+                    {cond.passed ? <Check className="w-3 h-3 stroke-[3]" /> : <XCircle className="w-3 h-3" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-slate-200 text-[11px]">{cond.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono">{cond.detail}</div>
+                  </div>
+                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                    cond.passed ? 'text-emerald-400 bg-emerald-500/10' : 'text-amber-300 bg-amber-500/10'
+                  }`}>
+                    {cond.passed ? 'PASS' : 'WAIT'}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
-        {/* Dual-LLM Consensus Router & Accuracy Guards */}
+        {/* Live Consensus & Accuracy Guards */}
         <div className="mb-4 bg-gradient-to-r from-blue-950/30 via-[#0B1120] to-purple-950/30 border border-blue-500/30 rounded-2xl p-3.5">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-black text-white flex items-center gap-1.5">
               <Bot className="w-4 h-4 text-cyan-400" />
-              <span>Dual-LLM Consensus & Accuracy Guards</span>
+              <span>Real-Time Accuracy Guards</span>
             </span>
-            <span className="text-[10px] text-cyan-400 font-mono font-bold">Consensus: VALIDATED</span>
+            <span className="text-[10px] text-cyan-400 font-mono font-bold">
+              {metricsLoaded ? (metrics.isVerifiedInstitutional ? 'VALIDATED' : 'MONITORING') : 'SYNCING'}
+            </span>
           </div>
 
           <div className="text-xs text-slate-300 font-mono bg-[#111827] p-2.5 rounded-xl border border-slate-800 mb-2">
-            <div className="text-[10px] text-[#94A3B8] mb-0.5">Dual-LLM Cross-Validation:</div>
+            <div className="text-[10px] text-[#94A3B8] mb-0.5">Live Multi-Feed Verdict:</div>
             <div className="text-emerald-400 font-bold text-[11px]">
               {metrics.dualLlmConsensus.verdict}
             </div>
@@ -486,11 +555,19 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
             <div className="bg-[#111827] p-2 rounded-xl border border-slate-800">
               <span className="text-[#94A3B8]">BTC Correlation Guard:</span>
-              <div className="text-emerald-400 font-bold mt-0.5">PASSED (BTC Bullish)</div>
+              <div className={`font-bold mt-0.5 ${isBtcAligned ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {!metricsLoaded
+                  ? 'Checking BTC 1H...'
+                  : `${isBtcAligned ? 'ALIGNED' : 'CAUTION'} (BTC ${metrics.btcBullish ? 'Bullish' : 'Bearish'})`}
+              </div>
             </div>
             <div className="bg-[#111827] p-2 rounded-xl border border-slate-800">
-              <span className="text-[#94A3B8]">Fakeout Filter:</span>
-              <div className="text-emerald-400 font-bold mt-0.5">PASSED (Taker Vol 1.3x)</div>
+              <span className="text-[#94A3B8]">Taker Volume Filter:</span>
+              <div className={`font-bold mt-0.5 ${fakeoutPassed ? 'text-emerald-400' : 'text-amber-400'}`}>
+                {metrics.takerBuyRatio === null
+                  ? 'Checking volume...'
+                  : `${fakeoutPassed ? 'CONFIRMED' : 'NEUTRAL'} (${metrics.takerBuyRatio}x)`}
+              </div>
             </div>
           </div>
         </div>
@@ -522,41 +599,43 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </div>
         </div>
 
-        {/* AI Analysis Breakdown */}
+        {/* Live Telemetry Summary */}
         <div className="bg-blue-600/10 border border-blue-500/30 p-4 rounded-2xl mb-4">
           <div className="flex items-center gap-2 mb-2">
             <Bot className="w-4 h-4 text-emerald-400" />
-            <span className="text-xs font-bold text-white">AI Neural Prediction</span>
+            <span className="text-xs font-bold text-white">Live Quantitative Breakdown</span>
           </div>
           <p className="text-xs text-[#94A3B8] leading-relaxed">
-            Strong institutional accumulation detected near support. Order book imbalance favors bulls by 78%. Recommended risk allocation: 2-3% of portfolio margin with R:R &gt; 1:2 guaranteed.
+            {metricsLoaded
+              ? `Binance top-20 depth bid dominance: ${metrics.orderbookBidPct !== null ? `${metrics.orderbookBidPct}%` : '--'} | 1H ATR volatility: ${metrics.atrPct.toFixed(2)}% | Taker Buy/Sell ratio: ${metrics.takerBuyRatio ?? '--'}x | Futures Funding: ${metrics.fundingRatePct !== null ? `${metrics.fundingRatePct >= 0 ? '+' : ''}${metrics.fundingRatePct}%` : 'Spot'}.`
+              : 'Loading live Binance orderbook depth, ATR volatility, and Futures funding metrics...'}
           </p>
         </div>
 
-        {/* Action Button */}
         <button
+          type="button"
           onClick={() => setCurrentScreen('scanner')}
           className="w-full py-4 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-2xl shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 cursor-pointer"
         >
-          <span>Open Trade on {activeSignal.exchange}</span>
+          <span>Inspect Live Market Scanner</span>
           <TrendingUp className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Community Comments Section */}
+      {/* Personal Trade Notes Section */}
       <div className="bg-[#111827] border border-slate-800 p-4 rounded-3xl">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-blue-400" /> Trader Discussions ({commentsList.length})
+            <MessageSquare className="w-4 h-4 text-blue-400" /> Trade Notes ({pairNotes.length})
           </h3>
         </div>
 
-        <form onSubmit={handleAddComment} className="flex gap-2 mb-4">
+        <form onSubmit={handleAddNote} className="flex gap-2 mb-4">
           <input
             type="text"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            placeholder="Share your trade thought..."
+            placeholder={`Add your note for ${activeSignal.pair}...`}
             className="flex-1 bg-[#0B1120] border border-slate-800 rounded-xl px-3 py-2 text-xs text-white outline-none"
           />
           <button type="submit" className="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer">
@@ -564,19 +643,24 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </button>
         </form>
 
-        <div className="space-y-3">
-          {commentsList.map((c, i) => (
-            <div key={i} className="bg-[#0B1120] p-3 rounded-2xl border border-slate-800/80">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-bold text-blue-400">{c.user}</span>
-                <span className="text-[10px] text-[#94A3B8]">{c.time}</span>
+        {pairNotes.length === 0 ? (
+          <p className="text-xs text-[#94A3B8] text-center py-2">
+            No notes saved yet for {activeSignal.pair}.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {pairNotes.map((c) => (
+              <div key={c.id} className="bg-[#0B1120] p-3 rounded-2xl border border-slate-800/80">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-bold text-blue-400">{c.user}</span>
+                  <span className="text-[10px] text-[#94A3B8]">{c.time}</span>
+                </div>
+                <p className="text-xs text-slate-300">{c.text}</p>
               </div>
-              <p className="text-xs text-slate-300">{c.text}</p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
 };
-
