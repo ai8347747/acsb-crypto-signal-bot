@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import {
+  NotificationPreferences,
   isPushNotificationsEnabled,
   setPushNotificationsEnabled,
   getNotificationPermissionState,
@@ -14,6 +15,7 @@ import {
   setSavedVapidKey,
   isValidVapidKey,
   getSavedFcmToken,
+  saveFcmTokenToFirestore,
   getNotificationPreferences,
   setNotificationPreferences,
   speakAlertText
@@ -24,7 +26,8 @@ interface SettingsProps {
 }
 
 export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) => {
-  const [twoFa, setTwoFa] = useState(true);
+  const [twoFa, setTwoFa] = useState<boolean>(() => localStorage.getItem('acsb_two_fa') !== 'false');
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() => getNotificationPreferences());
   const [pushNotif, setPushNotif] = useState<boolean>(() => isPushNotificationsEnabled());
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
@@ -34,8 +37,19 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
   const [notifFeedback, setNotifFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingNotif, setTestingNotif] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
-  const [autoTrade, setAutoTrade] = useState(false);
+  const [autoTrade, setAutoTrade] = useState<boolean>(() => localStorage.getItem('acsb_auto_trade') === 'true');
   const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    const syncNotifs = () => {
+      setNotifPrefs(getNotificationPreferences());
+      setPushNotif(isPushNotificationsEnabled());
+      setPermState(getNotificationPermissionState());
+      setFcmToken(getSavedFcmToken());
+    };
+    window.addEventListener('acsb-push-pref-changed', syncNotifs);
+    return () => window.removeEventListener('acsb-push-pref-changed', syncNotifs);
+  }, []);
 
   // Exchange API Integration State (stored strictly in browser localStorage; empty until user saves)
   const [selectedExchange, setSelectedExchange] = useState<'Binance' | 'Bybit' | 'OKX'>(() => {
@@ -86,13 +100,15 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
   const handleTogglePushAlerts = async () => {
     setNotifFeedback(null);
     if (!pushNotif || permState !== 'granted') {
-      const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
+      const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput, {
+        forceSyncFirestore: true
+      });
       setPermState(res.permission);
       if (res.permission === 'granted') {
         setPushNotif(true);
         setPushNotificationsEnabled(true);
         if (res.fcmToken) setFcmToken(res.fcmToken);
-        setNotifFeedback({ ok: true, text: res.message });
+        setNotifFeedback({ ok: res.firestoreSaved ?? true, text: res.message });
       } else {
         setPushNotif(false);
         setPushNotificationsEnabled(false);
@@ -101,6 +117,10 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
     } else {
       setPushNotif(false);
       setPushNotificationsEnabled(false);
+      const existingToken = getSavedFcmToken();
+      if (existingToken) {
+        void saveFcmTokenToFirestore(existingToken, { force: true, enabled: false });
+      }
       setNotifFeedback({ ok: true, text: 'Push alerts paused on this device.' });
     }
   };
@@ -108,10 +128,12 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
   const handleSaveVapidAndRegister = async () => {
     setNotifFeedback(null);
     setSavedVapidKey(vapidKeyInput);
-    const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
+    const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput, {
+      forceSyncFirestore: true
+    });
     setPermState(res.permission);
     if (res.fcmToken) setFcmToken(res.fcmToken);
-    setNotifFeedback({ ok: res.permission === 'granted', text: res.message });
+    setNotifFeedback({ ok: res.permission === 'granted' && (res.firestoreSaved ?? true), text: res.message });
   };
 
   const handleTestMobileNotification = async () => {
@@ -215,8 +237,7 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
               { key: 'whaleAlerts' as const, label: 'Whale & High-Volatility Scanner Alerts' },
               { key: 'priceSummary' as const, label: 'Price Alerts & Daily Market Summary' }
             ].map((item) => {
-              const prefs = getNotificationPreferences();
-              const isChecked = prefs[item.key];
+              const isChecked = notifPrefs[item.key];
               return (
                 <label
                   key={item.key}
@@ -228,13 +249,28 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
                     checked={isChecked}
                     onChange={async (e) => {
                       const val = e.target.checked;
-                      if (val && permState !== 'granted') {
-                        const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput);
-                        setPermState(res.permission);
-                      }
-                      const current = getNotificationPreferences();
-                      const next = { ...current, [item.key]: val };
+                      const next = { ...notifPrefs, [item.key]: val };
+                      setNotifPrefs(next);
                       setNotificationPreferences(next);
+                      const anyEnabled = Object.values(next).some(Boolean);
+                      setPushNotif(anyEnabled);
+
+                      if (val && permState !== 'granted') {
+                        const res = await requestNotificationPermissionAndRegisterFcm(vapidKeyInput, {
+                          forceSyncFirestore: true
+                        });
+                        setPermState(res.permission);
+                        if (res.fcmToken) setFcmToken(res.fcmToken);
+                        if (res.permission === 'granted') {
+                          setNotificationPreferences(next);
+                          setNotifPrefs(next);
+                        }
+                      } else {
+                        const existingToken = getSavedFcmToken();
+                        if (existingToken) {
+                          void saveFcmTokenToFirestore(existingToken, { force: true, enabled: anyEnabled });
+                        }
+                      }
                     }}
                     className="w-4 h-4 rounded bg-[#111827] border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer"
                   />
@@ -665,7 +701,12 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
               <div className="text-xs text-[#94A3B8]">Google Authenticator OTP required for logins</div>
             </div>
             <button
-              onClick={() => setTwoFa(!twoFa)}
+              type="button"
+              onClick={() => {
+                const next = !twoFa;
+                setTwoFa(next);
+                localStorage.setItem('acsb_two_fa', String(next));
+              }}
               className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
                 twoFa ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
               }`}
@@ -726,7 +767,12 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
               <div className="text-xs text-[#94A3B8]">Execute trades automatically upon AI trigger</div>
             </div>
             <button
-              onClick={() => setAutoTrade(!autoTrade)}
+              type="button"
+              onClick={() => {
+                const next = !autoTrade;
+                setAutoTrade(next);
+                localStorage.setItem('acsb_auto_trade', String(next));
+              }}
               className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
                 autoTrade ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
               }`}

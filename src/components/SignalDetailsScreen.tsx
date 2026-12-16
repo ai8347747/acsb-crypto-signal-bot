@@ -26,6 +26,13 @@ interface InstitutionalMetrics {
   fundingRatePct: number | null;
   openInterestContracts: number | null;
   btcBullish: boolean;
+  btcMacroFilter?: {
+    btcClose: number;
+    btcEma50: number;
+    btcRsi14: number;
+    blockAltcoinLongs: boolean;
+    blockAltcoinShorts: boolean;
+  };
   atrPct: number;
   passedCount: number;
   confluenceConditions: { name: string; passed: boolean; detail: string }[];
@@ -157,7 +164,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
     isVerifiedInstitutional: false,
     dualLlmConsensus: {
       verified: false,
-      models: ['Binance 15m/1H/4H Klines Engine', 'Coinbase Spot Spread Feed'],
+      models: ['Binance 1H/4H MTF Engine', 'Coinbase Spot Spread Feed'],
       verdict: 'Syncing real-time validations...'
     }
   });
@@ -311,8 +318,17 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
       ? liveTick.price
       : metrics.binancePrice;
 
-  const isBtcAligned = activeSignal.type === 'BUY' ? metrics.btcBullish : !metrics.btcBullish;
-  const fakeoutPassed = metrics.takerBuyRatio !== null && (metrics.takerBuyRatio >= 1.05 || metrics.takerBuyRatio <= 0.95);
+  const isBtcAligned = metrics.btcMacroFilter
+    ? activeSignal.type === 'BUY'
+      ? !metrics.btcMacroFilter.blockAltcoinLongs
+      : !metrics.btcMacroFilter.blockAltcoinShorts
+    : activeSignal.type === 'BUY'
+    ? metrics.btcBullish
+    : !metrics.btcBullish;
+  const volumeCond = metrics.confluenceConditions.find((c) => c.name.includes('Volume'));
+  const fakeoutPassed = volumeCond
+    ? volumeCond.passed
+    : metrics.takerBuyRatio !== null && (metrics.takerBuyRatio >= 1.05 || metrics.takerBuyRatio <= 0.95);
   const pairNotes = notesList.filter(n => n.pair === activeSignal.pair);
   const displayScore = activeSignal.confidenceScore;
 
@@ -355,10 +371,10 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
             </div>
             <p className="text-[10px] text-slate-400">
               {metricsLoaded
-                ? `Passed ${metrics.passedCount}/5 Live Structure, CVD, VWAP & Futures Checks`
+                ? `Passed ${metrics.passedCount}/5 (1H/4H EMA, RSI, MACD, Vol ≥1.5x, S/R)`
                 : metricsError
                 ? 'API Connection Error'
-                : 'Fetching live Binance klines, depth & Coinbase spot feed...'}
+                : 'Fetching live Binance 1H/4H klines, depth & Coinbase spot feed...'}
             </p>
           </div>
         </div>
@@ -519,7 +535,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           <div className="space-y-1.5 text-[11px]">
             {metrics.confluenceConditions.length === 0 ? (
               <div className="text-xs text-slate-400 py-3 text-center font-mono">
-                Evaluating live 1H structure, CVD, VWAP, Funding & ATR...
+                Evaluating live 1H/4H EMA50/200, RSI, MACD, Volume ≥1.5x &amp; S/R...
               </div>
             ) : (
               metrics.confluenceConditions.map((cond, idx) => (
@@ -572,17 +588,25 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
 
           <div className="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
             <div className="bg-[#111827] p-2 rounded-xl border border-slate-800">
-              <span className="text-[#94A3B8]">BTC Correlation Guard:</span>
-              <div className={`font-bold mt-0.5 ${isBtcAligned ? 'text-emerald-400' : 'text-amber-400'}`}>
+              <span className="text-[#94A3B8]">BTC 1H Macro Guard:</span>
+              <div className={`font-bold mt-0.5 ${isBtcAligned ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {!metricsLoaded
                   ? 'Checking BTC 1H...'
-                  : `${isBtcAligned ? 'ALIGNED' : 'CAUTION'} (BTC ${metrics.btcBullish ? 'Bullish' : 'Bearish'})`}
+                  : `${isBtcAligned ? 'ALIGNED' : 'BLOCKED'} (${
+                      metrics.btcMacroFilter
+                        ? `RSI ${metrics.btcMacroFilter.btcRsi14}`
+                        : `BTC ${metrics.btcBullish ? 'Bullish' : 'Bearish'}`
+                    })`}
               </div>
             </div>
             <div className="bg-[#111827] p-2 rounded-xl border border-slate-800">
-              <span className="text-[#94A3B8]">Taker Volume Filter:</span>
+              <span className="text-[#94A3B8]">1H Volume Spike Filter:</span>
               <div className={`font-bold mt-0.5 ${fakeoutPassed ? 'text-emerald-400' : 'text-amber-400'}`}>
-                {metrics.takerBuyRatio === null
+                {!metricsLoaded
+                  ? 'Checking volume...'
+                  : volumeCond
+                  ? `${fakeoutPassed ? 'CONFIRMED' : 'LOW VOL'} (≥1.5x)`
+                  : metrics.takerBuyRatio === null
                   ? 'Checking volume...'
                   : `${fakeoutPassed ? 'CONFIRMED' : 'NEUTRAL'} (${metrics.takerBuyRatio}x)`}
               </div>
@@ -625,8 +649,8 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </div>
           <p className="text-xs text-[#94A3B8] leading-relaxed">
             {metricsLoaded
-              ? `Binance top-20 depth bid dominance: ${metrics.orderbookBidPct !== null ? `${metrics.orderbookBidPct}%` : '--'} | 1H ATR volatility: ${metrics.atrPct.toFixed(2)}% | Taker Buy/Sell ratio: ${metrics.takerBuyRatio ?? '--'}x | Futures Funding: ${metrics.fundingRatePct !== null ? `${metrics.fundingRatePct >= 0 ? '+' : ''}${metrics.fundingRatePct}%` : 'Spot'}.`
-              : 'Loading live Binance orderbook depth, ATR volatility, and Futures funding metrics...'}
+              ? `Binance top-20 depth bid dominance: ${metrics.orderbookBidPct !== null ? `${metrics.orderbookBidPct}%` : '--'} | 1H ATR(14): ${metrics.atrPct.toFixed(2)}% (2.0x ATR SL, ≥1:2 R:R) | Taker ratio: ${metrics.takerBuyRatio ?? '--'}x | Funding: ${metrics.fundingRatePct !== null ? `${metrics.fundingRatePct >= 0 ? '+' : ''}${metrics.fundingRatePct}%` : 'Spot'}.`
+              : 'Loading live Binance orderbook depth, 1H ATR volatility, and Futures funding metrics...'}
           </p>
         </div>
 

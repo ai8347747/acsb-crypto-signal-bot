@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { 
-  Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, 
+  Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, History,
   Activity, Search, Send, TrendingUp, TrendingDown, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
@@ -122,7 +122,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     { id: 'journal' as ScreenType, label: 'Journal', icon: BookOpen, color: 'from-blue-500 to-indigo-500' },
     { id: 'indicators' as ScreenType, label: 'Indicators', icon: Activity, color: 'from-amber-600 to-orange-500' },
     { id: 'telegram' as ScreenType, label: 'Telegram', icon: Send, color: 'from-sky-400 to-blue-600' },
-    { id: 'vip' as ScreenType, label: 'VIP Pro', icon: Crown, color: 'from-yellow-400 to-amber-600' },
+    { id: 'history' as ScreenType, label: 'History', icon: History, color: 'from-cyan-500 via-teal-400 to-emerald-500' },
     { id: 'leaderboard' as ScreenType, label: 'Rankings', icon: Award, color: 'from-emerald-400 to-green-600' },
     { id: 'support' as ScreenType, label: 'Support', icon: Headphones, color: 'from-violet-500 to-purple-600' },
     { id: 'settings' as ScreenType, label: 'Settings', icon: Sliders, color: 'from-slate-600 to-slate-700' },
@@ -340,9 +340,31 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 }}
                 className="bg-[#111827] border border-slate-800 hover:border-slate-700 p-3 rounded-2xl flex flex-col items-center gap-2 transition-all transform active:scale-95 cursor-pointer group"
               >
-                <div className={`w-11 h-11 rounded-xl bg-gradient-to-tr ${f.color} flex items-center justify-center shadow-lg group-hover:scale-105 transition-all`}>
-                  <Icon className="w-5 h-5 text-white" />
-                </div>
+                {f.id === 'history' ? (
+                  <div className={`relative w-11 h-11 rounded-xl bg-gradient-to-tr ${f.color} flex items-center justify-center shadow-lg shadow-emerald-500/20 group-hover:scale-105 transition-all overflow-hidden`}>
+                    <svg
+                      viewBox="0 0 36 36"
+                      className="w-8 h-8 text-white motion-safe:animate-[spin_10s_linear_infinite] motion-reduce:animate-none opacity-80"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="18"
+                        cy="18"
+                        r="14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeDasharray="6 4 2 4"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <History className="w-5 h-5 text-white absolute inset-0 m-auto group-hover:-rotate-45 transition-transform duration-300 drop-shadow" />
+                  </div>
+                ) : (
+                  <div className={`w-11 h-11 rounded-xl bg-gradient-to-tr ${f.color} flex items-center justify-center shadow-lg group-hover:scale-105 transition-all`}>
+                    <Icon className="w-5 h-5 text-white" />
+                  </div>
+                )}
                 <span className="text-[11px] font-medium text-[#94A3B8] group-hover:text-white truncate w-full text-center">
                   {f.label}
                 </span>
@@ -515,7 +537,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                   onClick={() => setCurrentScreen('signals')}
                   className="bg-[#111827] border border-slate-800 p-4 rounded-2xl text-center text-xs text-[#94A3B8] cursor-pointer hover:border-blue-500/40"
                 >
-                  Scanning live Binance markets for ≥80% Institutional Confluence signals...
+                  Scanning live 1H/4H Binance markets for ≥85% Institutional Confluence setups...
                 </div>
               )}
             </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Crown, Check, Sparkles, ArrowRight } from 'lucide-react';
+import { Crown, ArrowRight, ArrowLeft } from 'lucide-react';
 import { ScreenType } from '../types';
 
 interface VipProps {
@@ -11,11 +11,21 @@ export const VipSubscriptionScreen: React.FC<VipProps> = ({ setCurrentScreen }) 
     <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto">
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-xl font-extrabold flex items-center gap-2">
-            <Crown className="w-6 h-6 text-amber-400" /> VIP Subscription Plans
-          </h1>
-          <p className="text-xs text-[#94A3B8]">Unlock ultra-low latency signals & private Telegram</p>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('home')}
+            className="w-10 h-10 rounded-2xl bg-[#111827] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
+            title="Back to Home"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-xl font-extrabold flex items-center gap-2">
+              <Crown className="w-6 h-6 text-amber-400" /> VIP Subscription Plans
+            </h1>
+            <p className="text-xs text-[#94A3B8]">Unlock ultra-low latency signals & private Telegram</p>
+          </div>
         </div>
       </div>
 

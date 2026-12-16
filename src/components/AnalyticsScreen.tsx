@@ -119,7 +119,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         reasonText: activeSignal?.reasonBreakdown || item.reasonBreakdown
       };
     });
-  }, [liveItems, getPriceData, syncedBySymbol]);
+  }, [liveItems, getPriceData, syncedBySymbol, hasFeedError]);
 
   const filteredAndSortedCoins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -131,7 +131,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           coin.base.toLowerCase().includes(q) ||
           coin.pair.toLowerCase().includes(q);
         if (!matchesSearch) return false;
-        if (filter === 'Strongest') return coin.isTriggered || coin.effectiveScore >= 80;
+        if (filter === 'Strongest') return coin.isTriggered || coin.effectiveScore >= 85;
         return true;
       })
       .sort((a, b) => {
@@ -214,7 +214,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         </div>
       </div>
 
-      {/* Strict 80% Auto-Signal Automation Banner */}
+      {/* Strict 85% Auto-Signal Automation Banner */}
       <div className="bg-gradient-to-r from-blue-950/40 to-[#131722] border border-blue-500/30 rounded-2xl p-3 mb-4 z-10 relative flex items-center justify-between shadow-lg">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
@@ -222,10 +222,10 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </div>
           <div>
             <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
-              <span>ACSB High-Accuracy Engine (≥80%)</span>
+              <span>ACSB High-Accuracy Engine (≥85% • 1H/4H)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] leading-tight">
-              Synced 1:1 with live Binance scanner outputs ({syncedSignals.length} active signals).
+              Synced 1:1 with live 1H/4H scanner ({syncedSignals.length}/10 max active setups).
             </p>
           </div>
         </div>
@@ -274,7 +274,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                 : 'bg-[#131722] border border-slate-800 text-[#94A3B8] hover:text-white'
             }`}
           >
-            ⚡ Active / 80%+ ({triggeredSignalsCount})
+            ⚡ Active / 85%+ ({triggeredSignalsCount})
           </button>
 
           <button

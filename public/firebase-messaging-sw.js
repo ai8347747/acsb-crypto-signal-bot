@@ -68,9 +68,16 @@ self.addEventListener('notificationclick', (event) => {
   const targetUrl = new URL(rawUrl, self.location.origin).href;
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
       for (const client of windowClients) {
         if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          if (client.url !== targetUrl && 'navigate' in client) {
+            try {
+              await client.navigate(targetUrl);
+            } catch {
+              // Ignore navigation failure on non-navigable clients
+            }
+          }
           return client.focus();
         }
       }

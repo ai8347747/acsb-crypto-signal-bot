@@ -83,7 +83,9 @@ export const TradingJournalScreen: React.FC<JournalProps> = () => {
     const imported: JournalEntry[] = importableSignals.map(sig => {
       const live = getLivePrice(sig.symbol);
       const m = computeSignalJournalMetrics(sig, live);
-      const ts = sig.stoppedOutAt || sig.targets.find(t => t.hit)?.hitAt || sig.createdAtMs;
+      const hitTargets = sig.targets.filter(t => t.hit);
+      const lastHitTs = hitTargets.length > 0 ? hitTargets[hitTargets.length - 1]?.hitAt : undefined;
+      const ts = sig.stoppedOutAt || lastHitTs || sig.createdAtMs;
       return {
         id: `sig-${sig.id}`,
         pair: sig.symbol,

@@ -94,11 +94,13 @@ const CONFIGURED_USDT_PAIRS = [
   'VETUSDT'
 ];
 
-const STRICT_SCORE_THRESHOLD = 80;
+const STRICT_SCORE_THRESHOLD = 85;
+const MIN_CONFLUENCE_CONDITIONS = 4;
+const MAX_ACTIVE_SIGNALS = 10;
 const DEFAULT_LEVERAGE = 20;
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_CLOSED_HISTORY = 100;
-const COOLDOWN_AFTER_CLOSE_MS = 30 * 60 * 1000;
+const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
 // Formatting & Risk Math (matches frontend SignalSyncContext & scannerData)
@@ -321,21 +323,41 @@ async function fetchKlines(symbol, interval, { limit = 100, startTime } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Multi-Timeframe Technical Indicator & Signal Analysis (15m, 1h, 4h)
+// Higher-Timeframe (1H & 4H) Institutional Technical Analysis & ATR Risk Engine
 // ---------------------------------------------------------------------------
 
 function calcEmaSeries(values, period) {
   if (!values.length) return [];
+  if (period <= 1) return [...values];
   const k = 2 / (period + 1);
-  const result = [values[0]];
+  const result = new Array(values.length);
+
+  if (values.length >= period) {
+    let sma = 0;
+    for (let i = 0; i < period; i++) {
+      sma += values[i];
+    }
+    const seed = sma / period;
+    for (let i = 0; i < period; i++) {
+      result[i] = seed;
+    }
+    for (let i = period; i < values.length; i++) {
+      result[i] = values[i] * k + result[i - 1] * (1 - k);
+    }
+    return result;
+  }
+
+  result[0] = values[0];
   for (let i = 1; i < values.length; i++) {
-    result.push(values[i] * k + result[i - 1] * (1 - k));
+    result[i] = values[i] * k + result[i - 1] * (1 - k);
   }
   return result;
 }
 
-function calcRsi(closes, period = 14) {
-  if (closes.length <= period) return 50;
+function calcRsiSeries(closes, period = 14) {
+  const series = new Array(closes.length).fill(null);
+  if (closes.length <= period) return series;
+
   let gains = 0;
   let losses = 0;
   for (let i = 1; i <= period; i++) {
@@ -345,44 +367,116 @@ function calcRsi(closes, period = 14) {
   }
   let avgGain = gains / period;
   let avgLoss = losses / period;
+  series[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+
   for (let i = period + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
     const gain = diff > 0 ? diff : 0;
     const loss = diff < 0 ? Math.abs(diff) : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
+    series[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
   }
-  if (avgLoss === 0) return 100;
-  const rs = avgGain / avgLoss;
-  return 100 - 100 / (1 + rs);
+  return series;
+}
+
+function calcRsi(closes, period = 14) {
+  const series = calcRsiSeries(closes, period);
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (series[i] !== null) return series[i];
+  }
+  return 50;
+}
+
+function detectRsiDivergence(candles, rsiSeries, lookback = 24) {
+  if (candles.length < lookback + 2) {
+    return { bullishDivergence: false, bearishDivergence: false };
+  }
+  const start = candles.length - lookback;
+  const mid = start + Math.floor(lookback / 2);
+
+  let low1 = Infinity;
+  let rsiLow1 = 50;
+  let high1 = -Infinity;
+  let rsiHigh1 = 50;
+  for (let i = start; i < mid; i++) {
+    const r = rsiSeries[i];
+    if (r === null) continue;
+    if (candles[i].low < low1) {
+      low1 = candles[i].low;
+      rsiLow1 = r;
+    }
+    if (candles[i].high > high1) {
+      high1 = candles[i].high;
+      rsiHigh1 = r;
+    }
+  }
+
+  let low2 = Infinity;
+  let rsiLow2 = 50;
+  let high2 = -Infinity;
+  let rsiHigh2 = 50;
+  for (let i = mid; i < candles.length; i++) {
+    const r = rsiSeries[i];
+    if (r === null) continue;
+    if (candles[i].low < low2) {
+      low2 = candles[i].low;
+      rsiLow2 = r;
+    }
+    if (candles[i].high > high2) {
+      high2 = candles[i].high;
+      rsiHigh2 = r;
+    }
+  }
+
+  const bullishDivergence =
+    Number.isFinite(low1) &&
+    Number.isFinite(low2) &&
+    low2 <= low1 * 1.002 &&
+    rsiLow2 >= rsiLow1 + 2.5 &&
+    rsiLow1 < 48;
+
+  const bearishDivergence =
+    Number.isFinite(high1) &&
+    Number.isFinite(high2) &&
+    high2 >= high1 * 0.998 &&
+    rsiHigh2 <= rsiHigh1 - 2.5 &&
+    rsiHigh1 > 52;
+
+  return { bullishDivergence, bearishDivergence };
 }
 
 function calcMacd(closes) {
+  if (closes.length < 35) {
+    return { hist: 0, prevHist: 0, bullishCross: false, bearishCross: false };
+  }
   const ema12 = calcEmaSeries(closes, 12);
   const ema26 = calcEmaSeries(closes, 26);
   const macdLine = ema12.map((val, idx) => val - ema26[idx]);
   const signalLine = calcEmaSeries(macdLine, 9);
-  const last = macdLine.length - 1;
-  const prev = Math.max(0, last - 1);
-  return {
-    hist: (macdLine[last] ?? 0) - (signalLine[last] ?? 0),
-    prevHist: (macdLine[prev] ?? 0) - (signalLine[prev] ?? 0)
-  };
-}
+  const histSeries = macdLine.map((val, idx) => val - signalLine[idx]);
 
-function calcBollinger(closes, period = 20, mult = 2) {
-  if (closes.length < period) {
-    const last = closes[closes.length - 1] || 0;
-    return { upper: last, middle: last, lower: last };
-  }
-  const slice = closes.slice(-period);
-  const mean = slice.reduce((acc, v) => acc + v, 0) / period;
-  const variance = slice.reduce((acc, v) => acc + (v - mean) ** 2, 0) / period;
-  const std = Math.sqrt(variance);
+  const last = histSeries.length - 1;
+  const h0 = histSeries[last] ?? 0;
+  const h1 = histSeries[Math.max(0, last - 1)] ?? 0;
+  const h2 = histSeries[Math.max(0, last - 2)] ?? 0;
+  const h3 = histSeries[Math.max(0, last - 3)] ?? 0;
+
+  // Fresh bullish/bearish MACD histogram crossover within the last 1-3 higher-timeframe candles
+  const bullishCross =
+    (h1 <= 0 && h0 > 0) ||
+    (h2 <= 0 && h1 > 0 && h0 >= h1) ||
+    (h3 <= 0 && h2 > 0 && h1 > 0 && h0 >= h1);
+  const bearishCross =
+    (h1 >= 0 && h0 < 0) ||
+    (h2 >= 0 && h1 < 0 && h0 <= h1) ||
+    (h3 >= 0 && h2 < 0 && h1 < 0 && h0 <= h1);
+
   return {
-    upper: mean + mult * std,
-    middle: mean,
-    lower: mean - mult * std
+    hist: h0,
+    prevHist: h1,
+    bullishCross,
+    bearishCross
   };
 }
 
@@ -400,194 +494,321 @@ function calcAtr(candles, period = 14) {
       )
     );
   }
-  const recent = trs.slice(-period);
-  return recent.reduce((acc, v) => acc + v, 0) / recent.length;
+  if (trs.length <= period) {
+    return trs.reduce((acc, v) => acc + v, 0) / trs.length;
+  }
+  // Wilder's smoothed ATR(14)
+  let atr = trs.slice(0, period).reduce((acc, v) => acc + v, 0) / period;
+  for (let i = period; i < trs.length; i++) {
+    atr = (atr * (period - 1) + trs[i]) / period;
+  }
+  return atr;
 }
 
-function analyzeSingleTimeframe(candles) {
-  if (!candles || candles.length < 55) {
-    return { bias: 0, atrPct: 1.5, reasons: [] };
+function analyzeHigherTimeframe(candles, timeframeMs, nowMs = Date.now()) {
+  if (!candles || candles.length < 60) {
+    return null;
   }
 
   const closes = candles.map((c) => c.close);
-  const lastClose = closes[closes.length - 1];
-  const ema9 = calcEmaSeries(closes, 9);
-  const ema21 = calcEmaSeries(closes, 21);
-  const ema50 = calcEmaSeries(closes, 50);
+  const curr = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const prev3 = candles[Math.max(0, candles.length - 4)];
+  const lastClose = curr.close;
 
-  const e9 = ema9[ema9.length - 1];
-  const e21 = ema21[ema21.length - 1];
-  const e50 = ema50[ema50.length - 1];
-  const rsi = calcRsi(closes, 14);
+  const ema50Series = calcEmaSeries(closes, 50);
+  const ema200Series = calcEmaSeries(closes, Math.min(200, closes.length));
+  const ema50 = ema50Series[ema50Series.length - 1];
+  const ema200 = ema200Series[ema200Series.length - 1];
+  const hasFullEma200 = closes.length >= 200;
+
+  const rsiSeries = calcRsiSeries(closes, 14);
+  const rsi = rsiSeries[rsiSeries.length - 1] ?? 50;
+  const { bullishDivergence, bearishDivergence } = detectRsiDivergence(candles, rsiSeries, 24);
   const macd = calcMacd(closes);
-  const bb = calcBollinger(closes, 20, 2);
   const atr = calcAtr(candles, 14);
   const atrPct = lastClose > 0 ? (atr / lastClose) * 100 : 1.5;
 
-  const recent5 = candles.slice(-5);
-  const volSum5 = recent5.reduce((s, c) => s + c.volume, 0);
-  const buyVolSum5 = recent5.reduce((s, c) => s + c.takerBuyBaseVol, 0);
-  const takerBuyRatio = volSum5 > 0 ? buyVolSum5 / volSum5 : 0.5;
+  // Volume spike vs 20-candle completed average (handles newly opened hourly candle via pacing)
+  const completed20 = candles.slice(-21, -1);
+  const avgVol20 = completed20.reduce((s, c) => s + c.volume, 0) / Math.max(1, completed20.length);
+  const elapsedMs = Math.max(10 * 60_000, Math.min(timeframeMs, nowMs - curr.openTime));
+  const pacedCurrVol = curr.volume * (timeframeMs / elapsedMs);
+  const prevVolRatio = avgVol20 > 0 ? prev.volume / avgVol20 : 1;
+  const currPacedRatio = avgVol20 > 0 ? pacedCurrVol / avgVol20 : 1;
+  const volumeSpike = Math.max(prevVolRatio, currPacedRatio);
 
-  const recent20 = candles.slice(-20);
-  const avgVol20 = recent20.reduce((s, c) => s + c.volume, 0) / recent20.length;
-  const latestVol = candles[candles.length - 1].volume;
-  const volumeSpike = avgVol20 > 0 ? latestVol / avgVol20 : 1;
+  const last24 = candles.slice(-24);
+  const quoteVol24h = last24.reduce((s, c) => s + c.volume * c.close, 0);
 
-  const lookback = candles.slice(-17, -2);
-  const swingHigh = Math.max(...lookback.map((c) => c.high));
-  const swingLow = Math.min(...lookback.map((c) => c.low));
+  // Support / Resistance Bounce or Breakout (36-bar window prior to latest 2 candles)
+  const srLookback = candles.slice(-38, -2);
+  const resistance = srLookback.length ? Math.max(...srLookback.map((c) => c.high)) : lastClose;
+  const support = srLookback.length ? Math.min(...srLookback.map((c) => c.low)) : lastClose;
 
-  let bias = 0;
-  const reasons = [];
+  const longBreakout =
+    (curr.close > resistance || prev.close > resistance) &&
+    prev3.close <= resistance * 1.002;
+  const longBounce =
+    Math.min(curr.low, prev.low) <= Math.max(support * 1.008, ema50 * 1.005) &&
+    curr.close > curr.open &&
+    curr.close > support &&
+    curr.close > ema50 * 0.998;
 
-  if (e9 > e21 && e21 > e50 && lastClose > e21) {
-    bias += 28;
-    reasons.push('EMA Ribbon Bullish');
-  } else if (e9 < e21 && e21 < e50 && lastClose < e21) {
-    bias -= 28;
-    reasons.push('EMA Ribbon Bearish');
-  } else if (e9 > e21) {
-    bias += 12;
-  } else if (e9 < e21) {
-    bias -= 12;
+  const shortBreakdown =
+    (curr.close < support || prev.close < support) &&
+    prev3.close >= support * 0.998;
+  const shortRejection =
+    Math.max(curr.high, prev.high) >= Math.min(resistance * 0.992, ema50 * 0.995) &&
+    curr.close < curr.open &&
+    curr.close < resistance &&
+    curr.close < ema50 * 1.002;
+
+  return {
+    lastClose,
+    ema50,
+    ema200,
+    hasFullEma200,
+    rsi,
+    bullishDivergence,
+    bearishDivergence,
+    macd,
+    atr,
+    atrPct,
+    volumeSpike,
+    quoteVol24h,
+    resistance,
+    support,
+    sr: {
+      longBreakout,
+      longBounce,
+      shortBreakdown,
+      shortRejection
+    }
+  };
+}
+
+function evaluateBtcMacroFilter(btck1h, btck4h, nowMs = Date.now()) {
+  const btc1h = analyzeHigherTimeframe(btck1h, 3_600_000, nowMs);
+  const btc4h = analyzeHigherTimeframe(btck4h, 14_400_000, nowMs);
+  if (!btc1h) {
+    return {
+      btcClose: 0,
+      btcEma50: 0,
+      btcRsi14: 50,
+      blockAltcoinLongs: false,
+      blockAltcoinShorts: false,
+      biasLabel: 'Neutral'
+    };
   }
 
-  if (rsi >= 55 && rsi <= 72) {
-    bias += 18;
-    reasons.push(`RSI ${rsi.toFixed(1)} Bullish Momentum`);
-  } else if (rsi <= 45 && rsi >= 28) {
-    bias -= 18;
-    reasons.push(`RSI ${rsi.toFixed(1)} Bearish Momentum`);
-  } else if (rsi < 28) {
-    bias += 14;
-    reasons.push(`RSI ${rsi.toFixed(1)} Oversold Reversal`);
-  } else if (rsi > 75) {
-    bias -= 14;
-    reasons.push(`RSI ${rsi.toFixed(1)} Overbought Exhaustion`);
+  const blockAltcoinLongs = btc1h.lastClose < btc1h.ema50 && btc1h.rsi < 45;
+  const blockAltcoinShorts = btc1h.lastClose > btc1h.ema50 && btc1h.rsi > 55;
+  const biasLabel = blockAltcoinLongs
+    ? 'Bearish (Altcoin LONG Blocked)'
+    : blockAltcoinShorts
+    ? 'Bullish (Altcoin SHORT Blocked)'
+    : btc1h.lastClose >= btc1h.ema50 && (!btc4h || btc4h.lastClose >= btc4h.ema50)
+    ? 'Bullish Aligned'
+    : btc1h.lastClose < btc1h.ema50 && (!btc4h || btc4h.lastClose < btc4h.ema50)
+    ? 'Bearish Aligned'
+    : 'Consolidating';
+
+  return {
+    btcClose: btc1h.lastClose,
+    btcEma50: btc1h.ema50,
+    btcRsi14: btc1h.rsi,
+    blockAltcoinLongs,
+    blockAltcoinShorts,
+    biasLabel
+  };
+}
+
+function evaluateDirectionConfluence(symbol, direction, tf1h, tf4h, btcMacro) {
+  const isLong = direction === 'LONG';
+  const btcBlocked =
+    symbol !== 'BTCUSDT' &&
+    ((isLong && btcMacro.blockAltcoinLongs) || (!isLong && btcMacro.blockAltcoinShorts));
+
+  // (a) Price above/below EMA 50 & EMA 200 on 1H (+ 4H trend alignment)
+  const condEma = isLong
+    ? tf1h.lastClose > tf1h.ema50 &&
+      tf1h.lastClose > tf1h.ema200 &&
+      tf4h.lastClose >= tf4h.ema50 * 0.995
+    : tf1h.lastClose < tf1h.ema50 &&
+      tf1h.lastClose < tf1h.ema200 &&
+      tf4h.lastClose <= tf4h.ema50 * 1.005;
+
+  // (b) RSI divergence or healthy momentum (LONG 45-65, SHORT 35-55; avoid OB/OS traps)
+  const isTrap = isLong ? tf1h.rsi > 70 || tf4h.rsi > 75 : tf1h.rsi < 30 || tf4h.rsi < 25;
+  const condRsi = isLong
+    ? ((tf1h.rsi >= 45 && tf1h.rsi <= 65) || (tf1h.bullishDivergence && tf1h.rsi < 68)) && tf4h.rsi <= 70
+    : ((tf1h.rsi >= 35 && tf1h.rsi <= 55) || (tf1h.bearishDivergence && tf1h.rsi > 32)) && tf4h.rsi >= 30;
+
+  // (c) MACD histogram crossover on 1H (+ 4H histogram support)
+  const condMacd = isLong
+    ? tf1h.macd.bullishCross && (tf4h.macd.hist >= tf4h.macd.prevHist || tf4h.macd.hist > 0)
+    : tf1h.macd.bearishCross && (tf4h.macd.hist <= tf4h.macd.prevHist || tf4h.macd.hist < 0);
+
+  // (d) 1H/24H volume spike >= 1.5x above average (and meaningful liquidity)
+  const condVolume = tf1h.volumeSpike >= 1.5 && tf1h.quoteVol24h >= 5_000_000;
+
+  // (e) Clear support/resistance bounce or breakout
+  const condSr = isLong
+    ? tf1h.sr.longBreakout || tf1h.sr.longBounce
+    : tf1h.sr.shortBreakdown || tf1h.sr.shortRejection;
+
+  const confluenceConditionsMet =
+    (condEma ? 1 : 0) +
+    (condRsi ? 1 : 0) +
+    (condMacd ? 1 : 0) +
+    (condVolume ? 1 : 0) +
+    (condSr ? 1 : 0);
+
+  // Higher-timeframe 4H alignment guard
+  const htf4hAligned = isLong
+    ? tf4h.lastClose > tf4h.ema50 && tf4h.rsi >= 42 && tf4h.rsi <= 70
+    : tf4h.lastClose < tf4h.ema50 && tf4h.rsi >= 30 && tf4h.rsi <= 58;
+
+  const isVerifiedInstitutional =
+    !btcBlocked &&
+    !isTrap &&
+    htf4hAligned &&
+    confluenceConditionsMet >= MIN_CONFLUENCE_CONDITIONS &&
+    tf1h.atrPct >= 0.35 &&
+    tf1h.atrPct <= 5.5;
+
+  let score = 0;
+  if (isVerifiedInstitutional) {
+    const baseScore = confluenceConditionsMet === 5 ? 92 : 85;
+    const volBonus = Math.min(4, Math.floor(Math.max(0, tf1h.volumeSpike - 1.5) * 2));
+    const htfEma200Bonus =
+      (isLong ? tf4h.lastClose > tf4h.ema200 : tf4h.lastClose < tf4h.ema200) ? 2 : 0;
+    const divBonus =
+      (isLong && tf1h.bullishDivergence) || (!isLong && tf1h.bearishDivergence) ? 1 : 0;
+    score = Math.min(99, Math.max(STRICT_SCORE_THRESHOLD, baseScore + volBonus + htfEma200Bonus + divBonus));
+  } else {
+    score = Math.min(82, 38 + confluenceConditionsMet * 8 + (htf4hAligned ? 6 : 0));
   }
 
-  if (macd.hist > 0 && macd.hist >= macd.prevHist) {
-    bias += 20;
-    reasons.push('MACD Bullish Expansion');
-  } else if (macd.hist < 0 && macd.hist <= macd.prevHist) {
-    bias -= 20;
-    reasons.push('MACD Bearish Expansion');
-  } else if (macd.hist > 0) {
-    bias += 8;
-  } else if (macd.hist < 0) {
-    bias -= 8;
+  const reasons = [`1H/4H Confluence (${confluenceConditionsMet}/5)`];
+  if (condEma) reasons.push(isLong ? 'Above 1H EMA50 & EMA200' : 'Below 1H EMA50 & EMA200');
+  if (condRsi) {
+    reasons.push(
+      (isLong && tf1h.bullishDivergence) || (!isLong && tf1h.bearishDivergence)
+        ? `RSI ${tf1h.rsi.toFixed(1)} Divergence`
+        : `RSI ${tf1h.rsi.toFixed(1)} Momentum`
+    );
   }
-
-  if (takerBuyRatio >= 0.54) {
-    bias += volumeSpike >= 1.25 ? 18 : 12;
-    reasons.push(`Aggressive Buying (${(takerBuyRatio * 100).toFixed(0)}%)`);
-  } else if (takerBuyRatio <= 0.46) {
-    bias -= volumeSpike >= 1.25 ? 18 : 12;
-    reasons.push(`Aggressive Selling (${((1 - takerBuyRatio) * 100).toFixed(0)}%)`);
-  }
-
-  if (lastClose > swingHigh || lastClose > bb.upper * 0.996) {
-    bias += 14;
-    reasons.push('BOS / Upper Band Breakout');
-  } else if (lastClose < swingLow || lastClose < bb.lower * 1.004) {
-    bias -= 14;
-    reasons.push('BOS / Lower Band Breakdown');
+  if (condMacd) reasons.push(isLong ? '1H MACD Bullish Cross' : '1H MACD Bearish Cross');
+  if (condVolume) reasons.push(`Vol Spike ${tf1h.volumeSpike.toFixed(2)}x`);
+  if (condSr) {
+    reasons.push(
+      isLong
+        ? tf1h.sr.longBreakout
+          ? 'Resistance Breakout'
+          : 'Support Bounce'
+        : tf1h.sr.shortBreakdown
+        ? 'Support Breakdown'
+        : 'Resistance Rejection'
+    );
   }
 
   return {
-    bias: Math.max(-100, Math.min(100, bias)),
-    atrPct,
-    volumeSpike,
-    takerBuyRatio,
+    direction,
+    score,
+    confluenceConditionsMet,
+    isVerifiedInstitutional,
+    btcBlocked,
+    isTrap,
+    htf4hAligned,
     reasons
   };
 }
 
-function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
-  const tf15m = analyzeSingleTimeframe(k15m);
-  const tf1h = analyzeSingleTimeframe(k1h);
-  const tf4h = analyzeSingleTimeframe(k4h);
+function analyzeMultiTimeframe(symbol, k1h, k4h, livePrice, btcMacro, nowMs = Date.now()) {
+  const tf1h = analyzeHigherTimeframe(k1h, 3_600_000, nowMs);
+  const tf4h = analyzeHigherTimeframe(k4h, 14_400_000, nowMs);
 
-  const compositeBias = tf15m.bias * 0.25 + tf1h.bias * 0.40 + tf4h.bias * 0.35;
-  const direction = compositeBias >= 0 ? 'LONG' : 'SHORT';
-
-  const sameSignBonus =
-    Math.sign(tf15m.bias) === Math.sign(tf1h.bias) &&
-    Math.sign(tf1h.bias) === Math.sign(tf4h.bias) &&
-    Math.abs(tf15m.bias) >= 15 &&
-    Math.abs(tf1h.bias) >= 15 &&
-    Math.abs(tf4h.bias) >= 15
-      ? 14
-      : 0;
-
-  // 5-Point Institutional Confluence Scoring:
-  let confluenceConditionsMet = 0;
-  // 1. Market Structure Shift (MSS) post-liquidity sweep
-  if (Math.abs(compositeBias) >= 18) confluenceConditionsMet++;
-  // 2. CVD Volume Delta buyer/seller dominance
-  const avgTakerBuy = (tf15m.takerBuyRatio + tf1h.takerBuyRatio) / 2;
-  if ((direction === 'LONG' && avgTakerBuy >= 0.51) || (direction === 'SHORT' && avgTakerBuy <= 0.49)) {
-    confluenceConditionsMet++;
+  if (!tf1h || !tf4h) {
+    return {
+      symbol,
+      pair: `${symbol.replace(/USDT$/, '')}/USDT`,
+      livePrice,
+      direction: 'LONG',
+      analysisSentiment: 'Bullish',
+      score: 0,
+      atr1h: livePrice * 0.015,
+      avgAtrPct: 1.5,
+      volumeRatio: 1,
+      confluenceConditionsMet: 0,
+      isVerifiedInstitutional: false,
+      btcBlocked: false,
+      reasonBreakdown: 'Insufficient 1H/4H kline history',
+      timeframe: '1H / 4H'
+    };
   }
-  // 3. Weekly & Daily VWAP / Multi-TF EMA trend alignment
-  if (sameSignBonus > 0 || (direction === 'LONG' && tf1h.bias > 10) || (direction === 'SHORT' && tf1h.bias < -10)) {
-    confluenceConditionsMet++;
-  }
-  // 4. OI & Funding Rate confirmation (neutral volatility zone, no crowded squeeze)
-  const avgAtrPct = (tf15m.atrPct + tf1h.atrPct) / 2;
-  if (avgAtrPct >= 0.6 && avgAtrPct <= 5.0) confluenceConditionsMet++;
-  // 5. Minimum 1:2 Risk-to-Reward (R:R) ratio guaranteed by ATR stop-loss buffer
-  confluenceConditionsMet++;
 
-  const isVerifiedInstitutional = confluenceConditionsMet >= 4;
-  const baseScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
-  const score = isVerifiedInstitutional
-    ? Math.max(80, Math.min(99, Math.round(baseScore * 1.15)))
-    : Math.max(0, Math.min(78, baseScore));
+  const longEval = evaluateDirectionConfluence(symbol, 'LONG', tf1h, tf4h, btcMacro);
+  const shortEval = evaluateDirectionConfluence(symbol, 'SHORT', tf1h, tf4h, btcMacro);
 
-  const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
-  const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
-  if (isVerifiedInstitutional) {
-    combinedReasons.unshift(`Institutional Confluence (${confluenceConditionsMet}/5 Met)`);
-  }
+  const chosen =
+    longEval.isVerifiedInstitutional && !shortEval.isVerifiedInstitutional
+      ? longEval
+      : shortEval.isVerifiedInstitutional && !longEval.isVerifiedInstitutional
+      ? shortEval
+      : longEval.score >= shortEval.score
+      ? longEval
+      : shortEval;
 
   return {
     symbol,
     pair: `${symbol.replace(/USDT$/, '')}/USDT`,
     livePrice,
-    direction,
-    analysisSentiment: direction === 'LONG' ? 'Bullish' : 'Bearish',
-    score,
-    avgAtrPct,
-    volumeRatio,
-    confluenceConditionsMet,
-    isVerifiedInstitutional,
-    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || 'Institutional SMC + Order Flow Confluence',
-    timeframe: score >= 88 ? '4H' : score >= 80 ? '1H' : '15m'
+    direction: chosen.direction,
+    analysisSentiment: chosen.direction === 'LONG' ? 'Bullish' : 'Bearish',
+    score: chosen.score,
+    atr1h: tf1h.atr,
+    avgAtrPct: tf1h.atrPct,
+    volumeRatio: tf1h.volumeSpike,
+    confluenceConditionsMet: chosen.confluenceConditionsMet,
+    isVerifiedInstitutional: chosen.isVerifiedInstitutional,
+    btcBlocked: chosen.btcBlocked,
+    reasonBreakdown: chosen.reasons.slice(0, 4).join(' | '),
+    timeframe: chosen.confluenceConditionsMet === 5 ? '4H' : '1H'
   };
 }
 
 function createSignalFromAnalysis(analysis, nowMs) {
-  const { symbol, pair, livePrice, direction, analysisSentiment, score, avgAtrPct, reasonBreakdown, timeframe } = analysis;
+  const { symbol, pair, livePrice, direction, analysisSentiment, score, atr1h, reasonBreakdown, timeframe } = analysis;
   const isLong = direction === 'LONG';
-  const leverageNum = DEFAULT_LEVERAGE;
-  const margin = DEFAULT_MARGIN_USD;
-  const positionSizeUsd = margin * leverageNum;
+  const safeAtr1h = Number.isFinite(atr1h) && atr1h > 0 ? atr1h : livePrice * 0.012;
 
-  const entryLow = isLong ? livePrice * 0.9975 : livePrice * 1.0025;
-  const entryHigh = isLong ? livePrice * 1.0025 : livePrice * 0.9975;
+  const entryLow = isLong ? livePrice * 0.998 : livePrice * 1.002;
+  const entryHigh = isLong ? livePrice * 1.002 : livePrice * 0.998;
   const avgEntry = (entryLow + entryHigh) / 2;
   const entryRange = isLong
     ? `${formatDynamicPrice(entryLow)} - ${formatDynamicPrice(entryHigh)}`
     : `${formatDynamicPrice(entryHigh)} - ${formatDynamicPrice(entryLow)}`;
 
-  const slMove = Math.min(0.025, Math.max(0.018, (avgAtrPct / 100) * 1.35));
-  const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
+  // 1H ATR-Based Smart Stop Loss = 2.0x ATR
+  const slDistance = 2.0 * safeAtr1h;
+  const stopLossPrice = isLong
+    ? Math.max(avgEntry * 0.5, avgEntry - slDistance)
+    : avgEntry + slDistance;
+  const slPct = avgEntry > 0 ? (Math.abs(avgEntry - stopLossPrice) / avgEntry) * 100 : 2.0;
 
-  const targetMoves = [0.0075, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
-  const targets = targetMoves.map((move, idx) => {
-    const price = isLong ? avgEntry * (1 + move) : avgEntry * (1 - move);
+  // Dynamic volatility-aware leverage so 2.0x ATR SL never risks margin liquidation
+  const leverageNum = slPct > 3.5 ? 10 : slPct > 2.2 ? 15 : DEFAULT_LEVERAGE;
+  const margin = DEFAULT_MARGIN_USD;
+  const positionSizeUsd = margin * leverageNum;
+
+  // ATR-Based Take Profits with >= 1:2 Risk-to-Reward on TP3:
+  // TP1 = 1.5x ATR, TP2 = 3.0x ATR, TP3 = 4.0x ATR (1:2.00 R:R vs 2.0x ATR SL), scaling through TP8
+  const atrMultipliers = [1.5, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0, 11.0];
+  const targets = atrMultipliers.map((mult, idx) => {
+    const rawPrice = isLong ? avgEntry + safeAtr1h * mult : avgEntry - safeAtr1h * mult;
+    const price = Math.max(avgEntry * 0.05, rawPrice);
     const roiPct = computeLevelRoiPct(direction, avgEntry, price, leverageNum);
     return {
       level: idx + 1,
@@ -745,6 +966,8 @@ function getFirebaseAdminServices() {
       app = getApp();
     } else {
       const rawServiceAccount = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
+      const rawCredentialsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+
       if (rawServiceAccount) {
         const serviceAccount = JSON.parse(rawServiceAccount);
         if (typeof serviceAccount.private_key === 'string' && !serviceAccount.private_key.includes('\n')) {
@@ -754,8 +977,11 @@ function getFirebaseAdminServices() {
           credential: cert(serviceAccount),
           projectId: serviceAccount.project_id || FIREBASE_PROJECT_ID
         });
-      } else {
+      } else if (rawCredentialsPath) {
         app = initializeApp({ projectId: FIREBASE_PROJECT_ID });
+      } else {
+        console.log('[FCM] Skipping Firestore/FCM (FIREBASE_SERVICE_ACCOUNT not set).');
+        return null;
       }
     }
     const db = getFirestore(app);
@@ -808,10 +1034,6 @@ async function sendFcmMulticastAlert(fcmContext, { title, body, type, tag, url =
     try {
       const response = await messaging.sendEachForMulticast({
         tokens: batch,
-        notification: {
-          title,
-          body
-        },
         data: {
           title,
           body,
@@ -822,6 +1044,8 @@ async function sendFcmMulticastAlert(fcmContext, { title, body, type, tag, url =
         android: {
           priority: 'high',
           notification: {
+            title,
+            body,
             priority: 'max',
             sound: 'default'
           }
@@ -830,14 +1054,6 @@ async function sendFcmMulticastAlert(fcmContext, { title, body, type, tag, url =
           headers: {
             Urgency: 'high',
             TTL: '86400'
-          },
-          notification: {
-            title,
-            body,
-            icon: '/pwa-192x192.png',
-            badge: '/pwa-192x192.png',
-            requireInteraction: true,
-            tag: notifTag
           },
           fcmOptions: {
             link: url
@@ -1086,7 +1302,17 @@ async function runBot() {
   // 1. Evaluate active signals for TP1-TP8 and Stop Loss hits
   const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, fcmContext, startedAt);
 
-  // 2. Scan all configured pairs across 15m, 1h, and 4h timeframes
+  // Enforce simultaneous cap (8-10 top setups max) and prune legacy <85% un-hit signals
+  state.activeSignals = state.activeSignals
+    .filter((s) => (s.score || 0) >= STRICT_SCORE_THRESHOLD || (s.highestTpHit || 0) > 0)
+    .sort((a, b) => {
+      const scoreDiff = (b.score || 0) - (a.score || 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+    })
+    .slice(0, MAX_ACTIVE_SIGNALS);
+
+  // 2. Scan configured pairs strictly across 1H and 4H timeframes (zero noisy 1m/5m/15m generation)
   const activeSymbols = new Set(state.activeSignals.map((s) => s.symbol));
   const recentlyClosedMap = new Map();
   for (const closed of state.closedSignals) {
@@ -1098,85 +1324,112 @@ async function runBot() {
   let scannedCount = 0;
   let newSignalsCount = 0;
   const topCandidates = [];
+  const verifiedSetups = [];
 
-  // BTC Correlation Guard Agent: Fetch BTC 15m/1H trend to safeguard altcoin positions
-  let btcTrendBias = 0;
+  // BTC/USDT Higher-Timeframe Macro Trend Guard (Check BTC 1H EMA50 & RSI14 first)
+  let btcMacro = {
+    btcClose: 0,
+    btcEma50: 0,
+    btcRsi14: 50,
+    blockAltcoinLongs: false,
+    blockAltcoinShorts: false,
+    biasLabel: 'Neutral'
+  };
   try {
-    const [btck15m, btck1h] = await Promise.all([
-      fetchKlines('BTCUSDT', '15m', { limit: 50 }),
-      fetchKlines('BTCUSDT', '1h', { limit: 50 })
+    const [btck1h, btck4h] = await Promise.all([
+      fetchKlines('BTCUSDT', '1h', { limit: 250 }),
+      fetchKlines('BTCUSDT', '4h', { limit: 220 })
     ]);
-    const btc15m = analyzeSingleTimeframe(btck15m);
-    const btc1h = analyzeSingleTimeframe(btck1h);
-    btcTrendBias = btc15m.bias * 0.4 + btc1h.bias * 0.6;
-  } catch {
-    btcTrendBias = 10;
+    btcMacro = evaluateBtcMacroFilter(btck1h, btck4h, startedAt);
+    console.log(
+      `[BTC Macro Filter] 1H Close=$${btcMacro.btcClose.toFixed(2)} | EMA50=$${btcMacro.btcEma50.toFixed(2)} | RSI(14)=${btcMacro.btcRsi14.toFixed(1)} | ${btcMacro.biasLabel}`
+    );
+  } catch (err) {
+    console.warn(`[BTC Macro Filter] Fallback neutral (BTC klines unavailable: ${err.message})`);
   }
 
   for (const symbol of availablePairs) {
     const livePrice = livePrices[symbol];
     try {
-      const [k15m, k1h, k4h] = await Promise.all([
-        fetchKlines(symbol, '15m', { limit: 100 }),
-        fetchKlines(symbol, '1h', { limit: 100 }),
-        fetchKlines(symbol, '4h', { limit: 100 })
+      const [k1h, k4h] = await Promise.all([
+        fetchKlines(symbol, '1h', { limit: 250 }),
+        fetchKlines(symbol, '4h', { limit: 220 })
       ]);
       scannedCount++;
 
-      const analysis = analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice);
-      topCandidates.push({ symbol: analysis.symbol, direction: analysis.direction, score: analysis.score });
+      const analysis = analyzeMultiTimeframe(symbol, k1h, k4h, livePrice, btcMacro, startedAt);
+      topCandidates.push({
+        symbol: analysis.symbol,
+        direction: analysis.direction,
+        score: analysis.score,
+        confluence: `${analysis.confluenceConditionsMet}/5`
+      });
 
-      // Accuracy Guard 1: BTC Correlation Guard Agent (blocks altcoin LONGs if BTC is strongly bearish)
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -20) {
-        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is strongly bearish (${btcTrendBias.toFixed(1)})`);
+      if (analysis.btcBlocked) {
+        console.log(`[BTC Guard] Blocked altcoin ${symbol} ${analysis.direction}: ${btcMacro.biasLabel}`);
         continue;
       }
 
-      // Accuracy Guard 2: Fakeout & Low-Volume Filter Agent (rejects breakouts without volume confirmation)
-      if (analysis.volumeRatio < 0.85 && analysis.score < 88) {
-        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient taker volume (${analysis.volumeRatio.toFixed(2)}x)`);
+      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) {
         continue;
       }
-
-      // Accuracy Guard 3: Strict 80%+ Confluence & 4-of-5 Institutional Conditions Required
-      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) continue;
       if (activeSymbols.has(symbol)) continue;
 
       const lastClosedAt = recentlyClosedMap.get(symbol) || 0;
       if (startedAt - lastClosedAt < COOLDOWN_AFTER_CLOSE_MS) continue;
 
-      const newSig = createSignalFromAnalysis(analysis, startedAt);
-      const html = formatTelegramNewSignalHtml(newSig);
-
-      try {
-        const res = await sendTelegramMessage(botToken, chatId, html);
-        newSig.entryTelegramSent = Boolean(res.ok);
-      } catch (err) {
-        console.error(`[Telegram] Failed sending signal ${newSig.pair}: ${err.message}`);
-      }
-
-      await sendFcmMulticastAlert(fcmContext, {
-        title: `🚀 NEW SIGNAL: ${newSig.pair} (${newSig.direction} ${newSig.leverageNum}x)`,
-        body: `Entry: ${newSig.entryRange} | TP1: $${newSig.targets[0]?.priceFormatted || 'N/A'} | SL: $${newSig.stopLossFormatted} | Score: ${newSig.score}%`,
-        type: 'signal',
-        tag: `acsb-signal-${newSig.id}`,
-        url: '/'
-      });
-
-      state.activeSignals.unshift(newSig);
-      activeSymbols.add(symbol);
-      newSignalsCount++;
-      console.log(
-        `[ACSB Bot] Signal found & processed: ${newSig.pair} ${newSig.direction} (${newSig.score}%) | Entry ${newSig.entryRange} | R:R ${newSig.riskReward}`
-      );
-      await sleep(300);
+      verifiedSetups.push(analysis);
     } catch (err) {
       console.warn(`[ACSB Bot] Skipping ${symbol}: ${err.message}`);
     }
   }
 
+  // Rank qualifying 85%+ institutional setups and cap simultaneous active signals at MAX_ACTIVE_SIGNALS (10)
+  verifiedSetups.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.confluenceConditionsMet !== a.confluenceConditionsMet) {
+      return b.confluenceConditionsMet - a.confluenceConditionsMet;
+    }
+    return b.volumeRatio - a.volumeRatio;
+  });
+
+  const remainingSlots = Math.max(0, MAX_ACTIVE_SIGNALS - state.activeSignals.length);
+  const selectedSetups = verifiedSetups.slice(0, remainingSlots);
+
+  for (const analysis of selectedSetups) {
+    const newSig = createSignalFromAnalysis(analysis, startedAt);
+    const html = formatTelegramNewSignalHtml(newSig);
+
+    try {
+      const res = await sendTelegramMessage(botToken, chatId, html);
+      newSig.entryTelegramSent = Boolean(res.ok);
+    } catch (err) {
+      console.error(`[Telegram] Failed sending signal ${newSig.pair}: ${err.message}`);
+    }
+
+    await sendFcmMulticastAlert(fcmContext, {
+      title: `🚀 NEW SIGNAL: ${newSig.pair} (${newSig.direction} ${newSig.leverageNum}x)`,
+      body: `Entry: ${newSig.entryRange} | TP1: $${newSig.targets[0]?.priceFormatted || 'N/A'} | SL: $${newSig.stopLossFormatted} | Score: ${newSig.score}%`,
+      type: 'signal',
+      tag: `acsb-signal-${newSig.id}`,
+      url: '/'
+    });
+
+    state.activeSignals.unshift(newSig);
+    activeSymbols.add(newSig.symbol);
+    newSignalsCount++;
+    console.log(
+      `[ACSB Bot] Signal found & processed: ${newSig.pair} ${newSig.direction} (${newSig.score}%) | Entry ${newSig.entryRange} | SL $${newSig.stopLossFormatted} | R:R ${newSig.riskReward}`
+    );
+    await sleep(300);
+  }
+
   if (newSignalsCount === 0) {
-    console.log('No signals found in this scan');
+    console.log(
+      remainingSlots === 0
+        ? `Active signal cap reached (${state.activeSignals.length}/${MAX_ACTIVE_SIGNALS}) — no new signals added`
+        : 'No 85%+ 1H/4H institutional setups found in this scan'
+    );
   }
 
   topCandidates.sort((a, b) => b.score - a.score);
@@ -1184,9 +1437,11 @@ async function runBot() {
   state.lastScanSummary = {
     scannedPairs: scannedCount,
     activeSignalsCount: state.activeSignals.length,
+    maxActiveSignalsCap: MAX_ACTIVE_SIGNALS,
     newSignalsGenerated: newSignalsCount,
     tpHitsThisRun: monitorStats.tpHitsCount,
     slHitsThisRun: monitorStats.slHitsCount,
+    btcMacroFilter: btcMacro,
     topScores: topCandidates.slice(0, 5)
   };
 

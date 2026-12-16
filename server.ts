@@ -53,40 +53,148 @@ async function fetchBinanceKlinesServer(symbol: string, interval: string, limit:
 
 function calcEma(values: number[], period: number): number[] {
   if (!values.length) return [];
+  if (period <= 1) return [...values];
   const k = 2 / (period + 1);
-  const out = [values[0]];
+  const out = new Array<number>(values.length);
+
+  if (values.length >= period) {
+    let sma = 0;
+    for (let i = 0; i < period; i++) sma += values[i];
+    const seed = sma / period;
+    for (let i = 0; i < period; i++) out[i] = seed;
+    for (let i = period; i < values.length; i++) {
+      out[i] = values[i] * k + out[i - 1] * (1 - k);
+    }
+    return out;
+  }
+
+  out[0] = values[0];
   for (let i = 1; i < values.length; i++) {
-    out.push(values[i] * k + out[i - 1] * (1 - k));
+    out[i] = values[i] * k + out[i - 1] * (1 - k);
   }
   return out;
 }
 
-function calcRsi(closes: number[], period = 14): number | null {
-  if (closes.length <= period) return null;
+function calcRsiSeries(closes: number[], period = 14): Array<number | null> {
+  const series = new Array<number | null>(closes.length).fill(null);
+  if (closes.length <= period) return series;
   let gains = 0;
   let losses = 0;
-  for (let i = closes.length - period; i < closes.length; i++) {
+  for (let i = 1; i <= period; i++) {
     const diff = closes[i] - closes[i - 1];
     if (diff >= 0) gains += diff;
     else losses += Math.abs(diff);
   }
-  const avgGain = gains / period;
-  const avgLoss = losses / period;
-  if (avgLoss === 0) return 100;
-  return 100 - 100 / (1 + avgGain / avgLoss);
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  series[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const gain = diff > 0 ? diff : 0;
+    const loss = diff < 0 ? Math.abs(diff) : 0;
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+    series[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return series;
+}
+
+function calcRsi(closes: number[], period = 14): number | null {
+  const series = calcRsiSeries(closes, period);
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (series[i] !== null) return series[i];
+  }
+  return null;
+}
+
+function detectRsiDivergenceServer(
+  candles: Array<{ high: number; low: number }>,
+  rsiSeries: Array<number | null>,
+  lookback = 24
+) {
+  if (candles.length < lookback + 2) {
+    return { bullishDivergence: false, bearishDivergence: false };
+  }
+  const start = candles.length - lookback;
+  const mid = start + Math.floor(lookback / 2);
+
+  let low1 = Infinity;
+  let rsiLow1 = 50;
+  let high1 = -Infinity;
+  let rsiHigh1 = 50;
+  for (let i = start; i < mid; i++) {
+    const r = rsiSeries[i];
+    if (r === null) continue;
+    if (candles[i].low < low1) {
+      low1 = candles[i].low;
+      rsiLow1 = r;
+    }
+    if (candles[i].high > high1) {
+      high1 = candles[i].high;
+      rsiHigh1 = r;
+    }
+  }
+
+  let low2 = Infinity;
+  let rsiLow2 = 50;
+  let high2 = -Infinity;
+  let rsiHigh2 = 50;
+  for (let i = mid; i < candles.length; i++) {
+    const r = rsiSeries[i];
+    if (r === null) continue;
+    if (candles[i].low < low2) {
+      low2 = candles[i].low;
+      rsiLow2 = r;
+    }
+    if (candles[i].high > high2) {
+      high2 = candles[i].high;
+      rsiHigh2 = r;
+    }
+  }
+
+  return {
+    bullishDivergence:
+      Number.isFinite(low1) &&
+      Number.isFinite(low2) &&
+      low2 <= low1 * 1.002 &&
+      rsiLow2 >= rsiLow1 + 2.5 &&
+      rsiLow1 < 48,
+    bearishDivergence:
+      Number.isFinite(high1) &&
+      Number.isFinite(high2) &&
+      high2 >= high1 * 0.998 &&
+      rsiHigh2 <= rsiHigh1 - 2.5 &&
+      rsiHigh1 > 52
+  };
 }
 
 function calcMacd(closes: number[]) {
-  if (closes.length < 26) return { macd: 0, signal: 0, hist: 0 };
+  if (closes.length < 35) {
+    return { macd: 0, signal: 0, hist: 0, prevHist: 0, bullishCross: false, bearishCross: false };
+  }
   const ema12 = calcEma(closes, 12);
   const ema26 = calcEma(closes, 26);
   const line = ema12.map((v, idx) => v - ema26[idx]);
   const sig = calcEma(line, 9);
+  const histSeries = line.map((v, idx) => v - sig[idx]);
   const last = line.length - 1;
+  const h0 = histSeries[last] ?? 0;
+  const h1 = histSeries[Math.max(0, last - 1)] ?? 0;
+  const h2 = histSeries[Math.max(0, last - 2)] ?? 0;
+  const h3 = histSeries[Math.max(0, last - 3)] ?? 0;
   return {
     macd: line[last],
     signal: sig[last],
-    hist: line[last] - sig[last]
+    hist: h0,
+    prevHist: h1,
+    bullishCross:
+      (h1 <= 0 && h0 > 0) ||
+      (h2 <= 0 && h1 > 0 && h0 >= h1) ||
+      (h3 <= 0 && h2 > 0 && h1 > 0 && h0 >= h1),
+    bearishCross:
+      (h1 >= 0 && h0 < 0) ||
+      (h2 >= 0 && h1 < 0 && h0 <= h1) ||
+      (h3 >= 0 && h2 < 0 && h1 < 0 && h0 <= h1)
   };
 }
 
@@ -98,8 +206,14 @@ function calcAtr(candles: Array<{ high: number; low: number; close: number }>, p
     const p = candles[i - 1];
     trs.push(Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close)));
   }
-  const slice = trs.slice(-period);
-  return slice.reduce((a, b) => a + b, 0) / slice.length;
+  if (trs.length <= period) {
+    return trs.reduce((a, b) => a + b, 0) / trs.length;
+  }
+  let atr = trs.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  for (let i = period; i < trs.length; i++) {
+    atr = (atr * (period - 1) + trs[i]) / period;
+  }
+  return atr;
 }
 
 function calcAdx(candles: Array<{ high: number; low: number; close: number }>, period = 14): number | null {
@@ -137,7 +251,7 @@ async function startServer() {
   const geminiApiKey = process.env.GEMINI_API_KEY || '';
   const ai = geminiApiKey ? new GoogleGenAI({ apiKey: geminiApiKey }) : null;
 
-  // Keep data/signals-state.json continuously refreshed with live Binance 15m/1h/4h klines
+  // Keep data/signals-state.json continuously refreshed with live Binance 1h/4h klines
   let botRunning = false;
   async function runLiveScannerBot() {
     if (botRunning) return { ok: false, message: 'Scan already in progress' };
@@ -462,8 +576,8 @@ async function startServer() {
         const activeSig = activeSignalsBySym.get(symbol);
         const isBull = activeSig ? activeSig.direction === 'LONG' : changePct >= 0;
         const rawMomentumScore = Math.min(
-          94,
-          Math.max(48, Math.round(52 + Math.min(24, Math.abs(changePct) * 2.2) + (isBull ? rangePos * 14 : (1 - rangePos) * 14)))
+          83,
+          Math.max(45, Math.round(48 + Math.min(20, Math.abs(changePct) * 2.0) + (isBull ? rangePos * 12 : (1 - rangePos) * 12)))
         );
         const score = activeSig ? activeSig.score : rawMomentumScore;
         const volStr =
@@ -763,8 +877,8 @@ async function startServer() {
       const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
       const baseAsset = symbol.replace(/USDT$/, '');
 
-      // 1. Fetch Binance spot price for requested symbol & BTCUSDT benchmark
-      const [symTicker, btcTicker, cbSpot, klines1h, btcKlines1h, takerData, premiumData, oiData, depthData] =
+      // 1. Fetch Binance spot price and 1H/4H klines for symbol & BTCUSDT macro filter
+      const [symTicker, btcTicker, cbSpot, klines1h, klines4h, btcKlines1h, takerData, premiumData, oiData, depthData] =
         await Promise.all([
           (async () => {
             for (const host of BINANCE_HOSTS) {
@@ -783,10 +897,11 @@ async function startServer() {
           fetchJsonWithTimeout('https://api.coinbase.com/v2/prices/BTC-USD/spot', 6000, {
             'User-Agent': 'ACSB-Bot/5.0'
           }),
-          fetchBinanceKlinesServer(symbol, '1h', 55),
-          symbol === 'BTCUSDT' ? Promise.resolve([]) : fetchBinanceKlinesServer('BTCUSDT', '1h', 30),
+          fetchBinanceKlinesServer(symbol, '1h', 250),
+          fetchBinanceKlinesServer(symbol, '4h', 220),
+          symbol === 'BTCUSDT' ? Promise.resolve([]) : fetchBinanceKlinesServer('BTCUSDT', '1h', 220),
           fetchJsonWithTimeout(
-            `https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(symbol)}&period=5m&limit=1`
+            `https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(symbol)}&period=1h&limit=1`
           ),
           fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`),
           fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`),
@@ -803,12 +918,10 @@ async function startServer() {
       const btcBinancePrice = btcTicker > 0 ? btcTicker : binancePrice;
       const coinbaseBtcPrice = cbSpot?.data?.amount ? parseFloat(cbSpot.data.amount) : 0;
 
-      // Coinbase Premium Index is BTC-USD (Coinbase) vs BTCUSDT (Binance)
       const hasCoinbaseSpread = coinbaseBtcPrice > 0 && btcBinancePrice > 0;
       const spreadUsd = hasCoinbaseSpread ? coinbaseBtcPrice - btcBinancePrice : 0;
       const premiumPct = hasCoinbaseSpread ? ((coinbaseBtcPrice - btcBinancePrice) / btcBinancePrice) * 100 : 0;
 
-      // Real Taker Buy/Sell Volume Ratio (from Binance Futures for symbol, or 5h spot klines taker delta)
       let takerBuyRatio: number | null = null;
       let buyVolPct: number | null = null;
       let sellVolPct: number | null = null;
@@ -824,7 +937,6 @@ async function startServer() {
         }
       }
 
-      // Compute spot klines taker ratio as fallback if symbol has no fapi perpetual
       const recent5 = klines1h.slice(-5);
       const vol5 = recent5.reduce((s, c) => s + c.volume, 0);
       const buy5 = recent5.reduce((s, c) => s + c.takerBuyBaseVol, 0);
@@ -835,7 +947,6 @@ async function startServer() {
         sellVolPct = (sell5 / vol5) * 100;
       }
 
-      // Real Orderbook Bid/Ask Imbalance %
       let orderbookBidPct: number | null = null;
       if (depthData?.bids?.length && depthData?.asks?.length) {
         const bidUsd = depthData.bids.reduce((s: number, b: [string, string]) => s + parseFloat(b[0]) * parseFloat(b[1]), 0);
@@ -845,98 +956,132 @@ async function startServer() {
         }
       }
 
-      // Real Technicals from 1h klines
-      const closes = klines1h.map((k) => k.close);
-      const lastClose = closes.length ? closes[closes.length - 1] : binancePrice;
-      const ema9Arr = calcEma(closes, 9);
-      const ema21Arr = calcEma(closes, 21);
-      const ema9 = ema9Arr.length ? ema9Arr[ema9Arr.length - 1] : lastClose;
-      const ema21 = ema21Arr.length ? ema21Arr[ema21Arr.length - 1] : lastClose;
+      // Higher-Timeframe Technicals (1H & 4H)
+      const closes1h = klines1h.map((k) => k.close);
+      const lastClose = closes1h.length ? closes1h[closes1h.length - 1] : binancePrice;
+      const ema50Arr = calcEma(closes1h, 50);
+      const ema200Arr = calcEma(closes1h, Math.min(200, Math.max(1, closes1h.length)));
+      const ema50_1h = ema50Arr.length ? ema50Arr[ema50Arr.length - 1] : lastClose;
+      const ema200_1h = ema200Arr.length ? ema200Arr[ema200Arr.length - 1] : lastClose;
+      const rsiSeries1h = calcRsiSeries(closes1h, 14);
+      const rsi1h = calcRsi(closes1h, 14) ?? 50;
+      const div1h = detectRsiDivergenceServer(klines1h, rsiSeries1h, 24);
+      const macd1h = calcMacd(closes1h);
       const atr14 = calcAtr(klines1h, 14);
       const atrPct = lastClose > 0 ? (atr14 / lastClose) * 100 : 0;
 
-      const session24 = klines1h.slice(-24);
-      let pv = 0;
-      let vv = 0;
-      session24.forEach((c) => {
-        pv += ((c.high + c.low + c.close) / 3) * c.volume;
-        vv += c.volume;
-      });
-      const vwap = vv > 0 ? pv / vv : lastClose;
+      const closes4h = klines4h.map((k) => k.close);
+      const last4h = closes4h.length ? closes4h[closes4h.length - 1] : lastClose;
+      const ema50_4hArr = calcEma(closes4h, 50);
+      const ema50_4h = ema50_4hArr.length ? ema50_4hArr[ema50_4hArr.length - 1] : last4h;
+      const rsi4h = calcRsi(closes4h, 14) ?? 50;
+      const macd4h = calcMacd(closes4h);
+
+      // 1H Volume spike vs 20-bar average
+      const completed20 = klines1h.slice(-21, -1);
+      const avgVol20 = completed20.reduce((s, c) => s + c.volume, 0) / Math.max(1, completed20.length);
+      const currBar = klines1h[klines1h.length - 1];
+      const prevBar = klines1h[klines1h.length - 2];
+      const prev3Bar = klines1h[Math.max(0, klines1h.length - 4)];
+      const elapsedMs = currBar ? Math.max(10 * 60_000, Math.min(3_600_000, Date.now() - currBar.openTime)) : 3_600_000;
+      const pacedVolRatio = currBar && avgVol20 > 0 ? (currBar.volume * (3_600_000 / elapsedMs)) / avgVol20 : 1;
+      const prevVolRatio = prevBar && avgVol20 > 0 ? prevBar.volume / avgVol20 : 1;
+      const volumeSpike1h = Math.max(prevVolRatio, pacedVolRatio);
+
+      // S/R levels (36 bars)
+      const srLookback = klines1h.slice(-38, -2);
+      const resistance = srLookback.length ? Math.max(...srLookback.map((c) => c.high)) : lastClose;
+      const support = srLookback.length ? Math.min(...srLookback.map((c) => c.low)) : lastClose;
 
       const fundingRatePct =
         premiumData?.lastFundingRate !== undefined ? parseFloat(premiumData.lastFundingRate) * 100 : null;
       const openInterestVal = oiData?.openInterest !== undefined ? parseFloat(oiData.openInterest) : null;
 
-      // BTC Trend Check
+      // BTC/USDT 1H EMA50 & RSI Macro Trend Guard
       const btcSrc = symbol === 'BTCUSDT' ? klines1h : btcKlines1h;
       const btcCloses = btcSrc.map((k) => k.close);
-      const btcEma9 = calcEma(btcCloses, 9);
-      const btcEma21 = calcEma(btcCloses, 21);
-      const btcBullish =
-        btcEma9.length && btcEma21.length
-          ? btcEma9[btcEma9.length - 1] >= btcEma21[btcEma21.length - 1]
-          : true;
+      const btcLast = btcCloses.length ? btcCloses[btcCloses.length - 1] : btcBinancePrice;
+      const btcEma50Arr = calcEma(btcCloses, 50);
+      const btcEma50 = btcEma50Arr.length ? btcEma50Arr[btcEma50Arr.length - 1] : btcLast;
+      const btcRsi14 = calcRsi(btcCloses, 14) ?? 50;
+      const blockAltcoinLongs = btcLast < btcEma50 && btcRsi14 < 45;
+      const blockAltcoinShorts = btcLast > btcEma50 && btcRsi14 > 55;
+      const btcBullish = btcLast >= btcEma50;
 
-      // Evaluate 5 REAL Confluence Conditions
-      const mssBull = ema9 > ema21 && lastClose >= ema21;
-      const mssBear = ema9 < ema21 && lastClose <= ema21;
-      const cond1Passed = mssBull || mssBear;
+      // Direction evaluation (LONG vs SHORT on 1H/4H)
+      const isLongBias = lastClose >= ema50_1h && last4h >= ema50_4h * 0.995;
+      const condEma = isLongBias
+        ? lastClose > ema50_1h && lastClose > ema200_1h && last4h >= ema50_4h * 0.995
+        : lastClose < ema50_1h && lastClose < ema200_1h && last4h <= ema50_4h * 1.005;
 
-      const netDeltaBase = buy5 - sell5;
-      const cond2Passed = takerBuyRatio !== null && (takerBuyRatio >= 1.05 || takerBuyRatio <= 0.95);
+      const isTrap = isLongBias ? rsi1h > 70 || rsi4h > 75 : rsi1h < 30 || rsi4h < 25;
+      const condRsi = isLongBias
+        ? ((rsi1h >= 45 && rsi1h <= 65) || (div1h.bullishDivergence && rsi1h < 68)) && rsi4h <= 70
+        : ((rsi1h >= 35 && rsi1h <= 55) || (div1h.bearishDivergence && rsi1h > 32)) && rsi4h >= 30;
 
-      const vwapAligned = vwap > 0 && ((mssBull && lastClose >= vwap * 0.996) || (mssBear && lastClose <= vwap * 1.004));
-      const cond3Passed = vwapAligned;
+      const condMacd = isLongBias
+        ? macd1h.bullishCross && (macd4h.hist >= macd4h.prevHist || macd4h.hist > 0)
+        : macd1h.bearishCross && (macd4h.hist <= macd4h.prevHist || macd4h.hist < 0);
 
-      const fundingHealthy = fundingRatePct === null || Math.abs(fundingRatePct) < 0.05;
-      const cond4Passed = fundingHealthy;
+      const condVolume = volumeSpike1h >= 1.5;
 
-      const atrHealthy = atrPct >= 0.35 && atrPct <= 6.5;
-      const cond5Passed = atrHealthy;
+      const condSr = currBar && prevBar && prev3Bar
+        ? isLongBias
+          ? (currBar.close > resistance || prevBar.close > resistance) && prev3Bar.close <= resistance * 1.002 ||
+            (Math.min(currBar.low, prevBar.low) <= Math.max(support * 1.008, ema50_1h * 1.005) &&
+              currBar.close > currBar.open &&
+              currBar.close > support)
+          : (currBar.close < support || prevBar.close < support) && prev3Bar.close >= support * 0.998 ||
+            (Math.max(currBar.high, prevBar.high) >= Math.min(resistance * 0.992, ema50_1h * 0.995) &&
+              currBar.close < currBar.open &&
+              currBar.close < resistance)
+        : false;
 
       const confluenceConditions = [
         {
-          name: 'Market Structure Shift (EMA9 / EMA21)',
-          passed: cond1Passed,
-          detail: mssBull
-            ? `Bullish 1H structure (EMA9 $${ema9.toPrecision(5)} > EMA21 $${ema21.toPrecision(5)})`
-            : mssBear
-            ? `Bearish 1H structure (EMA9 $${ema9.toPrecision(5)} < EMA21 $${ema21.toPrecision(5)})`
-            : 'Consolidating near EMA21 equilibrium'
+          name: '1H/4H EMA 50 & EMA 200 Alignment',
+          passed: condEma,
+          detail: isLongBias
+            ? `Price $${lastClose.toPrecision(5)} vs 1H EMA50 $${ema50_1h.toPrecision(5)} / EMA200 $${ema200_1h.toPrecision(5)}`
+            : `Price $${lastClose.toPrecision(5)} below 1H EMA50 $${ema50_1h.toPrecision(5)} / EMA200 $${ema200_1h.toPrecision(5)}`
         },
         {
-          name: 'CVD / Taker Buy-Sell Volume Delta',
-          passed: cond2Passed,
-          detail:
-            takerBuyRatio !== null
-              ? `5m Taker Ratio ${takerBuyRatio.toFixed(2)}x • 5H Net Delta ${netDeltaBase >= 0 ? '+' : ''}${netDeltaBase.toFixed(1)} ${baseAsset}`
-              : 'Live taker volume delta syncing'
+          name: 'RSI Healthy Momentum / Divergence (No OB/OS Trap)',
+          passed: condRsi && !isTrap,
+          detail: `1H RSI(14): ${rsi1h.toFixed(1)} | 4H RSI: ${rsi4h.toFixed(1)} (${isLongBias ? 'Target 45–65' : 'Target 35–55'})`
         },
         {
-          name: '24H Session VWAP Alignment',
-          passed: cond3Passed,
-          detail: `Price vs 24H VWAP ($${vwap.toPrecision(5)}): ${lastClose >= vwap ? 'Above (+' + (((lastClose - vwap) / vwap) * 100).toFixed(2) + '%)' : 'Below (' + (((lastClose - vwap) / vwap) * 100).toFixed(2) + '%)'}`
+          name: '1H MACD Histogram Crossover (+4H Align)',
+          passed: condMacd,
+          detail: `1H Hist ${macd1h.hist.toPrecision(3)} (Prev ${macd1h.prevHist.toPrecision(3)}) • ${
+            isLongBias ? (macd1h.bullishCross ? 'Bullish Cross' : 'No Cross') : macd1h.bearishCross ? 'Bearish Cross' : 'No Cross'
+          }`
         },
         {
-          name: 'Futures Funding Rate & Open Interest',
-          passed: cond4Passed,
-          detail:
-            fundingRatePct !== null
-              ? `Funding ${fundingRatePct >= 0 ? '+' : ''}${fundingRatePct.toFixed(4)}%${openInterestVal !== null ? ` • OI ${Math.round(openInterestVal).toLocaleString()} ${baseAsset}` : ''}`
-              : 'Spot pair (No leveraged funding squeeze risk)'
+          name: '1H Volume Spike (>= 1.5x Average)',
+          passed: condVolume,
+          detail: `1H Vol Ratio: ${volumeSpike1h.toFixed(2)}x avg (Minimum 1.50x required)`
         },
         {
-          name: 'ATR Volatility & Risk Buffer',
-          passed: cond5Passed,
-          detail: `1H ATR(14): ${atrPct.toFixed(2)}% per candle (${atrHealthy ? 'Healthy R:R range' : 'Extreme volatility'})`
+          name: 'Key Support / Resistance Bounce or Breakout',
+          passed: condSr,
+          detail: `1H Support $${support.toPrecision(5)} • Resistance $${resistance.toPrecision(5)}`
         }
       ];
 
       const passedCount = confluenceConditions.filter((c) => c.passed).length;
-      const computedScore = Math.round((passedCount / 5) * 100);
+      const btcBlocked =
+        symbol !== 'BTCUSDT' && ((isLongBias && blockAltcoinLongs) || (!isLongBias && blockAltcoinShorts));
+      const htf4hAligned = isLongBias
+        ? last4h > ema50_4h && rsi4h >= 42 && rsi4h <= 70
+        : last4h < ema50_4h && rsi4h >= 30 && rsi4h <= 58;
+      const isVerifiedInstitutional = !btcBlocked && !isTrap && htf4hAligned && passedCount >= 4;
+      const computedScore = isVerifiedInstitutional
+        ? Math.min(99, (passedCount === 5 ? 92 : 85) + Math.min(4, Math.floor(Math.max(0, volumeSpike1h - 1.5) * 2)))
+        : Math.min(82, 38 + passedCount * 8 + (htf4hAligned ? 6 : 0));
+
       const activeSignalModels = [
-        'Binance 15m/1H/4H Klines Engine',
+        'Binance 1H/4H MTF Engine',
         ...(ai ? ['Gemini 3.5 Flash Lite'] : []),
         'Coinbase Spot Spread Feed'
       ];
@@ -966,15 +1111,22 @@ async function startServer() {
         fundingRatePct: fundingRatePct !== null ? parseFloat(fundingRatePct.toFixed(4)) : null,
         openInterestContracts: openInterestVal,
         btcBullish,
+        btcMacroFilter: {
+          btcClose: btcLast,
+          btcEma50,
+          btcRsi14: parseFloat(btcRsi14.toFixed(1)),
+          blockAltcoinLongs,
+          blockAltcoinShorts
+        },
         atrPct: parseFloat(atrPct.toFixed(2)),
         passedCount,
         confluenceConditions,
         confluenceScore: computedScore,
-        isVerifiedInstitutional: passedCount >= 4,
+        isVerifiedInstitutional,
         dualLlmConsensus: {
-          verified: passedCount >= 4,
+          verified: isVerifiedInstitutional,
           models: activeSignalModels,
-          verdict: `${mssBull ? 'BULLISH' : 'BEARISH'} BIAS (${passedCount}/5 Live Checks Passed)`
+          verdict: `${isLongBias ? 'BULLISH' : 'BEARISH'} 1H/4H BIAS (${passedCount}/5 Met • ${computedScore}%)`
         }
       });
     } catch (err: any) {
@@ -1111,24 +1263,61 @@ async function startServer() {
     return { pairSymbol, price, change24h, high24h, low24h, quoteVol, fmt };
   }
 
-  // ACSB Professional Futures Signal endpoint (strictly live market prices)
+  // ACSB Professional Futures Signal endpoint (strictly live 1H/4H MTF + 1H ATR 2.0x SL & 1:2+ R:R)
   app.post('/api/generate-signal', async (req, res) => {
     try {
       const { coin } = req.body;
       const coinSymbol = (coin || 'BTC').replace(/USDT$/i, '').toUpperCase();
-      const live = await fetchLiveBinanceStats(coinSymbol);
+      const [live, k1h, k4h, btc1h] = await Promise.all([
+        fetchLiveBinanceStats(coinSymbol),
+        fetchBinanceKlinesServer(`${coinSymbol}USDT`, '1h', 250),
+        fetchBinanceKlinesServer(`${coinSymbol}USDT`, '4h', 220),
+        coinSymbol === 'BTC' ? Promise.resolve([]) : fetchBinanceKlinesServer('BTCUSDT', '1h', 220)
+      ]);
       const p = live.price;
       if (!Number.isFinite(p) || p <= 0) {
         return res.status(502).json({ error: 'API Connection Error' });
       }
-      const isLong = live.change24h >= -1.5;
+
+      const closes1h = k1h.map((k) => k.close);
+      const ema50Arr = calcEma(closes1h, 50);
+      const ema200Arr = calcEma(closes1h, Math.min(200, Math.max(1, closes1h.length)));
+      const ema50 = ema50Arr.length ? ema50Arr[ema50Arr.length - 1] : p;
+      const ema200 = ema200Arr.length ? ema200Arr[ema200Arr.length - 1] : p;
+      const rsi1h = calcRsi(closes1h, 14) ?? 50;
+      const closes4h = k4h.map((k) => k.close);
+      const ema50_4hArr = calcEma(closes4h, 50);
+      const ema50_4h = ema50_4hArr.length ? ema50_4hArr[ema50_4hArr.length - 1] : p;
+
+      const atr1h = calcAtr(k1h, 14) || p * 0.012;
+      let isLong = closes1h.length ? p >= ema50 && p >= ema50_4h * 0.995 : live.change24h >= 0;
+
+      // BTC 1H EMA50 & RSI macro check
+      if (coinSymbol !== 'BTC' && btc1h.length >= 50) {
+        const btcCloses = btc1h.map((k) => k.close);
+        const btcLast = btcCloses[btcCloses.length - 1];
+        const btcEma50 = calcEma(btcCloses, 50).pop() ?? btcLast;
+        const btcRsi = calcRsi(btcCloses, 14) ?? 50;
+        if (isLong && btcLast < btcEma50 && btcRsi < 45) isLong = false;
+        if (!isLong && btcLast > btcEma50 && btcRsi > 55) isLong = true;
+      }
+
       const dir = isLong ? 'LONG' : 'SHORT';
-      const entryLow = p * 0.9975;
-      const entryHigh = p * 1.0025;
-      const sl = isLong ? p * 0.982 : p * 1.018;
-      const tMoves = [0.0075, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
-      const tPrices = tMoves.map(m => (isLong ? p * (1 + m) : p * (1 - m)));
-      const tRois = tMoves.map(m => (m * 20 * 100).toFixed(1));
+      const entryLow = p * 0.998;
+      const entryHigh = p * 1.002;
+      const sl = isLong ? Math.max(p * 0.5, p - 2.0 * atr1h) : p + 2.0 * atr1h;
+      const slPct = (Math.abs(p - sl) / p) * 100;
+      const leverageNum = slPct > 3.5 ? 10 : slPct > 2.2 ? 15 : 20;
+
+      const atrMults = [1.5, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0, 11.0];
+      const tPrices = atrMults.map((m) =>
+        Math.max(p * 0.05, isLong ? p + atr1h * m : p - atr1h * m)
+      );
+      const tRois = tPrices.map((tp) => ((Math.abs(tp - p) / p) * leverageNum * 100).toFixed(1));
+      const slRoiStr = (slPct * leverageNum).toFixed(1);
+      const rrTp3 = ((Math.abs(tPrices[2] - p) / Math.max(1e-9, Math.abs(p - sl))) || 2.0).toFixed(2);
+      const riskUsd = ((50 * leverageNum * slPct) / 100).toFixed(2);
+      const setupScore = (isLong ? p > ema50 && p > ema200 && rsi1h >= 45 && rsi1h <= 65 : p < ema50 && p < ema200 && rsi1h >= 35 && rsi1h <= 55) ? 90 : 85;
 
       const signalTemplate = `━━━━━━━━━━━━━━━━━━
 
@@ -1138,22 +1327,22 @@ async function startServer() {
 
 𝓓𝓲𝓻𝓮𝓬𝓽𝓲𝓸𝓷 : ${dir}
 
-⚡ Leverage : Cross 20x
+⚡ Leverage : Cross ${leverageNum}x (1H/4H MTF)
 
 ★ Entry : ${live.fmt(entryLow)} - ${live.fmt(entryHigh)} ★
 
-🔥 Stoploss : ${live.fmt(sl)}
-(-1.8% | -36.0% ROI)
+🔥 Stoploss : ${live.fmt(sl)} (2.0x 1H ATR)
+(-${slPct.toFixed(1)}% | -${slRoiStr}% ROI)
 
 ミ★ SCALPING ★彡
 
-🎯 Target 1 - ${live.fmt(tPrices[0])}
+🎯 Target 1 - ${live.fmt(tPrices[0])} (1.5x ATR)
 (+${tRois[0]}% ROI)
 
-🎯 Target 2 - ${live.fmt(tPrices[1])}
+🎯 Target 2 - ${live.fmt(tPrices[1])} (3.0x ATR)
 (+${tRois[1]}% ROI)
 
-🎯 Target 3 - ${live.fmt(tPrices[2])}
+🎯 Target 3 - ${live.fmt(tPrices[2])} (4.0x ATR)
 (+${tRois[2]}% ROI)
 
 ミ★ DAY TRADING ★彡
@@ -1176,15 +1365,15 @@ async function startServer() {
 (+${tRois[7]}% ROI)
 
 💼 Margin : $50.00
-(Risk $18.00 / 1.8%)
+(Risk $${riskUsd} / ${slPct.toFixed(1)}%)
 
-📊 Position Size : $1,000.00 (1.8% SL)
+📊 Position Size : $${(50 * leverageNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${slPct.toFixed(1)}% SL)
 
-🎯 Risk / Reward (TP3) : 1:1.39
+🎯 Risk / Reward (TP3) : 1:${rrTp3}
 
-📊 Signal Score : 88/100
+📊 Signal Score : ${setupScore}/100
 
-🏦 Smart Money : ${isLong ? 'Bullish' : 'Bearish'}
+🏦 Smart Money : ${isLong ? 'Bullish' : 'Bearish'} (1H RSI ${rsi1h.toFixed(1)})
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -1199,7 +1388,7 @@ async function startServer() {
       try {
         const response = await ai.models.generateContent({
           model: 'gemini-3.5-flash-lite',
-          contents: `You are ACSB (Amtola Crypto Signal Bot). Using the REAL-TIME Binance price $${live.fmt(p)} (24h change: ${live.change24h.toFixed(2)}%) for ${live.pairSymbol}, generate a professional crypto futures trading signal in ACSB format with 8 Take Profits (Scalping 1-3, Day Trading 4-6, Swing 7-8) anchored strictly around $${live.fmt(p)}.`
+          contents: `You are ACSB (Amtola Crypto Signal Bot). Using the REAL-TIME Binance price $${live.fmt(p)} (1H ATR: $${live.fmt(atr1h)}, 2.0x ATR Stop Loss: $${live.fmt(sl)}, TP1 1.5x ATR: $${live.fmt(tPrices[0])}, TP2 3.0x ATR: $${live.fmt(tPrices[1])}, TP3 4.0x ATR: $${live.fmt(tPrices[2])}, Direction: ${dir}), format a clean ACSB futures signal anchored strictly to those exact real-time ATR levels.`
         });
         return res.json({ signal: response.text || signalTemplate });
       } catch {
@@ -1211,20 +1400,33 @@ async function startServer() {
     }
   });
 
-  // AI Institutional Crypto Analytics endpoint (strictly live market prices)
+  // AI Institutional Crypto Analytics endpoint (strictly live 1H/4H & ATR levels)
   app.post('/api/ai-analyze', async (req, res) => {
     try {
       const { prompt, coin, timeframe } = req.body;
-      const live = await fetchLiveBinanceStats(coin || 'BTCUSDT');
+      const targetCoin = (coin || 'BTCUSDT').toUpperCase();
+      const [live, k1h] = await Promise.all([
+        fetchLiveBinanceStats(targetCoin),
+        fetchBinanceKlinesServer(targetCoin.endsWith('USDT') ? targetCoin : `${targetCoin}USDT`, '1h', 250)
+      ]);
       const p = live.price;
       if (!Number.isFinite(p) || p <= 0) {
         return res.status(502).json({ error: 'API Connection Error' });
       }
       const currentPrice = `$${live.fmt(p)}`;
-      const isBull = live.change24h >= 0;
+      const closes1h = k1h.map((k) => k.close);
+      const ema50 = calcEma(closes1h, 50).pop() ?? p;
+      const rsi1h = calcRsi(closes1h, 14) ?? 50;
+      const atr1h = calcAtr(k1h, 14) || p * 0.012;
+      const isBull = closes1h.length ? p >= ema50 : live.change24h >= 0;
+
+      const slPrice = isBull ? Math.max(p * 0.5, p - 2.0 * atr1h) : p + 2.0 * atr1h;
+      const tp1Price = Math.max(p * 0.05, isBull ? p + 1.5 * atr1h : p - 1.5 * atr1h);
+      const tp2Price = Math.max(p * 0.05, isBull ? p + 3.0 * atr1h : p - 3.0 * atr1h);
+      const tp3Price = Math.max(p * 0.05, isBull ? p + 4.0 * atr1h : p - 4.0 * atr1h);
 
       const templateResponse = `━━━━━━━━━━━━━━━━━━
-📊 COIN ANALYTICS (LIVE BINANCE)
+📊 COIN ANALYTICS (1H/4H MTF + ATR)
 ━━━━━━━━━━━━━━━━━━
 
 Coin:
@@ -1236,45 +1438,31 @@ ${currentPrice} (${live.change24h >= 0 ? '+' : ''}${live.change24h.toFixed(2)}% 
 24H Range:
 $${live.fmt(live.low24h)} — $${live.fmt(live.high24h)}
 
-Trend:
-${isBull ? 'Bullish' : 'Bearish'}
+1H Structure:
+${isBull ? 'Bullish' : 'Bearish'} (EMA50: $${live.fmt(ema50)} | RSI14: ${rsi1h.toFixed(1)} | 1H ATR: $${live.fmt(atr1h)})
 
 ━━━━━━━━━━━━━━━━━━
 
-Key Levels (Calculated from Live Price)
-
-Support:
-S1: $${live.fmt(p * 0.985)}
-S2: $${live.fmt(p * 0.968)}
-S3: $${live.fmt(p * 0.945)}
-
-Resistance:
-R1: $${live.fmt(p * 1.018)}
-R2: $${live.fmt(p * 1.036)}
-R3: $${live.fmt(p * 1.065)}
-
-━━━━━━━━━━━━━━━━━━
-
-Trade Setup (20x Reference)
+ATR Risk Levels (Calculated from 1H ATR)
 
 Entry:
-$${live.fmt(p * 0.9975)} - $${live.fmt(p * 1.0025)}
+$${live.fmt(p * 0.998)} - $${live.fmt(p * 1.002)}
 
-Stop Loss:
-$${live.fmt(isBull ? p * 0.982 : p * 1.018)}
+Stop Loss (2.0x ATR):
+$${live.fmt(slPrice)}
 
-Take Profit 1:
-$${live.fmt(isBull ? p * 1.012 : p * 0.988)}
+Take Profit 1 (1.5x ATR):
+$${live.fmt(tp1Price)}
 
-Take Profit 2:
-$${live.fmt(isBull ? p * 1.028 : p * 0.972)}
+Take Profit 2 (3.0x ATR):
+$${live.fmt(tp2Price)}
 
-Take Profit 3:
-$${live.fmt(isBull ? p * 1.05 : p * 0.95)}
+Take Profit 3 (4.0x ATR • 1:2 R:R):
+$${live.fmt(tp3Price)}
 
 ━━━━━━━━━━━━━━━━━━
 
-⚠ This analysis uses real-time Binance public ticker data and is for educational purposes only.`;
+⚠ This analysis uses real-time Binance 1H/4H public kline data and is for educational purposes only.`;
 
       if (!ai) {
         return res.json({ analysis: templateResponse, live });
@@ -1283,7 +1471,7 @@ $${live.fmt(isBull ? p * 1.05 : p * 0.95)}
       try {
         const response = await ai.models.generateContent({
           model: 'gemini-3.5-flash-lite',
-          contents: `You are AmtolaWhale Analytics AI. Analyze ${live.pairSymbol} on ${timeframe || '4H'} using strictly its REAL-TIME Binance price ${currentPrice} (24h change: ${live.change24h.toFixed(2)}%, 24h Low: $${live.fmt(live.low24h)}, 24h High: $${live.fmt(live.high24h)}). Do NOT invent or assume any other price. User prompt: ${prompt || 'Full analysis'}`
+          contents: `You are AmtolaWhale Analytics AI. Analyze ${live.pairSymbol} on ${timeframe || '1H / 4H'} using strictly its REAL-TIME Binance price ${currentPrice} (1H EMA50: $${live.fmt(ema50)}, 1H RSI14: ${rsi1h.toFixed(1)}, 1H ATR: $${live.fmt(atr1h)}, SL 2.0x ATR: $${live.fmt(slPrice)}, TP1 1.5x ATR: $${live.fmt(tp1Price)}, TP2 3.0x ATR: $${live.fmt(tp2Price)}, TP3 4.0x ATR: $${live.fmt(tp3Price)}). Do NOT invent prices. User prompt: ${prompt || 'Full analysis'}`
         });
 
         return res.json({

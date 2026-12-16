@@ -23,7 +23,9 @@ import {
   requestNotificationPermissionAndRegisterFcm,
   sendTestMobileNotification,
   getPriceAlerts,
-  savePriceAlerts
+  savePriceAlerts,
+  getSavedFcmToken,
+  saveFcmTokenToFirestore
 } from '../services/notifications';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 
@@ -68,13 +70,19 @@ export const NotificationsScreen: React.FC<NotifProps> = ({ setCurrentScreen }) 
 
   const handleTogglePush = async () => {
     if (!pushEnabled || permission !== 'granted') {
-      const res = await requestNotificationPermissionAndRegisterFcm();
+      const res = await requestNotificationPermissionAndRegisterFcm(undefined, {
+        forceSyncFirestore: true
+      });
       setPermission(res.permission);
       setPushEnabled(res.permission === 'granted');
       setStatusMessage(res.message);
     } else {
       setPushNotificationsEnabled(false);
       setPushEnabled(false);
+      const existingToken = getSavedFcmToken();
+      if (existingToken) {
+        void saveFcmTokenToFirestore(existingToken, { force: true, enabled: false });
+      }
       setStatusMessage('Mobile push alerts paused.');
     }
   };

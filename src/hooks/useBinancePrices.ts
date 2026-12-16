@@ -105,6 +105,33 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   const wsRef = useRef<WebSocket | null>(null);
   const wsEndpointIdxRef = useRef<number>(0);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingWsTicksRef = useRef<Record<string, { price: number; ts: number }>>({});
+  const wsFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isConnectedRef = useRef(false);
+  const pollErrorRef = useRef<string | null>(null);
+
+  const markConnectionHealthy = useCallback((now: number) => {
+    setLastTickTime(now);
+    if (!isConnectedRef.current) {
+      isConnectedRef.current = true;
+      setIsConnected(true);
+    }
+    if (pollErrorRef.current !== null) {
+      pollErrorRef.current = null;
+      setPollError(null);
+    }
+  }, []);
+
+  const markConnectionError = useCallback(() => {
+    if (pollErrorRef.current !== 'API Connection Error') {
+      pollErrorRef.current = 'API Connection Error';
+      setPollError('API Connection Error');
+    }
+    if (isConnectedRef.current) {
+      isConnectedRef.current = false;
+      setIsConnected(false);
+    }
+  }, []);
 
   const normalizeSymbol = useCallback((sym: string): string => {
     return sym.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -118,36 +145,49 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     return `$${quoteVol.toFixed(0)}`;
   }, []);
 
-  // Update single symbol state (used by real-time WebSocket trade ticks)
-  const updatePriceData = useCallback((symbol: string, rawPrice: number, change24h?: number, high?: number, low?: number, source: PriceSource = 'WebSocket') => {
-    const norm = normalizeSymbol(symbol);
-    const finalPrice = calibrateToRealMarket(norm, rawPrice);
+  const flushPendingWsTicks = useCallback(() => {
+    wsFlushTimerRef.current = null;
+    const queued = pendingWsTicksRef.current;
+    const entries = Object.entries(queued);
+    if (entries.length === 0) return;
+    pendingWsTicksRef.current = {};
+    const now = Date.now();
 
     setPrices(prev => {
-      const current = prev[norm];
-      const oldPrice = current ? current.price : finalPrice;
-      const tick: 'up' | 'down' | 'none' = finalPrice > oldPrice ? 'up' : finalPrice < oldPrice ? 'down' : 'none';
+      const next = { ...prev };
+      entries.forEach(([norm, { price: rawPrice, ts }]) => {
+        const finalPrice = calibrateToRealMarket(norm, rawPrice);
+        const current = prev[norm];
+        const oldPrice = current ? current.price : finalPrice;
+        const tick: 'up' | 'down' | 'none' =
+          finalPrice > oldPrice ? 'up' : finalPrice < oldPrice ? 'down' : 'none';
 
-      return {
-        ...prev,
-        [norm]: {
+        next[norm] = {
           symbol: norm,
           price: finalPrice,
           rawApiPrice: rawPrice,
-          change24h: change24h !== undefined ? change24h : (current ? current.change24h : 0),
-          high24h: high ? calibrateToRealMarket(norm, high) : (current && current.high24h > 0 ? Math.max(current.high24h, finalPrice) : finalPrice),
-          low24h: low ? calibrateToRealMarket(norm, low) : (current && current.low24h > 0 ? Math.min(current.low24h, finalPrice) : finalPrice),
+          change24h: current ? current.change24h : 0,
+          high24h: current && current.high24h > 0 ? Math.max(current.high24h, finalPrice) : finalPrice,
+          low24h: current && current.low24h > 0 ? Math.min(current.low24h, finalPrice) : finalPrice,
           volume24h: current ? current.volume24h : '--',
           tickDirection: tick,
-          lastUpdated: Date.now(),
-          source
-        }
-      };
+          lastUpdated: ts,
+          source: 'WebSocket'
+        };
+      });
+      return next;
     });
-    setLastTickTime(Date.now());
-    setIsConnected(true);
-    setPollError(null);
-  }, [normalizeSymbol]);
+    markConnectionHealthy(now);
+  }, [markConnectionHealthy]);
+
+  const queueWsPriceTick = useCallback((symbol: string, rawPrice: number) => {
+    const norm = normalizeSymbol(symbol);
+    if (!norm) return;
+    pendingWsTicksRef.current[norm] = { price: rawPrice, ts: Date.now() };
+    if (!wsFlushTimerRef.current) {
+      wsFlushTimerRef.current = setTimeout(flushPendingWsTicks, 400);
+    }
+  }, [normalizeSymbol, flushPendingWsTicks]);
 
   // Batch update multiple symbol prices in one React render pass
   const batchUpdatePrices = useCallback((items: Array<{ symbol: string; rawPrice: number }>, source: PriceSource = 'REST') => {
@@ -178,10 +218,8 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       });
       return next;
     });
-    setLastTickTime(now);
-    setIsConnected(true);
-    setPollError(null);
-  }, [normalizeSymbol]);
+    markConnectionHealthy(now);
+  }, [normalizeSymbol, markConnectionHealthy]);
 
   // Batch update full 24hr stats (real price, change24h, high24h, low24h, quoteVolume)
   const batchUpdate24hrStats = useCallback((items: Array<{
@@ -223,10 +261,8 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       });
       return next;
     });
-    setLastTickTime(now);
-    setIsConnected(true);
-    setPollError(null);
-  }, [normalizeSymbol, formatVolumeUsd]);
+    markConnectionHealthy(now);
+  }, [normalizeSymbol, formatVolumeUsd, markConnectionHealthy]);
 
   // Helper: fetch CORS-friendly CoinGecko market + simple price data for tracked symbols
   const fetchCoinGeckoBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
@@ -502,13 +538,11 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       if (await fetchOkxBackup(false)) return;
       if (await fetchCoinPaprikaBackup(false)) return;
 
-      setPollError('API Connection Error');
-      setIsConnected(false);
+      markConnectionError();
     } catch {
-      setPollError('API Connection Error');
-      setIsConnected(false);
+      markConnectionError();
     }
-  }, [symbols, batchUpdatePrices, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup]);
+  }, [symbols, batchUpdatePrices, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup, markConnectionError]);
 
   // Fetch 24hr stats (real 24h % change, high, low, volume) from Binance or CORS-friendly public backups
   const fetchBinance24hrStats = useCallback(async () => {
@@ -599,8 +633,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
         ws.onopen = () => {
           if (!isMounted) return;
           setIsWebSocketActive(true);
-          setIsConnected(true);
-          setPollError(null);
+          markConnectionHealthy(Date.now());
         };
 
         ws.onmessage = (event) => {
@@ -611,7 +644,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
             const sym = d?.s;
             const p = parseFloat(d?.p);
             if (sym && !isNaN(p) && p > 0) {
-              updatePriceData(sym, p, undefined, undefined, undefined, 'WebSocket');
+              queueWsPriceTick(sym, p);
             }
           } catch (err) {
             console.error('Error parsing Binance WS message:', err);
@@ -655,12 +688,17 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
+      if (wsFlushTimerRef.current) {
+        clearTimeout(wsFlushTimerRef.current);
+        wsFlushTimerRef.current = null;
+      }
+      pendingWsTicksRef.current = {};
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [symbols, fetchBinanceRestPrices, fetchBinance24hrStats, updatePriceData]);
+  }, [symbols, fetchBinanceRestPrices, fetchBinance24hrStats, queueWsPriceTick, markConnectionHealthy]);
 
   const getLivePrice = useCallback((coinOrPair: string): number => {
     let norm = normalizeSymbol(coinOrPair);

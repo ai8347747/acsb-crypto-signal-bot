@@ -13,6 +13,7 @@ export type ScreenType =
   | 'analytics'
   | 'portfolio'
   | 'journal'
+  | 'history'
   | 'vip'
   | 'payment'
   | 'telegram'

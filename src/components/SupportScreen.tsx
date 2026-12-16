@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Headphones, MessageSquare, Send, ChevronDown, ChevronUp } from 'lucide-react';
+import { Headphones, MessageSquare, Send, ChevronDown, ChevronUp, ArrowLeft } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync } from '../context/SignalSyncContext';
+import { TOP_50_SCANNED_COINS } from '../data/scannerData';
 
 interface SupportProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -13,8 +14,8 @@ const LIVE_FAQ_ITEMS = [
     a: 'All prices, 1m historical candle backfills, and real-time EP/TP/SL tracking stream strictly from the public Binance API and WebSocket feed with zero hardcoded or mock prices.'
   },
   {
-    q: 'Why does a coin require 80%+ confluence to generate a signal?',
-    a: 'ACSB enforces multi-condition institutional confluence across market structure, taker volume delta, 24h VWAP alignment, funding rate/open interest checks, and ATR risk buffers before publishing.'
+    q: 'Why does a coin require 85%+ confluence and 1H/4H alignment to generate a signal?',
+    a: 'ACSB prioritizes institutional quality over quantity: signals require 1H/4H trend alignment, BTC 1H EMA50/RSI macro filtering, at least 4 of 5 strict confluence checks (EMA 50/200, healthy RSI/divergence without OB/OS traps, MACD crossover, >=1.5x volume spike, S/R bounce/breakout), a 2.0x 1H ATR stop-loss with >=1:2 R:R, and a strict cap of 10 active setups.'
   },
   {
     q: 'How do Telegram instant signal & TP/SL alerts work?',
@@ -50,10 +51,16 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
     setSending(true);
 
     try {
+      const upper = msg.toUpperCase();
+      const matched = TOP_50_SCANNED_COINS.find(
+        c => new RegExp(`\\b${c.symbol.toUpperCase()}(?:USDT)?\\b`).test(upper) || upper.includes(c.name.toUpperCase())
+      );
+      const targetCoin = matched ? `${matched.symbol.toUpperCase()}USDT` : 'BTCUSDT';
+
       const res = await fetch('/api/ai-analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: msg, coin: 'BTCUSDT', timeframe: '1H' })
+        body: JSON.stringify({ prompt: msg, coin: targetCoin, timeframe: '1H' })
       });
       if (!res.ok) {
         throw new Error('API Connection Error');
@@ -85,11 +92,21 @@ export const SupportScreen: React.FC<SupportProps> = ({ setCurrentScreen }) => {
     <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto">
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-xl font-extrabold flex items-center gap-2">
-            <Headphones className="w-6 h-6 text-purple-400" /> Support Center
-          </h1>
-          <p className="text-xs text-[#94A3B8]">Live AI Help Desk & Platform FAQs</p>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('home')}
+            className="w-10 h-10 rounded-2xl bg-[#111827] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
+            title="Back to Home"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-xl font-extrabold flex items-center gap-2">
+              <Headphones className="w-6 h-6 text-purple-400" /> Support Center
+            </h1>
+            <p className="text-xs text-[#94A3B8]">Live AI Help Desk & Platform FAQs</p>
+          </div>
         </div>
       </div>
 

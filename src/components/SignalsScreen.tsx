@@ -32,8 +32,8 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   // State toggle:
-  // State A: No coins >= 80% (Empty state with radar/scanner animation)
-  // State B: Coins >= 80% meet threshold (Formatted signal cards, automatically synced to Portfolio)
+  // State A: No coins >= 85% (Empty state with radar/scanner animation)
+  // State B: Coins >= 85% meet threshold (Formatted signal cards, automatically synced to Portfolio)
   const [simulationMode, setSimulationMode] = useState<'ACTIVE' | 'STANDBY'>('ACTIVE');
   const [filter, setFilter] = useState<'All' | 'LONG' | 'SHORT'>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -137,7 +137,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
             </h1>
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
-          <p className="text-xs text-[#94A3B8]">Strict ≥80% Institutional Confluence • Auto-Synced Live</p>
+          <p className="text-xs text-[#94A3B8]">Strict ≥85% (1H/4H MTF) • Max 10 Active Setups</p>
         </div>
         <button
           onClick={() => setCurrentScreen('portfolio')}
@@ -213,7 +213,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
       <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl p-2.5 mb-3.5 backdrop-blur-md shadow-xl z-10 relative">
         <div className="flex items-center justify-between mb-1.5 text-[10px] text-[#94A3B8]">
           <span className="font-semibold text-slate-300">Scanner Threshold Controller</span>
-          <span className="text-emerald-400 font-mono font-bold">Strict Rule: ≥80% Institutional Confluence</span>
+          <span className="text-emerald-400 font-mono font-bold">Strict Rule: ≥85% • 1H/4H MTF</span>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -226,7 +226,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
             }`}
           >
             <Zap className="w-3.5 h-3.5 text-emerald-300" />
-            <span>State B: Verified (≥80%)</span>
+            <span>State B: Verified (≥85%)</span>
           </button>
 
           <button
@@ -238,7 +238,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
             }`}
           >
             <Radar className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-            <span>State A: Radar (&lt;80%)</span>
+            <span>State A: Radar (&lt;85%)</span>
           </button>
         </div>
       </div>
@@ -265,17 +265,17 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
               : 'No High-Confidence Signals Currently.'}
           </h2>
           <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
-            Waiting for High-Accuracy 80%+ Confluence Setup...
+            Waiting for High-Accuracy 85%+ 1H/4H Setup...
           </p>
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
               <span>● Source: data/signals-state.json</span>
-              <span className="text-emerald-400">Rule: Strict ≥80% Confluence</span>
+              <span className="text-emerald-400">Rule: ≥85% (Max 10 Active)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Institutional Filter:</span>
-              <span className="text-emerald-400 font-bold">4 of 5 Conditions Required</span>
+              <span className="text-emerald-400 font-bold">4+/5 Confluence • 2.0x ATR SL</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>GitHub Bot Schedule:</span>
@@ -377,14 +377,14 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
                   </div>
 
                   {/* Verified Institutional Confluence Badge */}
-                  {syncedSig.score >= 80 && (
+                  {syncedSig.score >= 85 && (
                     <div className="flex items-center justify-between bg-gradient-to-r from-emerald-500/15 to-blue-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-1.5 mb-2.5 text-[10px] font-mono">
                       <span className="text-emerald-300 font-bold flex items-center gap-1.5">
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Verified Institutional Confluence ({syncedSig.score}%)</span>
+                        <span>Verified 1H/4H Confluence ({syncedSig.score}%)</span>
                       </span>
                       <span className="text-[9px] bg-emerald-500 text-slate-950 font-black px-1.5 py-0.5 rounded">
-                        4/5 CONFLUENCE PASS
+                        4+/5 PASS • 2x ATR
                       </span>
                     </div>
                   )}
@@ -608,7 +608,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
                           timeframe: syncedSig.timeframe || '1H',
                           status: 'ACTIVE',
                           exchange: sig.exchange || 'Binance',
-                          createdAt: 'Just now'
+                          createdAt: elapsedStr
                         });
                       }
                       setCurrentScreen('signal-detail');

@@ -11,6 +11,7 @@ import { AiAnalysisScreen } from './components/AiAnalysisScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { PortfolioScreen } from './components/PortfolioScreen';
 import { TradingJournalScreen } from './components/TradingJournalScreen';
+import { HistoryScreen } from './components/HistoryScreen';
 import { VipSubscriptionScreen } from './components/VipSubscriptionScreen';
 import { PaymentScreen } from './components/PaymentScreen';
 import { TelegramScreen } from './components/TelegramScreen';
@@ -88,6 +89,12 @@ function AppContent() {
           {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'portfolio' && <PortfolioScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'journal' && <TradingJournalScreen setCurrentScreen={setCurrentScreen} />}
+          {currentScreen === 'history' && (
+            <HistoryScreen
+              setCurrentScreen={setCurrentScreen}
+              setSelectedSignal={setSelectedSignal}
+            />
+          )}
           {currentScreen === 'vip' && <VipSubscriptionScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'payment' && <PaymentScreen setCurrentScreen={setCurrentScreen} />}
           {currentScreen === 'telegram' && <TelegramScreen setCurrentScreen={setCurrentScreen} />}

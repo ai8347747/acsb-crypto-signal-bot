@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CreditCard, CheckCircle2, ArrowRight } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { CreditCard, CheckCircle2, ArrowRight, ArrowLeft } from 'lucide-react';
 import { ScreenType } from '../types';
 
 interface PaymentProps {
@@ -9,10 +9,22 @@ interface PaymentProps {
 export const PaymentScreen: React.FC<PaymentProps> = ({ setCurrentScreen }) => {
   const [method, setMethod] = useState<'binance' | 'stripe' | 'bkash' | 'nagad'>('binance');
   const [success, setSuccess] = useState(false);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   const handlePay = () => {
     setSuccess(true);
-    setTimeout(() => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+    }
+    redirectTimerRef.current = setTimeout(() => {
       setCurrentScreen('home');
     }, 2000);
   };
@@ -21,11 +33,21 @@ export const PaymentScreen: React.FC<PaymentProps> = ({ setCurrentScreen }) => {
     <div className="min-h-screen bg-[#0B1120] text-white pb-24 px-4 pt-6 max-w-md mx-auto">
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
-        <div>
-          <h1 className="text-xl font-extrabold flex items-center gap-2">
-            <CreditCard className="w-6 h-6 text-blue-400" /> Secure Payment
-          </h1>
-          <p className="text-xs text-[#94A3B8]">Choose your preferred payment gateway</p>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('vip')}
+            className="w-10 h-10 rounded-2xl bg-[#111827] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
+            title="Back to VIP Plans"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-xl font-extrabold flex items-center gap-2">
+              <CreditCard className="w-6 h-6 text-blue-400" /> Secure Payment
+            </h1>
+            <p className="text-xs text-[#94A3B8]">Choose your preferred payment gateway</p>
+          </div>
         </div>
       </div>
 

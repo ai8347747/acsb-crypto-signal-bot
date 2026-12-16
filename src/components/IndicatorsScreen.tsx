@@ -1,96 +1,232 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  ArrowLeft, Search, Bell, Activity, Layers, Flame, Cpu, BarChart3,
-  Waves, Radio, Sliders, ShieldCheck, TrendingUp, Zap, Target, LineChart, Globe, Newspaper, DollarSign, Pickaxe, History, Eye, Users, Sparkles, ChevronDown, ChevronUp, Database, Code, ShieldAlert, X, RefreshCw
+  ArrowLeft,
+  Search,
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  AlertTriangle,
+  Sparkles,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders
 } from 'lucide-react';
 import { ScreenType } from '../types';
-import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
+import {
+  IndicatorConfig,
+  IndicatorId,
+  IndicatorUiGroup,
+  IndicatorFilterTag,
+  IndicatorSparkline,
+  KlineBar,
+  AutoTuneLogEntry,
+  loadLocalIndicatorState,
+  loadIndicatorStateFromFirestore,
+  saveIndicatorStateToFirestore,
+  computeIndicatorTelemetryFromKlines,
+  computeConfluenceConfidence,
+  computePerIndicatorPerformance,
+  buildFailedSignalPostMortems,
+  autoTuneIndicator
+} from '../services/indicatorEngine';
+import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 
 interface InstitutionalTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
-interface LiveFeedsPayload {
-  symbol: string;
-  updatedAt: string;
-  lastClose: number;
-  technicals: {
-    rsi14: number | null;
-    stochRsiK: number | null;
-    macdHist: number;
-    adx14: number | null;
-    atr14: number;
-    atrPct: number | null;
-    ema20: number;
-    ema50: number;
-    sma20: number;
-    bbUpper: number;
-    bbLower: number;
-    vwap: number;
-    vwapStd1Upper: number;
-    vwapStd1Lower: number;
-    vwapStd2Upper: number;
-    vwapStd2Lower: number;
-    swingHigh: number;
-    swingLow: number;
-    fib618: number;
-    fib500: number;
-    fib382: number;
-    pivotP: number;
-    pivotR1: number;
-    pivotS1: number;
-    takerBuyPct: number | null;
-  };
-  orderbook: {
-    bidVolUsd: number;
-    askVolUsd: number;
-    bidPct: number | null;
-    spreadBps: number;
-    topBidWall: { price: number; usd: number };
-    topAskWall: { price: number; usd: number };
-  };
-  derivatives: {
-    fundingRatePct: number | null;
-    openInterestContracts: number | null;
-  };
-  macro: {
-    fearGreed: { value: number; label: string } | null;
-    mempoolFees: { fastestFee: number; halfHourFee: number; hourFee: number } | null;
-    deribitOptions: { putCallRatio: number; totalOiBtc: number; avgIvPct: number } | null;
-    totalDeFiTvlUsd: number | null;
-  };
-}
+type FilterChip = 'All' | 'Top Performers' | IndicatorFilterTag;
+
+const FILTER_CHIPS: FilterChip[] = [
+  'All',
+  'Top Performers',
+  'Trend',
+  'Oscillators',
+  'Orderflow',
+  'SMC',
+  'AI Suite'
+];
+
+const UI_GROUPS: IndicatorUiGroup[] = [
+  'TREND & MOVING AVERAGES',
+  'VOLUME & ORDERFLOW',
+  'SMC & AI CONFLUENCE'
+];
 
 const MONITORED_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'SUIUSDT'];
 
-export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurrentScreen }) => {
-  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
-  const [allCollapsed, setAllCollapsed] = useState(false);
-  const [selectedIndicator, setSelectedIndicator] = useState<any | null>(null);
-  const [activeSymbol, setActiveSymbol] = useState<string>('BTCUSDT');
-  const [showSearch, setShowSearch] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [liveFeeds, setLiveFeeds] = useState<LiveFeedsPayload | null>(null);
-  const [loadingFeeds, setLoadingFeeds] = useState(false);
-  const [feedsError, setFeedsError] = useState(false);
-  const [analysisNote, setAnalysisNote] = useState<string | null>(null);
-  const { getLivePrice, pollError, isConnected, isWebSocketActive } = useSignalSync();
-  const hasFeedError = Boolean((pollError && !isConnected && !isWebSocketActive) || feedsError);
+function parseKlines(raw: unknown): KlineBar[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((r: (string | number)[]) => ({
+    openTime: Number(r[0]),
+    open: parseFloat(String(r[1])),
+    high: parseFloat(String(r[2])),
+    low: parseFloat(String(r[3])),
+    close: parseFloat(String(r[4])),
+    volume: parseFloat(String(r[5])),
+    takerBuyBaseVol: parseFloat(String(r[9] || 0))
+  }));
+}
 
-  const fetchLiveFeeds = useCallback(async (sym: string) => {
+function getLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function buildPolylinePoints(values: number[], width: number, height: number): string {
+  if (!values || values.length < 2) return `0,${height / 2} ${width},${height / 2}`;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  return values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * width;
+      const y = height - 3 - ((v - min) / span) * (height - 6);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
+const MiniSparkline: React.FC<{
+  sparkline?: IndicatorSparkline;
+  paused: boolean;
+}> = ({ sparkline, paused }) => {
+  const w = 52;
+  const h = 26;
+  const p1 = sparkline?.primary?.length ? sparkline.primary : [48, 52, 49, 55, 53, 58, 57, 62];
+  const p2 = sparkline?.secondary?.length ? sparkline.secondary : [50, 50, 51, 51, 52, 52, 53, 53];
+  const all = [...p1, ...p2];
+  const min = Math.min(...all);
+  const max = Math.max(...all);
+  const span = max - min || 1;
+
+  const toPts = (arr: number[]) =>
+    arr
+      .map((v, i) => {
+        const x = (i / Math.max(1, arr.length - 1)) * w;
+        const y = h - 3 - ((v - min) / span) * (h - 6);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(' ');
+
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible">
+      <polyline
+        fill="none"
+        stroke={paused ? '#475569' : '#F43F5E'}
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={toPts(p2)}
+        opacity={0.8}
+      />
+      <polyline
+        fill="none"
+        stroke={paused ? '#64748B' : '#10B981'}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={toPts(p1)}
+      />
+    </svg>
+  );
+};
+
+export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurrentScreen }) => {
+  const {
+    syncedSignals,
+    closedSignals,
+    getLivePrice,
+    pollError,
+    isConnected,
+    isWebSocketActive
+  } = useSignalSync();
+
+  const initialPersisted = useMemo(() => loadLocalIndicatorState(), []);
+  const [indicators, setIndicators] = useState<IndicatorConfig[]>(initialPersisted.indicators);
+  const [autoTuneLogs, setAutoTuneLogs] = useState<AutoTuneLogEntry[]>(initialPersisted.autoTuneLogs);
+  const [regimeAutoPauseEnabled, setRegimeAutoPauseEnabled] = useState<boolean>(
+    initialPersisted.regimeAutoPauseEnabled
+  );
+
+  const [activeSymbol, setActiveSymbol] = useState<string>('BTCUSDT');
+  const [selectedChip, setSelectedChip] = useState<FilterChip>('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [expandedFailures, setExpandedFailures] = useState<Record<string, boolean>>({});
+  const [selectedDetailId, setSelectedDetailId] = useState<IndicatorId | null>(null);
+  const [showGuardsDrawer, setShowGuardsDrawer] = useState<boolean>(false);
+  const [tuneFeedback, setTuneFeedback] = useState<string | null>(null);
+
+  // Live Market Scanner State
+  const [klines, setKlines] = useState<KlineBar[]>([]);
+  const [btc5mMovePct, setBtc5mMovePct] = useState<number>(0);
+  const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
+  const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
+  const [feedsError, setFeedsError] = useState<boolean>(false);
+
+  // Hydrate persisted indicator settings from Firestore once on mount
+  useEffect(() => {
+    let active = true;
+    loadIndicatorStateFromFirestore().then((remote) => {
+      if (!active || !remote) return;
+      setIndicators(remote.indicators);
+      setAutoTuneLogs(remote.autoTuneLogs);
+      setRegimeAutoPauseEnabled(remote.regimeAutoPauseEnabled);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const persistEngineState = useCallback(
+    (nextIndicators: IndicatorConfig[], nextLogs: AutoTuneLogEntry[], nextRegimePause: boolean) => {
+      void saveIndicatorStateToFirestore({
+        version: 3,
+        regimeAutoPauseEnabled: nextRegimePause,
+        indicators: nextIndicators,
+        autoTuneLogs: nextLogs,
+        updatedAt: Date.now()
+      });
+    },
+    []
+  );
+
+  const fetchScannerData = useCallback(async (sym: string) => {
     setLoadingFeeds(true);
+    const t0 = performance.now();
     try {
-      const res = await fetch(`/api/market/live-feeds?symbol=${encodeURIComponent(sym)}`);
-      if (!res.ok) {
+      const [klineRes, btc5mRes] = await Promise.all([
+        fetch(`/api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=200`),
+        fetch('/api/binance/klines?symbol=BTCUSDT&interval=5m&limit=6')
+      ]);
+      setScanLatencyMs(Math.max(12, Math.round(performance.now() - t0)));
+
+      if (!klineRes.ok) {
         setFeedsError(true);
-        return;
-      }
-      const data = await res.json();
-      if (data?.symbol) {
-        setLiveFeeds(data);
-        setFeedsError(false);
       } else {
-        setFeedsError(true);
+        const kRaw = await klineRes.json();
+        const parsed = parseKlines(kRaw);
+        if (parsed.length > 0) {
+          setKlines(parsed);
+          setFeedsError(false);
+        } else {
+          setFeedsError(true);
+        }
+      }
+
+      if (btc5mRes.ok) {
+        const btcRaw = await btc5mRes.json();
+        const btcBars = parseKlines(btcRaw);
+        if (btcBars.length >= 2) {
+          const prevBar = btcBars[btcBars.length - 2];
+          const currBar = btcBars[btcBars.length - 1];
+          if (prevBar.open > 0) {
+            setBtc5mMovePct(((currBar.close - prevBar.open) / prevBar.open) * 100);
+          }
+        }
       }
     } catch {
       setFeedsError(true);
@@ -100,500 +236,733 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   }, []);
 
   useEffect(() => {
-    fetchLiveFeeds(activeSymbol);
-    const timer = setInterval(() => fetchLiveFeeds(activeSymbol), 30_000);
-    return () => clearInterval(timer);
-  }, [activeSymbol, fetchLiveFeeds]);
+    void fetchScannerData(activeSymbol);
+    const interval = setInterval(() => void fetchScannerData(activeSymbol), 20_000);
+    return () => clearInterval(interval);
+  }, [activeSymbol, fetchScannerData]);
 
-  const toggleSection = (secIndex: number) => {
-    setCollapsed(prev => ({ ...prev, [secIndex]: !prev[secIndex] }));
-  };
+  // Combined live & closed signals
+  const allSignals = useMemo(() => {
+    const map = new Map<string, SyncedSignalItem>();
+    [...syncedSignals, ...closedSignals].forEach((s) => map.set(s.id, s));
+    return Array.from(map.values());
+  }, [syncedSignals, closedSignals]);
 
-  const handleToggleAllSections = () => {
-    const nextState = !allCollapsed;
-    setAllCollapsed(nextState);
-    const updated: Record<number, boolean> = {};
-    for (let i = 1; i <= 18; i++) updated[i] = nextState;
-    setCollapsed(updated);
-  };
+  const telemetry = useMemo(
+    () => computeIndicatorTelemetryFromKlines(activeSymbol, klines),
+    [activeSymbol, klines]
+  );
 
-  // SECTION 1: SMART MONEY & CORE TECHNICALS
-  const [section1, setSection1] = useState([
-    { id: 'ob', title: 'Order Block (OB)', desc: 'Identifies institutional buying/selling zones prior to impulse moves.', color: 'border-blue-500/40 text-blue-400 bg-blue-500/10', icon: Layers, active: true },
-    { id: 'footprint', title: 'Footprint Chart', desc: 'Shows volume delta, bid/ask imbalance, and aggressive absorption.', color: 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10', icon: Activity, active: true },
-    { id: 'cvd', title: 'Cumulative Volume Delta (CVD)', desc: 'Tracks aggressive buying vs. selling pressure divergence.', color: 'border-amber-500/40 text-amber-400 bg-amber-500/10', icon: TrendingUp, active: true },
-    { id: 'fvg', title: 'Fair Value Gap (FVG)', desc: 'Highlights price imbalances and inefficiency zones in order books.', color: 'border-purple-500/40 text-purple-400 bg-purple-500/10', icon: Zap, active: true },
-    { id: 'liquidity', title: 'Liquidity Sweep / Pools', desc: 'Tracks stop-loss hunting and high-leverage liquidation zones.', color: 'border-cyan-500/40 text-cyan-400 bg-cyan-500/10', icon: Waves, active: true },
-    { id: 'bos', title: 'Market Structure (BOS/CHoCH)', desc: 'Break of Structure and Change of Character trend mapping.', color: 'border-pink-500/40 text-pink-400 bg-pink-500/10', icon: BarChart3, active: true },
-    { id: 'vpvr', title: 'Volume Profile (VPVR)', desc: 'Displays Point of Control (POC) and high-volume nodes.', color: 'border-yellow-500/40 text-yellow-400 bg-yellow-500/10', icon: Radio, active: true },
-    { id: 'ichimoku', title: 'Ichimoku Cloud', desc: 'Multi-timeframe trend, momentum, and future support/resistance zones.', color: 'border-teal-500/40 text-teal-400 bg-teal-500/10', icon: Cpu, active: true },
-    { id: 'fib-auto', title: 'Fibonacci Auto-Retracement', desc: 'Auto-draws key golden ratio levels (0.382, 0.5, 0.618).', color: 'border-amber-600/40 text-amber-500 bg-amber-600/10', icon: LineChart, active: true },
-  ]);
+  const btcGuardActive = Math.abs(btc5mMovePct) > 1.5;
 
-  // SECTION 2: ADVANCED ORDER FLOW & MARKET MICROSTRUCTURE
-  const [section2, setSection2] = useState([
-    { id: 'fp-imbalance', title: 'Footprint Imbalance (Bid/Ask)', desc: 'Tracks aggressive limit order fills at specific price levels.', color: 'border-blue-600/40 text-blue-300 bg-blue-600/10', icon: Activity, active: true, badge: 'PRO' },
-    { id: 'vol-delta-div', title: 'Volume Delta Divergence', desc: 'Spots hidden divergences between price highs/lows and volume delta.', color: 'border-emerald-600/40 text-emerald-300 bg-emerald-600/10', icon: TrendingUp, active: true, badge: 'PRO' },
-    { id: 'absorption', title: 'Absorption & Exhaustion', desc: 'Alerts when market makers absorb large orders without price moving.', color: 'border-amber-600/40 text-amber-300 bg-amber-600/10', icon: Waves, active: true, badge: 'PRO' },
-    { id: 'liq-voids', title: 'Liquidity Voids (Gaps)', desc: 'Identifies thin areas in the order book where price can slip rapidly.', color: 'border-purple-600/40 text-purple-300 bg-purple-600/10', icon: Zap, active: true, badge: 'PRO' },
-    { id: 'heatmap-rej', title: 'Heatmap Rejection', desc: 'Tracks when price rejects massive liquidity walls.', color: 'border-cyan-600/40 text-cyan-300 bg-cyan-600/10', icon: Flame, active: true, badge: 'PRO' },
-    { id: 'tick-vol', title: 'Tick Volume & Spread', desc: 'Monitors exchange tick data and bid-ask spread anomalies.', color: 'border-pink-600/40 text-pink-300 bg-pink-600/10', icon: Radio, active: true, badge: 'PRO' },
-    { id: 'block-trades', title: 'Block Trades Tracker', desc: 'Monitors massive private OTC trades by institutions.', color: 'border-indigo-600/40 text-indigo-300 bg-indigo-600/10', icon: ShieldCheck, active: true, badge: 'PRO' },
-    { id: 'options-flow', title: 'Options Flow & Gamma Exposure', desc: 'Tracks large options orders and dealer gamma levels.', color: 'border-rose-600/40 text-rose-300 bg-rose-600/10', icon: BarChart3, active: true, badge: 'PRO' },
-    { id: 'cross-arb', title: 'Cross-Exchange Arbitrage', desc: 'Tracks price differences for the same asset across Binance, Bybit, OKX.', color: 'border-teal-500/40 text-teal-300 bg-teal-500/10', icon: Globe, active: true, badge: 'API' },
-    { id: 'liq-agg', title: 'Exchange Liquidity Aggregator', desc: 'Aggregates order book depth from top exchanges.', color: 'border-amber-500/40 text-amber-300 bg-amber-500/10', icon: Layers, active: true, badge: 'API' },
-    { id: 'delta-vp', title: 'Delta Volume Profile', desc: 'Combines Volume Profile with Delta to show aggressive buyers/sellers at price nodes.', color: 'border-blue-400/40 text-blue-200 bg-blue-400/10', icon: BarChart3, active: true, badge: 'PRO' },
-    { id: 'spot-perp-basis', title: 'Spot vs Perp Basis', desc: 'Tracks the premium/discount between spot and perpetual futures prices.', color: 'border-emerald-400/40 text-emerald-200 bg-emerald-400/10', icon: TrendingUp, active: true, badge: 'PRO' },
-    { id: 'spot-futures-arb', title: 'Spot-Futures Arbitrage Basis', desc: 'Tracks premium/discount spreads between spot and futures contracts.', color: 'border-sky-500/40 text-sky-300 bg-sky-500/10', icon: DollarSign, active: true, badge: 'PRO' },
-    { id: 'funding-arb', title: 'Funding Rate Arbitrage', desc: 'Compares perpetual funding rates for delta-neutral setups.', color: 'border-yellow-500/40 text-yellow-300 bg-yellow-500/10', icon: TrendingUp, active: true, badge: 'PRO' },
-    { id: 'options-skew-iv', title: 'Options Skew & Implied Volatility (IV)', desc: 'Deribit BTC options market IV and put/call skew tracking.', color: 'border-purple-500/40 text-purple-300 bg-purple-500/10', icon: Activity, active: true, badge: 'PRO' },
-  ]);
+  const confluence = useMemo(
+    () =>
+      computeConfluenceConfidence(
+        indicators,
+        telemetry,
+        regimeAutoPauseEnabled,
+        btcGuardActive
+      ),
+    [indicators, telemetry, regimeAutoPauseEnabled, btcGuardActive]
+  );
 
-  // SECTION 3: AI PREDICTIVE & QUANT ALGORITHMS
-  const [section3, setSection3] = useState([
-    { id: 'ai-trend', title: 'AI Trend Master', desc: 'Multi-timeframe EMA crossover with trend strength classification.', color: 'border-indigo-500/40 text-indigo-400 bg-indigo-500/10', icon: Cpu, active: true, badge: 'AI' },
-    { id: 'smi', title: 'Smart Money Index (SMI)', desc: 'Combines institutional order flow with retail sentiment divergence.', color: 'border-red-500/40 text-red-400 bg-red-500/10', icon: Radio, active: true, badge: 'AI' },
-    { id: 'vol-squeeze', title: 'Volatility Squeeze Scanner', desc: 'Alerts on impending breakouts using Bollinger Bands and ATR.', color: 'border-lime-500/40 text-lime-400 bg-lime-500/10', icon: Zap, active: true, badge: 'AI' },
-    { id: 'chatgpt-ml', title: 'Multi-LLM Quantitative Forecast', desc: 'Confluence scoring synthesized from live market telemetry.', color: 'border-sky-500/40 text-sky-400 bg-sky-500/10', icon: Sparkles, active: true, badge: 'AI' },
-    { id: 'sentiment-nlp', title: 'Sentiment & Fear/Greed Monitor', desc: 'Live Fear & Greed Index combined with taker flow bias.', color: 'border-violet-500/40 text-violet-400 bg-violet-500/10', icon: Users, active: true, badge: 'AI' },
-    { id: 'neural-net', title: 'Pattern & Structure Recognition', desc: 'Evaluates 1H EMA alignments and swing high/low structure.', color: 'border-rose-500/40 text-rose-400 bg-rose-500/10', icon: Target, active: true, badge: 'AI' },
-    { id: 'gen-ai-targets', title: 'Pivot & VWAP Price Targets', desc: 'Computes live Pivot R1/S1 and VWAP standard deviation levels.', color: 'border-teal-500/40 text-teal-400 bg-teal-500/10', icon: LineChart, active: true, badge: 'AI' },
-    { id: 'flash-crash', title: 'Liquidity Imbalance Guard', desc: 'Flags thin orderbook depth and sudden bid/ask spread expansions.', color: 'border-amber-500/40 text-amber-400 bg-amber-500/10', icon: ShieldCheck, active: true, badge: 'AI' },
-    { id: 'ai-order-anomaly', title: 'Orderbook Wall Anomaly Detector', desc: 'Highlights top 20 depth buy/sell walls on live Binance books.', color: 'border-indigo-400/40 text-indigo-200 bg-indigo-400/10', icon: Cpu, active: true, badge: 'AI' },
-    { id: 'ai-backtesting', title: '1m Historical Replay Validator', desc: 'Validates every signal strictly against historical Binance 1m klines.', color: 'border-cyan-400/40 text-cyan-200 bg-cyan-400/10', icon: History, active: true, badge: 'AI' },
-  ]);
+  const perIndicatorPerf = useMemo(
+    () => computePerIndicatorPerformance(indicators, allSignals),
+    [indicators, allSignals]
+  );
 
-  // SECTION 4: NEWS, GLOBAL SENTIMENT & FREE AI AGENTS
-  const [section4, setSection4] = useState([
-    { id: 'fear-greed', title: 'Fear & Greed Index (Alternative.me)', desc: 'Live daily crypto sentiment index from public Alternative.me feed.', color: 'border-slate-500/40 text-slate-300 bg-slate-500/10', icon: Activity, active: true, badge: 'API' },
-    { id: 'whale-alert', title: 'Top Depth Wall Tracker', desc: 'Monitors largest bid & ask walls in live Binance L2 orderbook.', color: 'border-zinc-500/40 text-zinc-300 bg-zinc-500/10', icon: Radio, active: true },
-    { id: 'funding-rate', title: 'Funding Rate & Open Interest', desc: 'Live Binance Futures funding rate and open interest contracts.', color: 'border-stone-500/40 text-stone-300 bg-stone-500/10', icon: TrendingUp, active: true, badge: 'API' },
-    { id: 'macro-cal', title: 'Macro Economic Calendar Agent', desc: 'Monitors FOMC, CPI, and NFP volatility windows.', color: 'border-neutral-500/40 text-neutral-300 bg-neutral-500/10', icon: Newspaper, active: true },
-    { id: 'exchange-netflow', title: 'Coinbase vs Binance Spot Spread', desc: 'Tracks US institutional Coinbase spot premium against Binance.', color: 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10', icon: Waves, active: true, badge: 'API' },
-    { id: 'regulatory', title: 'News & FUD Guard Scanner', desc: 'Monitors breaking crypto market volatility events.', color: 'border-blue-500/40 text-blue-400 bg-blue-500/10', icon: ShieldCheck, active: true },
-    { id: 'cryptopanic', title: 'Live News Aggregator Feed', desc: 'Aggregates breaking headlines for macro context.', color: 'border-purple-400/40 text-purple-300 bg-purple-400/10', icon: Newspaper, active: true, badge: 'API' },
-  ]);
+  const postMortems = useMemo(
+    () => buildFailedSignalPostMortems(allSignals, btc5mMovePct),
+    [allSignals, btc5mMovePct]
+  );
 
-  // SECTION 5: ADVANCED ON-CHAIN & MACRO METRICS
-  const [section5, setSection5] = useState([
-    { id: 'liquidation-hm', title: 'Volatility & Liquidity Magnet Zones', desc: 'Uses VWAP 2σ bands and Pivot R1/S1 levels to pinpoint magnet zones.', color: 'border-purple-600/40 text-purple-400 bg-purple-600/10', icon: Flame, active: true },
-    { id: 'mempool-fees', title: 'BTC Mempool Fee & Congestion (Mempool.space)', desc: 'Real-time sat/vB Bitcoin network confirmation fee tracker.', color: 'border-yellow-500/40 text-yellow-400 bg-yellow-500/10', icon: Pickaxe, active: true, badge: 'API' },
-    { id: 'defillama-api', title: 'DefiLlama Global TVL Tracker', desc: 'Live Total Value Locked across all DeFi blockchains via DefiLlama.', color: 'border-cyan-600/40 text-cyan-300 bg-cyan-600/10', icon: LineChart, active: true, badge: 'API' },
-    { id: 'dxy', title: 'BTC Benchmark Alignment', desc: 'Cross-checks altcoin directional signals against live BTC 1H trend.', color: 'border-pink-600/40 text-pink-400 bg-pink-600/10', icon: Globe, active: true },
-    { id: 'contract-auditor', title: 'Token Security & Contract Auditor', desc: 'Scans liquidity and contract risks before high-volatility entries.', color: 'border-rose-400/40 text-rose-200 bg-rose-400/10', icon: ShieldAlert, active: true, badge: 'AI' },
-  ]);
-
-  // SECTION 6: TECHNICAL OSCILLATORS & TREND SYSTEMS
-  const [section6, setSection6] = useState([
-    { id: 'supertrend-free', title: 'ATR Dynamic Trend Bands', desc: 'Dynamic support/resistance using live 1H ATR(14).', color: 'border-violet-500/40 text-violet-400 bg-violet-500/10', icon: TrendingUp, active: true },
-    { id: 'rsi', title: 'Relative Strength Index (RSI 14)', desc: 'Live 1H RSI momentum oscillator.', color: 'border-rose-500/40 text-rose-400 bg-rose-500/10', icon: Activity, active: true },
-    { id: 'macd-free', title: 'MACD Histogram (12/26/9)', desc: 'Real-time EMA convergence/divergence histogram.', color: 'border-slate-400/40 text-slate-300 bg-slate-500/10', icon: Zap, active: true },
-    { id: 'bb', title: 'Bollinger Bands (20, 2)', desc: 'Live 1H volatility envelope around SMA(20).', color: 'border-zinc-400/40 text-zinc-300 bg-zinc-500/10', icon: Waves, active: true },
-    { id: 'pivots-free', title: 'Pivot Points (Standard P / R1 / S1)', desc: 'Calculated strictly from prior 24H Binance High/Low/Close.', color: 'border-neutral-400/40 text-neutral-300 bg-neutral-500/10', icon: Target, active: true },
-    { id: 'stoch-rsi', title: 'Stochastic RSI (%K)', desc: 'Live oscillator tracking overbought (>80) and oversold (<20) zones.', color: 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10', icon: Radio, active: true },
-    { id: 'ma-ribbon', title: 'EMA(20) / EMA(50) Trend Ribbon', desc: 'Live 1H institutional moving average alignment.', color: 'border-blue-600/40 text-blue-300 bg-blue-600/10', icon: TrendingUp, active: true },
-    { id: 'custom-script-builder', title: 'Multi-Condition Confluence Scorer', desc: 'Combines 5 live institutional rules into a 0-100% score.', color: 'border-teal-400/40 text-teal-200 bg-teal-400/10', icon: Code, active: true, badge: 'PRO' },
-  ]);
-
-  // SECTION 7: RISK MANAGEMENT & DERIVATIVES INTELLIGENCE
-  const [section7, setSection7] = useState([
-    { id: 'pos-calc', title: 'ATR Position Size & Stop-Loss', desc: 'Computes stop distance and margin sizing using real 1H ATR.', color: 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10', icon: Sliders, active: true, badge: 'PRO' },
-    { id: 'rr-assistant', title: 'Risk-to-Reward (RR) Assistant', desc: 'Real R:R ratio computed from entry, SL, and TP3 levels.', color: 'border-blue-500/40 text-blue-400 bg-blue-500/10', icon: Target, active: true, badge: 'PRO' },
-    { id: 'oi-delta', title: 'Open Interest (OI) Live Monitor', desc: 'Real Binance Futures open interest contracts per symbol.', color: 'border-cyan-500/40 text-cyan-300 bg-cyan-500/10', icon: TrendingUp, active: true, badge: 'API' },
-    { id: 'options-gex', title: 'Deribit BTC Options Put/Call & IV', desc: 'Live options open interest, Put/Call ratio, and average Mark IV.', color: 'border-purple-500/40 text-purple-300 bg-purple-500/10', icon: BarChart3, active: true, badge: 'API' },
-    { id: 'orderbook-wall', title: 'Orderbook Imbalance & Wall Detector', desc: 'Real-time L2 bid/ask dollar volume ratio and largest price walls.', color: 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10', icon: ShieldCheck, active: true, badge: 'PRO' },
-    { id: 'vwap-bands', title: 'VWAP Standard Deviation Bands (1σ/2σ)', desc: 'Dynamic mean-reversion bands anchored to rolling 24H Binance VWAP.', color: 'border-blue-500/40 text-blue-300 bg-blue-500/10', icon: LineChart, active: true, badge: 'PRO' },
-    { id: 'adx-strength', title: 'ADX(14) Trend Strength Meter', desc: 'Measures 1H trend directional strength (>25 indicates strong trend).', color: 'border-indigo-500/40 text-indigo-300 bg-indigo-500/10', icon: Activity, active: true, badge: 'PRO' },
-    { id: 'spot-perp-cvd', title: '5H Taker Buy/Sell Volume Share', desc: 'Live taker buyer percentage computed from 1H kline volume delta.', color: 'border-emerald-500/40 text-emerald-300 bg-emerald-500/10', icon: Database, active: true, badge: 'PRO' },
-  ]);
-
-  const toggleInList = (setter: React.Dispatch<React.SetStateAction<any[]>>) => (id: string) => {
-    setter(prev => prev.map(i => (i.id === id ? { ...i, active: !i.active } : i)));
-  };
-
-  const sections = [
-    { secIndex: 1, title: 'Smart Money & Core Technicals', colorClass: 'text-blue-400', items: section1, toggleFn: toggleInList(setSection1) },
-    { secIndex: 2, title: 'Order Flow & Market Microstructure', colorClass: 'text-emerald-400', items: section2, toggleFn: toggleInList(setSection2) },
-    { secIndex: 3, title: 'AI & Quantitative Analysis', colorClass: 'text-purple-400', items: section3, toggleFn: toggleInList(setSection3) },
-    { secIndex: 4, title: 'Sentiment, Macro & Public Feeds', colorClass: 'text-sky-400', items: section4, toggleFn: toggleInList(setSection4) },
-    { secIndex: 5, title: 'On-Chain & Network Metrics', colorClass: 'text-pink-400', items: section5, toggleFn: toggleInList(setSection5) },
-    { secIndex: 6, title: 'Oscillators & Classic Technicals', colorClass: 'text-amber-400', items: section6, toggleFn: toggleInList(setSection6) },
-    { secIndex: 7, title: 'Derivatives, VWAP & Risk Metrics', colorClass: 'text-cyan-300', items: section7, toggleFn: toggleInList(setSection7) },
-  ];
-
-  const btcPrice = getLivePrice('BTCUSDT');
-  const ethPrice = getLivePrice('ETHUSDT');
-  const symLivePrice = getLivePrice(activeSymbol) || liveFeeds?.lastClose || 0;
-  const fng = liveFeeds?.macro.fearGreed;
-  const fngColor = !fng
-    ? 'text-slate-400'
-    : fng.value >= 55
-    ? 'text-emerald-400'
-    : fng.value >= 45
-    ? 'text-amber-300'
-    : 'text-rose-400';
-
-  const tech = liveFeeds?.technicals;
-  const ob = liveFeeds?.orderbook;
-  const deriv = liveFeeds?.derivatives;
-  const macro = liveFeeds?.macro;
-
-  const isTrendBullish = tech ? tech.ema20 >= tech.ema50 && symLivePrice >= tech.vwap : null;
-
-  const handleOpenIndicator = (item: any) => {
-    setAnalysisNote(null);
-    setSelectedIndicator(item);
-  };
-
-  const renderSection = (title: string, colorClass: string, items: any[], toggleFn: (id: string) => void, secIndex: number) => {
-    const q = searchQuery.trim().toLowerCase();
-    const filteredItems = q
-      ? items.filter(i => i.title.toLowerCase().includes(q) || i.desc.toLowerCase().includes(q))
-      : items;
-    if (q && filteredItems.length === 0) return null;
-
-    const isCollapsed = collapsed[secIndex];
-    return (
-      <div key={secIndex}>
-        <div
-          onClick={() => toggleSection(secIndex)}
-          className="flex items-center justify-between mb-3 cursor-pointer bg-[#131722] p-3 rounded-2xl border border-slate-800 shadow-md transition-all hover:border-slate-700"
-        >
-          <h2 className={`text-xs font-bold uppercase tracking-wider ${colorClass} flex items-center gap-1.5`}>
-            <Layers className="w-4 h-4" /> {title} ({filteredItems.filter(i => i.active).length} Active)
-          </h2>
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] text-[#94A3B8]">{filteredItems.length} total</span>
-            {isCollapsed ? <ChevronDown className="w-4 h-4 text-[#94A3B8]" /> : <ChevronUp className="w-4 h-4 text-[#94A3B8]" />}
-          </div>
-        </div>
-
-        {!isCollapsed && (
-          <div className="space-y-3">
-            {filteredItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => handleOpenIndicator(item)}
-                  className="bg-[#131722]/80 border border-slate-800 hover:border-blue-500/50 p-4 rounded-3xl transition-all shadow-lg group relative overflow-hidden cursor-pointer"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="flex items-center gap-3.5 pr-3">
-                      <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-lg ${item.color} relative`}>
-                        <Icon className="w-6 h-6" />
-                        <span className={`absolute -top-1 -right-1 font-black text-[8px] px-1.5 py-0.5 rounded-full uppercase ${
-                          item.badge === 'AI' ? 'bg-purple-500 text-white' : item.badge === 'PRO' ? 'bg-emerald-600 text-white' : item.badge === 'API' ? 'bg-blue-600 text-white' : 'bg-emerald-500 text-slate-950'
-                        }`}>
-                          {item.badge || 'LIVE'}
-                        </span>
-                      </div>
-                      <div>
-                        <h3 className="font-extrabold text-sm mb-0.5 text-white group-hover:text-blue-400 transition-colors">{item.title}</h3>
-                        <p className="text-[11px] text-[#94A3B8] leading-normal">{item.desc}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); toggleFn(item.id); }}
-                        className={`w-12 h-7 rounded-full transition-all relative p-1 cursor-pointer shrink-0 ${
-                          item.active ? 'bg-blue-600 shadow-lg shadow-blue-500/50' : 'bg-slate-800'
-                        }`}
-                      >
-                        <div className={`w-5 h-5 rounded-full bg-white transition-all transform ${item.active ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 mt-2 text-[10px] text-[#94A3B8]">
-                    <span className="flex items-center gap-1 text-emerald-400">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                      <span>Live {activeSymbol} telemetry ready</span>
-                    </span>
-                    <span className="text-blue-400 font-semibold">Tap for live readings →</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+  const todayGlobalSummary = useMemo(() => {
+    const todayKey = getLocalDateKey(Date.now());
+    const todayList = allSignals.filter(
+      (s) => s.createdAtMs > 0 && getLocalDateKey(s.createdAtMs) === todayKey
     );
+    const total = todayList.length;
+    const epHit = todayList.filter((s) => s.entryHit || s.highestTpHit > 0 || s.stoppedOut).length;
+    const tp1Hit = todayList.filter((s) => s.highestTpHit >= 1 && !s.stoppedOut).length;
+    const slHit = todayList.filter((s) => s.stoppedOut).length;
+    const running = todayList.filter((s) => !s.stoppedOut && s.highestTpHit === 0).length;
+    const decided = tp1Hit + slHit;
+    const winRate = decided > 0 ? (tp1Hit / decided) * 100 : null;
+    return { total, epHit, tp1Hit, slHit, running, winRate };
+  }, [allSignals]);
+
+  // Automatic self-correcting autoTuneIndicator pass when live SL/win counts update
+  const lastAutoTuneSignatureRef = React.useRef<string>('');
+  useEffect(() => {
+    const slCount = allSignals.filter((s) => s.stoppedOut).length;
+    const winCount = allSignals.filter((s) => s.highestTpHit >= 1 && !s.stoppedOut).length;
+    const sigKey = `${slCount}:${winCount}`;
+    if (lastAutoTuneSignatureRef.current === sigKey) return;
+    lastAutoTuneSignatureRef.current = sigKey;
+
+    const now = Date.now();
+    const newLogs: AutoTuneLogEntry[] = [];
+    let changed = false;
+    const nextIndicators = indicators.map((ind) => {
+      const perf = perIndicatorPerf[ind.id];
+      if (!perf) return ind;
+      if (ind.lastTunedAt && now - ind.lastTunedAt < 15 * 60 * 1000) return ind;
+      const { updated, log } = autoTuneIndicator(ind, perf, now);
+      if (log) {
+        newLogs.push(log);
+        changed = true;
+      }
+      return updated;
+    });
+
+    if (changed && newLogs.length > 0) {
+      const mergedLogs = [...newLogs, ...autoTuneLogs].slice(0, 40);
+      setIndicators(nextIndicators);
+      setAutoTuneLogs(mergedLogs);
+      persistEngineState(nextIndicators, mergedLogs, regimeAutoPauseEnabled);
+    }
+  }, [allSignals, indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState]);
+
+  const handleRunAutoTune = useCallback(() => {
+    const now = Date.now();
+    const newLogs: AutoTuneLogEntry[] = [];
+    const nextIndicators = indicators.map((ind) => {
+      const perf = perIndicatorPerf[ind.id];
+      if (!perf) return ind;
+      const { updated, log } = autoTuneIndicator(ind, perf, now);
+      if (log) newLogs.push(log);
+      return updated;
+    });
+
+    if (newLogs.length > 0) {
+      const mergedLogs = [...newLogs, ...autoTuneLogs].slice(0, 40);
+      setIndicators(nextIndicators);
+      setAutoTuneLogs(mergedLogs);
+      persistEngineState(nextIndicators, mergedLogs, regimeAutoPauseEnabled);
+      setTuneFeedback(
+        `AI Auto-Tuned ${newLogs.length} indicator${newLogs.length > 1 ? 's' : ''}: ${newLogs[0].parameterChanged}`
+      );
+    } else {
+      setTuneFeedback('All indicators within healthy W/R & streak thresholds.');
+    }
+  }, [indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState]);
+
+  // Toggle single indicator ON/OFF
+  const handleToggleIndicator = (id: IndicatorId) => {
+    const next = indicators.map((ind) =>
+      ind.id === id ? { ...ind, enabled: !ind.enabled } : ind
+    );
+    setIndicators(next);
+    persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
   };
+
+  // Master ALL ON / ALL OFF toggle
+  const allEnabled = indicators.every((i) => i.enabled);
+  const handleMasterAllToggle = () => {
+    const nextEnabled = !allEnabled;
+    const next = indicators.map((ind) => ({ ...ind, enabled: nextEnabled }));
+    setIndicators(next);
+    persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
+  };
+
+  // Save tuned parameters from Detail Screen
+  const handleSaveTuning = (
+    id: IndicatorId,
+    updates: {
+      lengthPeriod: number;
+      minVolumeMultiplier: number;
+      smoothing: number;
+      voteMultiplier: number;
+    }
+  ) => {
+    const next = indicators.map((ind) =>
+      ind.id === id
+        ? {
+            ...ind,
+            voteMultiplier: updates.voteMultiplier,
+            weight: Math.max(4, Math.round(ind.baseWeight * (updates.voteMultiplier / 3))),
+            lastTunedAt: Date.now(),
+            lastTunedNote: `Len ${updates.lengthPeriod} · Vol ${updates.minVolumeMultiplier.toFixed(1)}x · Vote ${updates.voteMultiplier}x`,
+            params: {
+              ...ind.params,
+              lengthPeriod: updates.lengthPeriod,
+              minVolumeMultiplier: updates.minVolumeMultiplier,
+              smoothing: updates.smoothing
+            }
+          }
+        : ind
+    );
+    setIndicators(next);
+    persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
+  };
+
+  const handleToggleRegimeAutoPause = () => {
+    const nextPause = !regimeAutoPauseEnabled;
+    setRegimeAutoPauseEnabled(nextPause);
+    persistEngineState(indicators, autoTuneLogs, nextPause);
+  };
+
+  const isSidewaysRegime = telemetry?.regime === 'Sideways / Ranging';
+  const symLivePrice = getLivePrice(activeSymbol) || telemetry?.lastClose || 0;
+  const hasConnectionError = Boolean(feedsError || (pollError && !isConnected && !isWebSocketActive));
+
+  const selectedDetailIndicator = useMemo(
+    () => indicators.find((i) => i.id === selectedDetailId) || null,
+    [indicators, selectedDetailId]
+  );
+
+  // If user clicked an indicator card, render the Right-Screen Detail & Tuning View
+  if (selectedDetailIndicator) {
+    const activeSig =
+      allSignals.find((s) => s.symbol === activeSymbol && !s.stoppedOut) ||
+      allSignals.find((s) => s.symbol === activeSymbol) ||
+      null;
+
+    return (
+      <IndicatorLiveChartModal
+        indicator={selectedDetailIndicator}
+        allIndicators={indicators}
+        initialSymbol={activeSymbol}
+        activeSignalForSymbol={activeSig}
+        performance={perIndicatorPerf[selectedDetailIndicator.id]}
+        postMortems={postMortems}
+        autoTuneLogs={autoTuneLogs}
+        btcGuardActive={btcGuardActive}
+        btc5mMovePct={btc5mMovePct}
+        onSelectIndicator={(id) => setSelectedDetailId(id)}
+        onToggleEnabled={handleToggleIndicator}
+        onSaveTuning={handleSaveTuning}
+        onClose={() => setSelectedDetailId(null)}
+      />
+    );
+  }
+
+  const activeCount = indicators.filter((ind) => {
+    const pausedByRegime = regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
+    return ind.enabled && !pausedByRegime;
+  }).length;
+
+  const filteredIndicators = indicators.filter((ind) => {
+    const perf = perIndicatorPerf[ind.id];
+    const q = searchQuery.trim().toLowerCase();
+    if (selectedChip === 'Top Performers' && (!perf || perf.allTimeWinRatePct < 75)) return false;
+    if (
+      selectedChip !== 'All' &&
+      selectedChip !== 'Top Performers' &&
+      ind.filterTag !== selectedChip
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    return (
+      ind.title.toLowerCase().includes(q) ||
+      ind.subtitle.toLowerCase().includes(q) ||
+      ind.description.toLowerCase().includes(q)
+    );
+  });
+
+  // Ensure helper function buildPolylinePoints is used or cleanly omitted if unused
+  void buildPolylinePoints;
 
   return (
-    <div className="min-h-screen bg-[#0B0E14] text-white pb-28 px-4 pt-6 max-w-md mx-auto relative overflow-hidden">
-      {/* Background glow */}
-      <div className="absolute top-0 right-0 w-80 h-80 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-20 left-0 w-80 h-80 bg-purple-600/10 rounded-full blur-3xl pointer-events-none" />
-
-      {/* Top App Bar */}
-      <div className="flex items-center justify-between mb-4 z-10 relative">
-        <div className="flex items-center gap-3">
+    <div className="min-h-screen bg-[#080E14] text-white pb-28 px-4 pt-4 max-w-md mx-auto relative">
+      {/* Top App Bar (Matches Mockup Left Screen) */}
+      <header className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setCurrentScreen('home')}
-            className="w-10 h-10 rounded-2xl bg-[#131722] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-[#0F1821] border border-slate-800 flex items-center justify-center text-slate-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Back to Home"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="w-4 h-4" />
           </button>
-          <div>
-            <h1 className="text-lg font-black tracking-tight">Institutional Terminal</h1>
-            <div className="flex items-center gap-1.5 text-[10px] text-emerald-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>LIVE PUBLIC FEEDS • {activeSymbol}</span>
-            </div>
-          </div>
+          <span className="text-sm font-bold tracking-tight text-white truncate">
+            Asraful Crypto Signal
+          </span>
+          <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black tracking-wide shrink-0">
+            VIP
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSearch(prev => !prev)}
-            className={`w-10 h-10 rounded-2xl border flex items-center justify-center cursor-pointer ${
-              showSearch ? 'bg-blue-600/20 border-blue-500 text-blue-300' : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-white'
-            }`}
-            title="Search indicators"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => fetchLiveFeeds(activeSymbol)}
-            className="w-10 h-10 rounded-2xl bg-[#131722] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
-            title="Refresh live feeds"
-          >
-            <RefreshCw className={`w-4 h-4 ${loadingFeeds ? 'animate-spin text-emerald-400' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setCurrentScreen('notifications')}
-            className="w-10 h-10 rounded-2xl bg-[#131722] border border-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer relative"
-            title="Notifications"
-          >
-            <Bell className="w-4 h-4" />
-          </button>
+        <button
+          type="button"
+          onClick={() => setCurrentScreen('notifications')}
+          className="w-9 h-9 rounded-xl bg-[#0F1821] border border-slate-800 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer shrink-0"
+          aria-label="Notifications"
+        >
+          <Bell className="w-4 h-4" />
+        </button>
+      </header>
+
+      {/* Indicators Header + Active Count + ALL ON / ALL OFF Button */}
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-white">Indicators</h1>
+          <p className="text-xs text-slate-400 tabular-nums">
+            {activeCount} of {indicators.length} Active
+          </p>
         </div>
+
+        <button
+          type="button"
+          onClick={handleMasterAllToggle}
+          className="px-3 py-2 rounded-lg bg-[#0F1821] hover:bg-slate-800 border border-slate-700/80 text-[10px] font-extrabold tracking-wider text-slate-200 uppercase cursor-pointer transition-colors shrink-0"
+        >
+          {allEnabled ? 'ALL ON / ALL OFF' : 'ENABLE ALL'}
+        </button>
       </div>
 
-      {/* Inline Search Box */}
-      {showSearch && (
-        <div className="mb-4 z-10 relative">
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter indicators (e.g. VWAP, RSI, Orderbook, Options)..."
-            className="w-full bg-[#131722] border border-blue-500/50 rounded-2xl px-4 py-2.5 text-xs text-white outline-none placeholder:text-slate-500"
-          />
-        </div>
-      )}
-
-      {/* Symbol Selector Pills */}
-      <div className="flex gap-1.5 overflow-x-auto pb-2 mb-3 z-10 relative scrollbar-none">
-        {MONITORED_SYMBOLS.map(sym => (
+      {/* Compact 24/7 Scanner & Smart Guards Status Strip */}
+      <div className="bg-[#0F1821] border border-slate-800/90 rounded-xl px-3 py-2 mb-3">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
           <button
-            key={sym}
             type="button"
-            onClick={() => setActiveSymbol(sym)}
-            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
-              activeSymbol === sym
-                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                : 'bg-[#131722] border border-slate-800 text-[#94A3B8] hover:text-white'
-            }`}
+            onClick={() => setShowGuardsDrawer((prev) => !prev)}
+            className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
           >
-            {sym.replace('USDT', '/USDT')}
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="font-bold text-emerald-400 truncate">
+              LIVE 24/7 · 50 Pairs ({scanLatencyMs ?? '--'}ms)
+            </span>
           </button>
-        ))}
-      </div>
 
-      {/* Real-Time Summary Card */}
-      <div className="bg-[#131722]/90 border border-slate-800/80 rounded-3xl p-4 mb-4 backdrop-blur-md shadow-xl z-10 relative">
-        <div className="grid grid-cols-3 gap-2 text-center mb-3 pb-3 border-b border-slate-800">
-          <div className="border-r border-slate-800 pr-2">
-            <div className="text-[10px] text-[#94A3B8]">Fear &amp; Greed</div>
-            <div className={`text-xs font-black mt-1 uppercase ${fngColor}`}>
-              {fng ? `${fng.label} (${fng.value})` : 'Syncing...'}
-            </div>
-          </div>
-          <div className="border-r border-slate-800 pr-2">
-            <div className="text-[10px] text-[#94A3B8]">{activeSymbol.replace('USDT', '')} Live</div>
-            <div className="text-xs font-black text-white mt-1 font-mono">
-              {symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : '--'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] text-[#94A3B8]">RSI(14) • ADX</div>
-            <div className="text-xs font-black text-blue-400 mt-1 font-mono">
-              {tech?.rsi14 !== null && tech?.rsi14 !== undefined ? tech.rsi14 : '--'} • {tech?.adx14 !== null && tech?.adx14 !== undefined ? tech.adx14 : '--'}
-            </div>
-          </div>
-        </div>
-
-        {/* Live Orderbook, Futures, Mempool, Deribit, DefiLlama Telemetry Grid */}
-        <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-          <div className="bg-[#0B0E14] p-2.5 rounded-2xl border border-slate-800/80">
-            <div className="text-[#94A3B8]">Binance L2 Bid Share</div>
-            <div className={`font-bold mt-0.5 ${(ob?.bidPct ?? 50) >= 50 ? 'text-emerald-400' : 'text-rose-400'}`}>
-              {ob?.bidPct !== null && ob?.bidPct !== undefined ? `${ob.bidPct}% Bids (${ob.spreadBps} bps)` : 'Loading...'}
-            </div>
-          </div>
-          <div className="bg-[#0B0E14] p-2.5 rounded-2xl border border-slate-800/80">
-            <div className="text-[#94A3B8]">Futures Funding / OI</div>
-            <div className="font-bold text-amber-300 mt-0.5">
-              {deriv?.fundingRatePct !== null && deriv?.fundingRatePct !== undefined
-                ? `${deriv.fundingRatePct >= 0 ? '+' : ''}${deriv.fundingRatePct}% • ${deriv.openInterestContracts ? Math.round(deriv.openInterestContracts).toLocaleString() : '--'}`
-                : 'Spot Pair / Syncing'}
-            </div>
-          </div>
-          <div className="bg-[#0B0E14] p-2.5 rounded-2xl border border-slate-800/80">
-            <div className="text-[#94A3B8]">BTC Mempool / Deribit IV</div>
-            <div className="font-bold text-cyan-300 mt-0.5">
-              {macro?.mempoolFees ? `${macro.mempoolFees.fastestFee} sat/vB` : '--'}
-              {macro?.deribitOptions ? ` • IV ${macro.deribitOptions.avgIvPct}%` : ''}
-            </div>
-          </div>
-          <div className="bg-[#0B0E14] p-2.5 rounded-2xl border border-slate-800/80">
-            <div className="text-[#94A3B8]">DeFiLlama TVL / Options PCR</div>
-            <div className="font-bold text-purple-300 mt-0.5">
-              {macro?.totalDeFiTvlUsd ? `$${(macro.totalDeFiTvlUsd / 1e9).toFixed(1)}B` : '--'}
-              {macro?.deribitOptions ? ` • PCR ${macro.deribitOptions.putCallRatio}` : ''}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Scrollable Sections */}
-      <div className="space-y-6 z-10 relative mb-6">
-        {sections.map(s => renderSection(s.title, s.colorClass, s.items, s.toggleFn, s.secIndex))}
-      </div>
-
-      {/* Expand / Collapse All FAB */}
-      <button
-        type="button"
-        onClick={handleToggleAllSections}
-        title={allCollapsed ? 'Expand all sections' : 'Collapse all sections'}
-        className="fixed bottom-24 right-6 w-12 h-12 bg-gradient-to-tr from-cyan-500 to-blue-600 rounded-2xl flex items-center justify-center text-white shadow-2xl shadow-cyan-500/40 z-50 cursor-pointer hover:scale-105 transition-transform"
-      >
-        <Sliders className="w-5 h-5" />
-      </button>
-
-      {/* Interactive Indicator Detail Modal Powered by Real Public API Data */}
-      {selectedIndicator && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
-          <div className="bg-[#131722] border border-slate-700 w-full max-w-md rounded-3xl p-6 relative shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${selectedIndicator.color}`}>
-                  <selectedIndicator.icon className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-extrabold text-base text-white">{selectedIndicator.title}</h3>
-                  <span className="text-[10px] text-emerald-400 uppercase font-semibold">
-                    ● Live {activeSymbol} Public API Readings
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedIndicator(null)}
-                className="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-[#94A3B8] hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-[#94A3B8] mb-4 bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
-              {selectedIndicator.desc}
-            </p>
-
-            {/* Live Prices */}
-            <div className="grid grid-cols-2 gap-3 mb-4">
-              <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
-                <div className="text-[10px] text-[#94A3B8]">{activeSymbol.replace('USDT', '/USDT')} Live</div>
-                <div className={`text-sm font-bold mt-0.5 font-mono ${symLivePrice <= 0 && hasFeedError ? 'text-rose-400 text-xs' : 'text-emerald-400'}`}>
-                  {symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : hasFeedError ? 'API Connection Error' : 'Fetching...'}
-                </div>
-              </div>
-              <div className="bg-[#0B0E14] p-3 rounded-2xl border border-slate-800">
-                <div className="text-[10px] text-[#94A3B8]">BTC / ETH Benchmark</div>
-                <div className="text-xs font-bold text-blue-400 mt-1 font-mono">
-                  {btcPrice > 0 ? `$${formatDynamicPrice(btcPrice)}` : '--'} / {ethPrice > 0 ? `$${formatDynamicPrice(ethPrice)}` : '--'}
-                </div>
-              </div>
-            </div>
-
-            {/* Real Calculated Indicator Levels */}
-            <div className="bg-[#0B0E14] p-4 rounded-2xl border border-slate-800 mb-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[#94A3B8]">1H Structure &amp; VWAP Bias</span>
-                <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black uppercase border ${
-                  isTrendBullish === null
-                    ? 'bg-slate-800 text-slate-300 border-slate-700'
-                    : isTrendBullish
-                    ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                    : 'bg-rose-500/20 text-rose-400 border-rose-500/40'
-                }`}>
-                  {isTrendBullish === null
-                    ? 'Syncing...'
-                    : `${isTrendBullish ? 'BULLISH' : 'BEARISH'} (RSI ${tech?.rsi14 ?? '--'})`}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-[#94A3B8]">24H Pivot Resistance (R1) / VWAP +1σ</span>
-                <span className="font-bold text-white font-mono">
-                  {tech ? `$${formatDynamicPrice(tech.pivotR1)} / $${formatDynamicPrice(tech.vwapStd1Upper)}` : '--'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-[#94A3B8]">24H Pivot Support (S1) / Fib 0.618</span>
-                <span className="font-bold text-white font-mono">
-                  {tech ? `$${formatDynamicPrice(tech.pivotS1)} / $${formatDynamicPrice(tech.fib618)}` : '--'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-[#94A3B8]">Top Depth Bid / Ask Walls</span>
-                <span className="font-bold text-amber-400 font-mono">
-                  {ob?.topBidWall?.price
-                    ? `$${formatDynamicPrice(ob.topBidWall.price)} / $${formatDynamicPrice(ob.topAskWall.price)}`
-                    : '--'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <span className="text-[#94A3B8]">1H ATR(14) &amp; Taker Buy Share</span>
-                <span className="font-bold text-cyan-300 font-mono">
-                  {tech ? `${tech.atrPct ?? '--'}% ATR • ${tech.takerBuyPct ?? '--'}% Buys` : '--'}
-                </span>
-              </div>
-            </div>
-
-            {analysisNote && (
-              <div className="mb-3 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300 font-mono">
-                {analysisNote}
-              </div>
-            )}
-
+          <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+            <span
+              className={`font-bold ${btcGuardActive ? 'text-rose-400' : 'text-slate-300'}`}
+            >
+              BTC {btc5mMovePct >= 0 ? '+' : ''}
+              {btc5mMovePct.toFixed(2)}%
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className="font-extrabold text-cyan-300">{confluence.score}% Conf</span>
             <button
               type="button"
-              disabled={loadingFeeds}
-              onClick={async () => {
-                await fetchLiveFeeds(activeSymbol);
-                setAnalysisNote(
-                  `Refreshed ${activeSymbol} @ ${new Date().toLocaleTimeString()} • VWAP $${tech ? formatDynamicPrice(tech.vwap) : '--'} • MACD Hist ${tech?.macdHist ?? '--'}`
-                );
-              }}
-              className="w-full py-3.5 bg-gradient-to-r from-blue-600 to-emerald-500 text-white font-bold text-sm rounded-2xl shadow-lg shadow-blue-600/30 hover:opacity-95 transition-opacity cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+              onClick={() => setShowGuardsDrawer((prev) => !prev)}
+              className="text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Toggle scanner guards"
             >
-              <Zap className="w-4 h-4" />
-              <span>{loadingFeeds ? 'Refreshing Public Feeds...' : `Refresh Live ${activeSymbol} Snapshot`}</span>
+              {showGuardsDrawer ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
             </button>
           </div>
         </div>
-      )}
+
+        {/* Guard Warnings if triggered */}
+        {btcGuardActive && (
+          <div className="mt-1.5 pt-1.5 border-t border-rose-500/30 text-[10px] text-rose-300 flex items-center gap-1.5">
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span>BTC 5m swing &gt;1.5% — Altcoin entries placed on HOLD</span>
+          </div>
+        )}
+        {hasConnectionError && (
+          <div className="mt-1.5 pt-1.5 border-t border-rose-500/30 text-[10px] font-bold text-rose-300">
+            API Connection Error — Check Binance/Bybit feed
+          </div>
+        )}
+
+        {/* Expandable Scanner, Guards, Today Summary & Auto-Tune Controls */}
+        {showGuardsDrawer && (
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-2.5">
+            {/* Active Benchmark Pair Switcher */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex gap-1 overflow-x-auto scrollbar-none">
+                {MONITORED_SYMBOLS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => setActiveSymbol(sym)}
+                    className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
+                      activeSymbol === sym
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-[#080E14] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {sym.replace('USDT', '')}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums shrink-0">
+                <span>{symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : '--'}</span>
+                <button
+                  type="button"
+                  onClick={() => void fetchScannerData(activeSymbol)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Refresh scanner"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingFeeds ? 'animate-spin text-emerald-400' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Market Regime + BTC Guard + Auto-Tune */}
+            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+              <button
+                type="button"
+                onClick={handleToggleRegimeAutoPause}
+                className="bg-[#080E14] border border-slate-800 rounded-lg p-2 text-left cursor-pointer"
+              >
+                <div className="text-[9px] text-slate-400 flex items-center justify-between">
+                  <span>Regime</span>
+                  <span className="text-cyan-400 font-bold">
+                    {regimeAutoPauseEnabled ? 'AUTO' : 'OFF'}
+                  </span>
+                </div>
+                <div
+                  className={`font-bold mt-0.5 ${
+                    isSidewaysRegime ? 'text-amber-300' : 'text-emerald-400'
+                  }`}
+                >
+                  {telemetry ? (isSidewaysRegime ? 'Sideways' : 'Trending') : '--'}
+                </div>
+              </button>
+
+              <div className="bg-[#080E14] border border-slate-800 rounded-lg p-2">
+                <div className="text-[9px] text-slate-400 flex items-center justify-between">
+                  <span>BTC Guard</span>
+                  {btcGuardActive ? (
+                    <ShieldAlert className="w-3 h-3 text-rose-400" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                  )}
+                </div>
+                <div
+                  className={`font-bold mt-0.5 ${
+                    btcGuardActive ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {btcGuardActive ? 'ALT HOLD' : 'CLEAR'}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRunAutoTune}
+                className="bg-indigo-500/15 border border-indigo-500/40 rounded-lg p-2 text-left cursor-pointer"
+              >
+                <div className="text-[9px] text-indigo-300 flex items-center gap-1 font-bold">
+                  <Sparkles className="w-2.5 h-2.5" />
+                  <span>Auto-Tune</span>
+                </div>
+                <div className="font-bold text-white mt-0.5">Run Check</div>
+              </button>
+            </div>
+
+            {/* Today's Performance Aggregate */}
+            <div className="bg-[#080E14] border border-slate-800 rounded-lg p-2">
+              <div className="flex items-center justify-between text-[9px] text-slate-400 mb-1.5">
+                <span className="font-bold uppercase">Today&apos;s Signals Summary</span>
+                <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                  {todayGlobalSummary.winRate !== null
+                    ? `${todayGlobalSummary.winRate.toFixed(1)}% W/R`
+                    : '0 Closed Today'}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1 text-center font-mono tabular-nums text-[10px]">
+                <div>
+                  <div className="text-[8px] text-slate-500">Total</div>
+                  <div className="font-bold text-white">{todayGlobalSummary.total}</div>
+                </div>
+                <div>
+                  <div className="text-[8px] text-sky-400">EP</div>
+                  <div className="font-bold text-sky-300">{todayGlobalSummary.epHit}</div>
+                </div>
+                <div>
+                  <div className="text-[8px] text-emerald-400">TP1</div>
+                  <div className="font-bold text-emerald-300">{todayGlobalSummary.tp1Hit}</div>
+                </div>
+                <div>
+                  <div className="text-[8px] text-rose-400">SL</div>
+                  <div className="font-bold text-rose-300">{todayGlobalSummary.slHit}</div>
+                </div>
+                <div>
+                  <div className="text-[8px] text-amber-400">Run</div>
+                  <div className="font-bold text-amber-300">{todayGlobalSummary.running}</div>
+                </div>
+              </div>
+            </div>
+
+            {tuneFeedback && (
+              <div className="text-[10px] text-indigo-200 bg-indigo-500/10 border border-indigo-500/30 rounded-lg px-2.5 py-1.5">
+                {tuneFeedback}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Search Bar (Matches Mockup) */}
+      <div className="relative mb-3">
+        <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search indicator name..."
+          className="w-full bg-[#0D151E] border border-slate-800/90 focus:border-emerald-500/50 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none transition-colors"
+        />
+      </div>
+
+      {/* Category Filter Chips (Matches Mockup) */}
+      <div className="flex flex-wrap gap-1.5 mb-4">
+        {FILTER_CHIPS.map((chip) => {
+          const isActive = selectedChip === chip;
+          const label = chip === 'All' ? `All (${indicators.length})` : chip;
+          return (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => setSelectedChip(chip)}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-all whitespace-nowrap ${
+                isActive
+                  ? 'border border-emerald-400/80 bg-emerald-500/15 text-emerald-300'
+                  : 'border border-slate-800 bg-[#0F1821] text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Indicator Groups & Sleek Card Rows */}
+      <div className="space-y-4">
+        {UI_GROUPS.map((group) => {
+          const groupItems = filteredIndicators.filter((i) => i.uiGroup === group);
+          if (groupItems.length === 0) return null;
+          const activeInGroup = groupItems.filter((i) => {
+            const pausedByRegime = regimeAutoPauseEnabled && isSidewaysRegime && i.category === 'Trend';
+            return i.enabled && !pausedByRegime;
+          }).length;
+          const isCollapsed = Boolean(collapsedGroups[group]);
+
+          return (
+            <section key={group}>
+              <button
+                type="button"
+                onClick={() =>
+                  setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+                }
+                className="w-full flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-slate-300 mb-2 cursor-pointer py-1"
+              >
+                <span>
+                  {group} ({activeInGroup}/{groupItems.length} ON)
+                </span>
+                {isCollapsed ? (
+                  <ChevronDown className="w-4 h-4 text-slate-400" />
+                ) : (
+                  <ChevronUp className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
+
+              {!isCollapsed && (
+                <div className="space-y-2.5">
+                  {groupItems.map((ind) => {
+                    const perf = perIndicatorPerf[ind.id];
+                    const reading = telemetry?.perIndicatorState[ind.id];
+                    const pausedByRegime =
+                      regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
+                    const isPaused = !ind.enabled || pausedByRegime;
+                    const winPct = perf ? Math.round(perf.allTimeWinRatePct) : 75;
+                    const todayDisplay =
+                      perf?.todayWinRatePct !== null && perf?.todayWinRatePct !== undefined
+                        ? `${perf.todayWinRatePct.toFixed(1)}%`
+                        : `${winPct.toFixed(1)}%`;
+                    const tpCount = perf?.todayTp1Hit || 0;
+                    const slCount = perf?.todaySlHit || 0;
+                    const totalTriggered = perf?.allTimeTotalTrades || 0;
+
+                    const radius = 19;
+                    const circumference = 2 * Math.PI * radius;
+                    const offset = circumference * (1 - Math.min(100, Math.max(0, winPct)) / 100);
+                    const ringColor = isPaused
+                      ? '#64748B'
+                      : winPct >= 70
+                      ? '#10B981'
+                      : '#F59E0B';
+
+                    const cardFailures = postMortems.filter((pm) => pm.indicatorId === ind.id);
+                    const isFailuresOpen = Boolean(expandedFailures[ind.id]);
+
+                    return (
+                      <div
+                        key={ind.id}
+                        className={`rounded-2xl border bg-[#0F1821] transition-all ${
+                          isPaused
+                            ? 'opacity-55 border-slate-800/60'
+                            : 'border-slate-800/90 hover:border-emerald-500/45'
+                        }`}
+                      >
+                        <div
+                          onClick={() => setSelectedDetailId(ind.id)}
+                          className="flex items-center justify-between gap-2.5 px-3 py-2.5 cursor-pointer"
+                        >
+                          {/* Left: Circular Win-Rate Ring */}
+                          <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
+                            <svg className="w-12 h-12 -rotate-90" viewBox="0 0 48 48">
+                              <circle
+                                cx="24"
+                                cy="24"
+                                r={radius}
+                                fill="none"
+                                stroke="rgba(51,65,85,0.45)"
+                                strokeWidth="3.8"
+                              />
+                              <circle
+                                cx="24"
+                                cy="24"
+                                r={radius}
+                                fill="none"
+                                stroke={ringColor}
+                                strokeWidth="3.8"
+                                strokeLinecap="round"
+                                strokeDasharray={circumference}
+                                strokeDashoffset={offset}
+                              />
+                            </svg>
+                            <span className="absolute text-[11px] font-extrabold font-mono text-white tabular-nums">
+                              {winPct}%
+                            </span>
+                          </div>
+
+                          {/* Middle: Indicator Name + Today/Triggered Telemetry */}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="text-[13px] font-extrabold text-white truncate">
+                                {ind.title}
+                              </h3>
+                              {!ind.enabled ? (
+                                <span className="text-[9px] font-black text-slate-300 bg-slate-700/80 px-1.5 py-0.2 rounded uppercase shrink-0">
+                                  PAUSED
+                                </span>
+                              ) : pausedByRegime ? (
+                                <span className="text-[9px] font-black text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded uppercase shrink-0">
+                                  CHOP
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {ind.subtitle}
+                              {ind.autoTunedStatus === 'TIGHTENED' && (
+                                <span className="text-amber-300 ml-1">· AI Tuned</span>
+                              )}
+                            </div>
+
+                            <div className="text-[10px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
+                              Today: {todayDisplay} ({tpCount} TP / {slCount} SL) · Triggered:{' '}
+                              {totalTriggered}
+                            </div>
+                          </div>
+
+                          {/* Right: Mini Dual-Line Sparkline + Master Toggle Switch */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <MiniSparkline sparkline={reading?.sparkline} paused={isPaused} />
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={ind.enabled}
+                              aria-label={`Toggle ${ind.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleIndicator(ind.id);
+                              }}
+                              className={`w-11 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer shrink-0 ${
+                                ind.enabled
+                                  ? 'bg-emerald-400 shadow-sm shadow-emerald-400/40'
+                                  : 'bg-slate-700'
+                              }`}
+                            >
+                              <div
+                                className={`w-5 h-5 rounded-full bg-white transition-transform shadow ${
+                                  ind.enabled ? 'translate-x-5' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Subtle Footer Action Row for Collapsible Failure Analysis & AI Tuning Note */}
+                        {(cardFailures.length > 0 || ind.autoTunedStatus === 'TIGHTENED') && (
+                          <div className="px-3 pb-2 pt-1 border-t border-slate-800/60 flex items-center justify-between text-[10px]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedFailures((prev) => ({
+                                  ...prev,
+                                  [ind.id]: !prev[ind.id]
+                                }));
+                              }}
+                              className="flex items-center gap-1 text-rose-300/90 hover:text-rose-200 font-semibold cursor-pointer"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Failed Signals &amp; Root Cause ({cardFailures.length})</span>
+                              {isFailuresOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+
+                            <span className="text-slate-400 flex items-center gap-1 font-mono">
+                              <Sliders className="w-3 h-3 text-emerald-400" />
+                              {ind.voteMultiplier}x
+                            </span>
+                          </div>
+                        )}
+
+                        {isFailuresOpen && (
+                          <div className="px-3 pb-3 space-y-1.5">
+                            {cardFailures.length === 0 ? (
+                              <div className="text-[10px] text-emerald-300 bg-[#080E14] rounded-lg p-2">
+                                Zero recent SL hits recorded for this indicator.
+                              </div>
+                            ) : (
+                              cardFailures.slice(0, 3).map((pm) => (
+                                <div
+                                  key={pm.id}
+                                  className="bg-[#080E14] border border-rose-500/25 rounded-xl p-2 text-[10px]"
+                                >
+                                  <div className="flex items-center justify-between font-mono tabular-nums mb-0.5">
+                                    <span className="font-bold text-white">
+                                      {pm.pair} · {pm.timeframe} · {pm.direction}
+                                    </span>
+                                    <span className="text-rose-400 font-bold">
+                                      -{pm.slRoiPct.toFixed(1)}% SL
+                                    </span>
+                                  </div>
+                                  <div className="text-[9px] text-rose-300 font-bold">
+                                    {pm.rootCauseTag}
+                                  </div>
+                                  <div className="text-[9px] text-slate-400 leading-snug">
+                                    EP ${formatDynamicPrice(pm.entryPrice)} · SL $
+                                    {formatDynamicPrice(pm.stopLossPrice)} — {pm.diagnosticNote}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          );
+        })}
+
+        {filteredIndicators.length === 0 && (
+          <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
+            No indicators match &ldquo;{searchQuery || selectedChip}&rdquo;.
+          </div>
+        )}
+      </div>
     </div>
   );
 };

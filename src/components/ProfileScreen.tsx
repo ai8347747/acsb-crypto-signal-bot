@@ -12,7 +12,8 @@ import {
   Key,
   Loader2,
   AlertCircle,
-  LogIn
+  LogIn,
+  History
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -203,7 +204,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       <div className="space-y-2 mb-6">
         {[
           { label: 'Exchange API Keys (Binance / Bybit)', icon: Key, screen: 'settings' as ScreenType },
-          { label: 'VIP Subscription & Upgrade', icon: Crown, screen: 'vip' as ScreenType },
+          { label: 'Signal History & Calendar', icon: History, screen: 'history' as ScreenType },
           { label: 'Telegram Bot & Channel', icon: Send, screen: 'telegram' as ScreenType },
           { label: 'Live Performance Rankings', icon: Award, screen: 'leaderboard' as ScreenType },
           { label: 'Support Center & FAQs', icon: Headphones, screen: 'support' as ScreenType },
