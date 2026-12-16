@@ -33,6 +33,7 @@ import {
 } from '../services/indicatorEngine';
 import type { MasterConfluenceResult } from '../engine/unifiedConfluence';
 import type { MultiAgentPipelineResult } from '../engine/multiAgentEngine';
+import type { Quant65EvaluationResult } from '../engine/quant65Engine';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 
 interface InstitutionalTerminalProps {
@@ -48,13 +49,15 @@ const FILTER_CHIPS: FilterChip[] = [
   'Oscillators',
   'Orderflow',
   'SMC',
-  'AI Suite'
+  'Quant ML'
 ];
 
 const UI_GROUPS: IndicatorUiGroup[] = [
   'TREND & MOVING AVERAGES',
-  'VOLUME & ORDERFLOW',
-  'SMC & AI CONFLUENCE'
+  'OSCILLATORS & VOLATILITY',
+  'VOLUME, VPVR & ORDERFLOW',
+  'SMC, PRICE ACTION & SESSION',
+  'QUANTITATIVE & STATISTICAL ML'
 ];
 
 const MONITORED_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'SUIUSDT'];
@@ -154,6 +157,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
   const [masterConfluence, setMasterConfluence] = useState<MasterConfluenceResult | null>(null);
   const [multiAgent, setMultiAgent] = useState<MultiAgentPipelineResult | null>(null);
+  const [quant65, setQuant65] = useState<Quant65EvaluationResult | null>(null);
   const [pythonWorkerOnline, setPythonWorkerOnline] = useState<boolean>(false);
   const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
   const [feedsError, setFeedsError] = useState<boolean>(false);
@@ -238,6 +242,9 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         if (hybridJson?.multiAgent) {
           setMultiAgent(hybridJson.multiAgent as MultiAgentPipelineResult);
         }
+        if (hybridJson?.quant65) {
+          setQuant65(hybridJson.quant65 as Quant65EvaluationResult);
+        }
       }
     } catch {
       setFeedsError(true);
@@ -260,8 +267,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   }, [syncedSignals, closedSignals]);
 
   const telemetry = useMemo(
-    () => computeIndicatorTelemetryFromKlines(activeSymbol, klines),
-    [activeSymbol, klines]
+    () => computeIndicatorTelemetryFromKlines(activeSymbol, klines, quant65),
+    [activeSymbol, klines, quant65]
   );
 
   const btcGuardActive = Math.abs(btc5mMovePct) > 1.5;
@@ -455,8 +462,13 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
 
   const filteredIndicators = indicators.filter((ind) => {
     const perf = perIndicatorPerf[ind.id];
+    const reading = telemetry?.perIndicatorState[ind.id];
     const q = searchQuery.trim().toLowerCase();
-    if (selectedChip === 'Top Performers' && (!perf || perf.allTimeWinRatePct < 75)) return false;
+    if (selectedChip === 'Top Performers') {
+      const hasHighWr = perf?.allTimeWinRatePct !== null && perf?.allTimeWinRatePct !== undefined && perf.allTimeWinRatePct >= 75;
+      const hasHighLiveConf = reading?.status === 'ACTIVE' && (reading?.confidencePct ?? 0) >= 75;
+      if (!hasHighWr && !hasHighLiveConf) return false;
+    }
     if (
       selectedChip !== 'All' &&
       selectedChip !== 'Top Performers' &&
@@ -992,25 +1004,38 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                   {groupItems.map((ind) => {
                     const perf = perIndicatorPerf[ind.id];
                     const reading = telemetry?.perIndicatorState[ind.id];
+                    const isUnavailable = reading?.status === 'DATA_UNAVAILABLE';
                     const pausedByRegime =
                       regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
                     const isPaused = !ind.enabled || pausedByRegime;
-                    const winPct = perf ? Math.round(perf.allTimeWinRatePct) : 75;
+                    const liveConf = reading?.confidencePct !== null && reading?.confidencePct !== undefined
+                      ? Math.round(reading.confidencePct)
+                      : 0;
+                    const hasClosedTrades = perf?.allTimeWinRatePct !== null && perf?.allTimeWinRatePct !== undefined;
+                    const ringPct = isUnavailable
+                      ? 0
+                      : hasClosedTrades
+                      ? Math.round(perf!.allTimeWinRatePct!)
+                      : liveConf;
                     const todayDisplay =
                       perf?.todayWinRatePct !== null && perf?.todayWinRatePct !== undefined
-                        ? `${perf.todayWinRatePct.toFixed(1)}%`
-                        : `${winPct.toFixed(1)}%`;
+                        ? `${perf.todayWinRatePct.toFixed(1)}% W/R`
+                        : isUnavailable
+                        ? 'DATA_UNAVAILABLE'
+                        : `Conf ${liveConf}%`;
                     const tpCount = perf?.todayTp1Hit || 0;
                     const slCount = perf?.todaySlHit || 0;
                     const totalTriggered = perf?.allTimeTotalTrades || 0;
 
                     const radius = 19;
                     const circumference = 2 * Math.PI * radius;
-                    const offset = circumference * (1 - Math.min(100, Math.max(0, winPct)) / 100);
-                    const ringColor = isPaused
+                    const offset = circumference * (1 - Math.min(100, Math.max(0, ringPct)) / 100);
+                    const ringColor = isPaused || isUnavailable
                       ? '#64748B'
-                      : winPct >= 70
+                      : reading?.bias === 'BULLISH'
                       ? '#10B981'
+                      : reading?.bias === 'BEARISH'
+                      ? '#F43F5E'
                       : '#F59E0B';
 
                     const cardFailures = postMortems.filter((pm) => pm.indicatorId === ind.id);
@@ -1029,7 +1054,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                           onClick={() => setSelectedDetailId(ind.id)}
                           className="flex items-center justify-between gap-2.5 px-3 py-2.5 cursor-pointer"
                         >
-                          {/* Left: Circular Win-Rate Ring */}
+                          {/* Left: Circular Confidence / Real Win-Rate Ring */}
                           <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
                             <svg className="w-12 h-12 -rotate-90" viewBox="0 0 48 48">
                               <circle
@@ -1052,12 +1077,12 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                                 strokeDashoffset={offset}
                               />
                             </svg>
-                            <span className="absolute text-[11px] font-extrabold font-mono text-white tabular-nums">
-                              {winPct}%
+                            <span className="absolute text-[10px] font-extrabold font-mono text-white tabular-nums">
+                              {isUnavailable ? 'N/A' : `${ringPct}%`}
                             </span>
                           </div>
 
-                          {/* Middle: Indicator Name + Today/Triggered Telemetry */}
+                          {/* Middle: Indicator Name + Live Real Reading / Dynamic Weight */}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
                               <h3 className="text-[13px] font-extrabold text-white truncate">
@@ -1067,6 +1092,10 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                                 <span className="text-[9px] font-black text-slate-300 bg-slate-700/80 px-1.5 py-0.2 rounded uppercase shrink-0">
                                   PAUSED
                                 </span>
+                              ) : isUnavailable ? (
+                                <span className="text-[8px] font-black text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 rounded uppercase shrink-0">
+                                  DATA_UNAVAILABLE
+                                </span>
                               ) : pausedByRegime ? (
                                 <span className="text-[9px] font-black text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded uppercase shrink-0">
                                   CHOP
@@ -1075,21 +1104,17 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             </div>
 
                             <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                              {ind.subtitle}
-                              {ind.autoTunedStatus === 'TIGHTENED' && (
-                                <span className="text-amber-300 ml-1">· AI Tuned</span>
-                              )}
+                              {reading?.readingLabel || ind.subtitle}
                             </div>
 
                             <div className="text-[10px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
-                              Today: {todayDisplay} ({tpCount} TP / {slCount} SL) · Triggered:{' '}
-                              {totalTriggered}
+                              {todayDisplay} · DynWt {(reading?.dynamicWeight ?? 0.5).toFixed(2)} · {tpCount} TP / {slCount} SL ({totalTriggered})
                             </div>
                           </div>
 
                           {/* Right: Mini Dual-Line Sparkline + Master Toggle Switch */}
                           <div className="flex items-center gap-2 shrink-0">
-                            <MiniSparkline sparkline={reading?.sparkline} paused={isPaused} />
+                            <MiniSparkline sparkline={reading?.sparkline} paused={isPaused || isUnavailable} />
 
                             <button
                               type="button"

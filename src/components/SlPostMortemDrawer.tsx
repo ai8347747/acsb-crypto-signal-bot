@@ -76,6 +76,23 @@ interface SlPostMortemResponse {
   chop14?: number;
   obi?: number | null;
   btcDominancePct?: number | null;
+  entryVsHitAudit?: {
+    entryMasterScore: number;
+    hitMasterScore: number;
+    entryRegime: string;
+    hitRegime: string;
+    entrySliceBars: number;
+    hitSliceBars: number;
+    quant65ActiveAtEntry: number;
+    quant65ActiveAtHit: number;
+    flippedAtHitCount: number;
+    flippedIndicators: Array<{
+      indicatorId: string;
+      name: string;
+      entrySignal: string;
+      hitSignal: string;
+    }>;
+  };
 }
 
 interface SlPostMortemDrawerProps {
@@ -519,6 +536,43 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                         {data.btcDominancePct !== null && data.btcDominancePct !== undefined ? `${data.btcDominancePct.toFixed(1)}%` : '--'}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {data.entryVsHitAudit && (
+                  <div className="mt-2.5 pt-2 border-t border-rose-500/20 font-mono text-[9px] space-y-1.5">
+                    <div className="flex items-center justify-between text-cyan-300 font-bold uppercase tracking-wider">
+                      <span>Entry vs SL Hit Slice Audit (65 Indicators)</span>
+                      <span>{data.entryVsHitAudit.flippedAtHitCount} Flipped</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 bg-[#080E14] rounded-xl p-2 border border-slate-800/80">
+                      <div>
+                        <div className="text-[#94A3B8]">Entry Slice ({data.entryVsHitAudit.entrySliceBars} bars)</div>
+                        <div className="text-white font-bold">
+                          Score {data.entryVsHitAudit.entryMasterScore >= 0 ? '+' : ''}
+                          {data.entryVsHitAudit.entryMasterScore} · {data.entryVsHitAudit.entryRegime}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="text-[#94A3B8]">SL Hit Slice ({data.entryVsHitAudit.hitSliceBars} bars)</div>
+                        <div className="text-rose-300 font-bold">
+                          Score {data.entryVsHitAudit.hitMasterScore >= 0 ? '+' : ''}
+                          {data.entryVsHitAudit.hitMasterScore} · {data.entryVsHitAudit.hitRegime}
+                        </div>
+                      </div>
+                    </div>
+                    {data.entryVsHitAudit.flippedIndicators.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {data.entryVsHitAudit.flippedIndicators.slice(0, 4).map((fl) => (
+                          <span
+                            key={fl.indicatorId}
+                            className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-200"
+                          >
+                            {fl.name}: {fl.entrySignal}→{fl.hitSignal}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

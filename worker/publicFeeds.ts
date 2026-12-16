@@ -54,6 +54,21 @@ export interface BtcDominanceSnapshot {
   marketCapChange24hPct: number;
 }
 
+export interface SpotPerpBasisSnapshot {
+  symbol: string;
+  spotPrice: number;
+  perpPrice: number;
+  basisPct: number;
+  backwardation: boolean;
+}
+
+export interface AggTradeTick {
+  price: number;
+  qty: number;
+  time: number;
+  isBuyerMaker: boolean;
+}
+
 export interface InstitutionalPublicFeeds {
   symbol: string;
   fetchedAt: number;
@@ -62,6 +77,9 @@ export interface InstitutionalPublicFeeds {
   topLongShort: TopTraderRatioSnapshot | null;
   funding: FundingRateSnapshot | null;
   orderBook: OrderBookImbalanceSnapshot | null;
+  orderBookRaw?: { bids: Array<[number, number]>; asks: Array<[number, number]> } | null;
+  spotPerpBasis: SpotPerpBasisSnapshot | null;
+  aggTrades: AggTradeTick[];
   deribit: DeribitOptionsSnapshot | null;
   fearGreed: FearGreedSnapshot | null;
   btcDominance: BtcDominanceSnapshot | null;
@@ -244,12 +262,17 @@ export async function fetchFundingRateZScore(symbol: string): Promise<FundingRat
   return result;
 }
 
+export interface OrderBookFullSnapshot extends OrderBookImbalanceSnapshot {
+  bids: Array<[number, number]>;
+  asks: Array<[number, number]>;
+}
+
 export async function fetchOrderBookImbalanceSnapshot(
   symbol: string
-): Promise<OrderBookImbalanceSnapshot | null> {
+): Promise<OrderBookFullSnapshot | null> {
   const sym = symbol.toUpperCase();
   const cacheKey = `obi:${sym}`;
-  const hit = getCached<OrderBookImbalanceSnapshot>(cacheKey);
+  const hit = getCached<OrderBookFullSnapshot>(cacheKey);
   if (hit) return hit;
 
   const depth = await fetchJsonSafe<{
@@ -258,20 +281,87 @@ export async function fetchOrderBookImbalanceSnapshot(
   }>(`${FAPI_BASE}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
 
   if (!depth?.bids || !depth?.asks) return null;
-  const bidVolTop20 = depth.bids.slice(0, 20).reduce((s, row) => s + (parseFloat(row[1]) || 0), 0);
-  const askVolTop20 = depth.asks.slice(0, 20).reduce((s, row) => s + (parseFloat(row[1]) || 0), 0);
+  const parsedBids: Array<[number, number]> = depth.bids
+    .slice(0, 20)
+    .map((row) => [parseFloat(row[0]), parseFloat(row[1])] as [number, number])
+    .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
+  const parsedAsks: Array<[number, number]> = depth.asks
+    .slice(0, 20)
+    .map((row) => [parseFloat(row[0]), parseFloat(row[1])] as [number, number])
+    .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
+
+  const bidVolTop20 = parsedBids.reduce((s, row) => s + row[1], 0);
+  const askVolTop20 = parsedAsks.reduce((s, row) => s + row[1], 0);
   const denom = bidVolTop20 + askVolTop20;
   const obi = denom > 1e-9 ? (bidVolTop20 - askVolTop20) / denom : 0;
 
-  const result: OrderBookImbalanceSnapshot = {
+  const result: OrderBookFullSnapshot = {
     symbol: sym,
     obi: Number(obi.toFixed(4)),
     bidVolTop20: Number(bidVolTop20.toFixed(2)),
     askVolTop20: Number(askVolTop20.toFixed(2)),
+    bids: parsedBids,
+    asks: parsedAsks,
     fetchedAt: Date.now()
   };
   setCached(cacheKey, result, 12_000);
   return result;
+}
+
+export async function fetchSpotPerpBasis(symbol: string): Promise<SpotPerpBasisSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `basis:${sym}`;
+  const hit = getCached<SpotPerpBasisSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const [spotRes, perpRes] = await Promise.all([
+    fetchJsonSafe<{ price?: string }>(`https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe<{ price?: string }>(`${FAPI_BASE}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`)
+  ]);
+
+  const spotPrice = spotRes?.price ? parseFloat(spotRes.price) : NaN;
+  const perpPrice = perpRes?.price ? parseFloat(perpRes.price) : NaN;
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0 || !Number.isFinite(perpPrice) || perpPrice <= 0) {
+    return null;
+  }
+
+  const basisPct = ((perpPrice - spotPrice) / spotPrice) * 100;
+  const result: SpotPerpBasisSnapshot = {
+    symbol: sym,
+    spotPrice,
+    perpPrice,
+    basisPct: Number(basisPct.toFixed(4)),
+    backwardation: basisPct < -0.05
+  };
+  setCached(cacheKey, result, 15_000);
+  return result;
+}
+
+export async function fetchAggTrades(symbol: string, limit = 500): Promise<AggTradeTick[]> {
+  const sym = symbol.toUpperCase();
+  const safeLimit = Math.min(Math.max(limit, 50), 1000);
+  const cacheKey = `agg:${sym}:${safeLimit}`;
+  const hit = getCached<AggTradeTick[]>(cacheKey);
+  if (hit) return hit;
+
+  const rows = await fetchJsonSafe<Array<{ p: string; q: string; T: number; m: boolean }>>(
+    `${FAPI_BASE}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=${safeLimit}`
+  );
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  const parsed: AggTradeTick[] = rows
+    .map((r) => ({
+      price: parseFloat(r.p),
+      qty: parseFloat(r.q),
+      time: Number(r.T),
+      isBuyerMaker: Boolean(r.m)
+    }))
+    .filter((t) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.price > 0 && t.qty > 0 && t.time > 0);
+
+  if (parsed.length > 0) {
+    setCached(cacheKey, parsed, 10_000);
+  }
+  return parsed;
 }
 
 export async function fetchDeribitOptionsSummary(): Promise<DeribitOptionsSnapshot | null> {
@@ -367,17 +457,29 @@ export async function fetchInstitutionalPublicFeeds(
   symbol: string
 ): Promise<InstitutionalPublicFeeds> {
   const sym = symbol.toUpperCase();
-  const [openInterest, bybitOi, topLongShort, funding, orderBook, deribit, fearGreed, btcDominance] =
-    await Promise.all([
-      fetchOpenInterestHist(sym),
-      fetchBybitOpenInterest(sym),
-      fetchTopLongShortRatio(sym),
-      fetchFundingRateZScore(sym),
-      fetchOrderBookImbalanceSnapshot(sym),
-      fetchDeribitOptionsSummary(),
-      fetchFearGreedIndex(),
-      fetchBtcDominanceGlobal()
-    ]);
+  const [
+    openInterest,
+    bybitOi,
+    topLongShort,
+    funding,
+    orderBook,
+    spotPerpBasis,
+    aggTrades,
+    deribit,
+    fearGreed,
+    btcDominance
+  ] = await Promise.all([
+    fetchOpenInterestHist(sym),
+    fetchBybitOpenInterest(sym),
+    fetchTopLongShortRatio(sym),
+    fetchFundingRateZScore(sym),
+    fetchOrderBookImbalanceSnapshot(sym),
+    fetchSpotPerpBasis(sym),
+    fetchAggTrades(sym, 500),
+    fetchDeribitOptionsSummary(),
+    fetchFearGreedIndex(),
+    fetchBtcDominanceGlobal()
+  ]);
 
   return {
     symbol: sym,
@@ -387,6 +489,9 @@ export async function fetchInstitutionalPublicFeeds(
     topLongShort,
     funding,
     orderBook,
+    orderBookRaw: orderBook ? { bids: orderBook.bids, asks: orderBook.asks } : null,
+    spotPerpBasis,
+    aggTrades,
     deribit,
     fearGreed,
     btcDominance

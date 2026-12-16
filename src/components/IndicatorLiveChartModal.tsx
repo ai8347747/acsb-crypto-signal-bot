@@ -541,13 +541,18 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
     const times = candleData.map((d) => d.time);
 
     // Main overlays based on indicator & live tuning sliders
-    if (indicator.id === 'supertrend') {
+    if (indicator.id === 'tr_supertrend' || indicator.id === 'tr_psar' || indicator.id === 'tr_chandelier_exit') {
       const st = calcSupertrendSeries(klines, Math.max(5, lengthPeriod), Math.max(1.5, deltaThreshold));
       const emaBase = calcEmaSeries(closes, Math.max(12, lengthPeriod * 2));
       o1.setData(times.map((t, i) => ({ time: t, value: st[i].line })));
       o2.setData(times.map((t, i) => ({ time: t, value: emaBase[i] })));
       o3.setData([]);
-    } else if (indicator.id === 'bollinger-squeeze') {
+    } else if (
+      indicator.id === 'osc_ttm_squeeze' ||
+      indicator.id === 'vol_keltner' ||
+      indicator.id === 'vol_donchian' ||
+      indicator.id === 'vol_mean_rev_z'
+    ) {
       const winLen = Math.max(10, lengthPeriod);
       const upper: Array<{ time: UTCTimestamp; value: number }> = [];
       const lower: Array<{ time: UTCTimestamp; value: number }> = [];
@@ -572,8 +577,16 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       o3.setData(times.map((t, i) => ({ time: t, value: anchor[i] })));
     }
 
-    // Lower oscillator pane (Net Delta Slope / RSI Centered / Zero-Lag MACD 8,21,5)
-    if (indicator.id === 'rsi-divergence' || indicator.id === 'adx-trend') {
+    // Lower oscillator pane (Net Delta Slope / RSI Centered / MACD 12,26,9)
+    if (
+      indicator.id === 'osc_rsi_14' ||
+      indicator.id === 'osc_stoch_rsi' ||
+      indicator.id === 'osc_mfi_14' ||
+      indicator.id === 'osc_cci_20' ||
+      indicator.id === 'osc_williams_r' ||
+      indicator.id === 'osc_ultimate' ||
+      indicator.id === 'tr_adx'
+    ) {
       const oscPts = klines.map((_, i) => {
         const val = calcRsiAt(closes.slice(0, i + 1), Math.max(6, lengthPeriod)) ?? 50;
         return { time: times[i], value: val - 50 };
@@ -584,17 +597,12 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       );
       subOsc.setData(oscPts);
       subSig.setData(times.map((t, i) => ({ time: t, value: sigSeries[i] })));
-    } else if (indicator.id === 'macd-momentum') {
-      const zlema = (vals: number[], period: number) => {
-        const lag = Math.max(1, Math.floor((period - 1) / 2));
-        const adj = vals.map((v, idx) => 2 * v - (idx >= lag ? vals[idx - lag] : vals[0]));
-        return calcEmaSeries(adj, period);
-      };
+    } else if (indicator.id === 'osc_macd' || indicator.id === 'osc_roc_12') {
       const fastLen = Math.max(4, lengthPeriod);
-      const slowLen = Math.max(fastLen + 6, 21);
+      const slowLen = Math.max(fastLen + 6, 26);
       const sigLen = Math.max(3, smoothing);
-      const line = zlema(closes, fastLen).map((v, i) => v - zlema(closes, slowLen)[i]);
-      const sig = zlema(line, sigLen);
+      const line = calcEmaSeries(closes, fastLen).map((v, i) => v - calcEmaSeries(closes, slowLen)[i]);
+      const sig = calcEmaSeries(line, sigLen);
       const hist = line.map((v, i) => v - sig[i]);
       subOsc.setData(times.map((t, i) => ({ time: t, value: hist[i] })));
       subSig.setData(times.map((t, i) => ({ time: t, value: sig[i] })));
@@ -1225,7 +1233,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
               <div>
                 <div className="text-[10px] text-slate-400">All-Time Cumulative W/R</div>
                 <div className="text-base font-black text-emerald-400">
-                  {performance.allTimeWinRatePct.toFixed(1)}%
+                  {performance.allTimeWinRatePct !== null
+                    ? `${performance.allTimeWinRatePct.toFixed(1)}%`
+                    : 'DATA_UNAVAILABLE'}
                 </div>
               </div>
               <div className="text-right text-[11px] text-slate-300">

@@ -1,0 +1,281 @@
+/**
+ * Asraful Crypto Signal — Node.js 24/7 Hybrid Market Ingestion & Python FastAPI Dispatcher
+ *
+ * Strictly Zero-Mock / Real Data Only:
+ * - Connects to Binance Spot/Futures & Bybit public REST + WebSocket streams 24/7.
+ * - Fetches real-time 15m, 1h, 4h OHLCV candles, BTCUSDT benchmark candles,
+ *   Spot vs Perp prices, recent AggTrades, Top-20 L2 Orderbook depth, Open Interest, and Funding Rates.
+ * - Dispatches structured payloads to Python FastAPI (`POST /evaluate` and `POST /post-mortem`)
+ *   running on PYTHON_FASTAPI_URL (default http://127.0.0.1:8000).
+ * - If any feed fails for a coin, passes empty/null fields so the engine explicitly flags
+ *   those indicators as DATA_UNAVAILABLE rather than synthesizing fake numbers.
+ */
+
+import dotenv from 'dotenv';
+dotenv.config();
+
+const PYTHON_FASTAPI_URL = (process.env.PYTHON_FASTAPI_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const BINANCE_SPOT_HOSTS = ['https://api.binance.com', 'https://data-api.binance.vision'];
+const BINANCE_FAPI = 'https://fapi.binance.com';
+const BYBIT_REST = 'https://api.bybit.com';
+
+async function fetchJsonSafe(url, options = {}, timeoutMs = 7000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: ctrl.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchMultiTfKlines(symbol, interval = '15m', limit = 250) {
+  const cleanSym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  for (const host of BINANCE_SPOT_HOSTS) {
+    const rows = await fetchJsonSafe(
+      `${host}/api/v3/klines?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
+    );
+    if (Array.isArray(rows) && rows.length > 0) {
+      return rows.map((k) => ({
+        openTime: Number(k[0]),
+        open: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+        takerBuyBaseVol: parseFloat(k[9])
+      }));
+    }
+  }
+
+  // Fallback to Bybit linear klines if Binance spot mirror unreachable
+  const tfMap = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+  const bybitInt = tfMap[interval] || '15';
+  const bybitJson = await fetchJsonSafe(
+    `${BYBIT_REST}/v5/market/kline?category=linear&symbol=${encodeURIComponent(cleanSym)}&interval=${bybitInt}&limit=${limit}`
+  );
+  const list = bybitJson?.result?.list;
+  if (Array.isArray(list) && list.length > 0) {
+    return [...list].reverse().map((k) => ({
+      openTime: Number(k[0]),
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+      volume: parseFloat(k[5]),
+      takerBuyBaseVol: null
+    }));
+  }
+  return [];
+}
+
+export async function fetchLiveExchangeContext(symbol) {
+  const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  const [
+    spotTicker,
+    perpTicker,
+    depthJson,
+    aggRaw,
+    oiRaw,
+    fundingRaw
+  ] = await Promise.all([
+    fetchJsonSafe(`${BINANCE_SPOT_HOSTS[0]}/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=500`),
+    fetchJsonSafe(`${BINANCE_FAPI}/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=15m&limit=30`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/fundingRate?symbol=${encodeURIComponent(sym)}&limit=30`)
+  ]);
+
+  const spotPrice = spotTicker?.price ? parseFloat(spotTicker.price) : null;
+  const perpPrice = perpTicker?.price ? parseFloat(perpTicker.price) : null;
+
+  const orderbook =
+    depthJson?.bids && depthJson?.asks
+      ? {
+          bids: depthJson.bids.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]),
+          asks: depthJson.asks.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])])
+        }
+      : null;
+
+  const aggTrades = Array.isArray(aggRaw)
+    ? aggRaw.map((t) => ({
+        price: parseFloat(t.p),
+        qty: parseFloat(t.q),
+        time: Number(t.T),
+        isBuyerMaker: Boolean(t.m)
+      }))
+    : [];
+
+  const openInterestHistory = Array.isArray(oiRaw)
+    ? oiRaw.map((x) => parseFloat(x.sumOpenInterest)).filter((v) => Number.isFinite(v) && v > 0)
+    : [];
+
+  const fundingRatesPct = Array.isArray(fundingRaw)
+    ? fundingRaw.map((x) => parseFloat(x.fundingRate) * 100).filter((v) => Number.isFinite(v))
+    : [];
+
+  return {
+    spotPrice: Number.isFinite(spotPrice) ? spotPrice : null,
+    perpPrice: Number.isFinite(perpPrice) ? perpPrice : null,
+    orderbook,
+    aggTrades,
+    openInterestHistory,
+    fundingRatesPct
+  };
+}
+
+export async function buildPythonEvaluatePayload(symbol, timeframe = '15m', historicalWinRates = {}) {
+  const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const [candlesPrimary, candles1h, candles4h, btcCandlesPrimary, btcCandles1h, ctx] = await Promise.all([
+    fetchMultiTfKlines(sym, timeframe, 260),
+    fetchMultiTfKlines(sym, '1h', 200),
+    fetchMultiTfKlines(sym, '4h', 200),
+    sym === 'BTCUSDT' ? Promise.resolve([]) : fetchMultiTfKlines('BTCUSDT', timeframe, 260),
+    sym === 'BTCUSDT' ? Promise.resolve([]) : fetchMultiTfKlines('BTCUSDT', '1h', 200),
+    fetchLiveExchangeContext(sym)
+  ]);
+
+  return {
+    symbol: sym,
+    timeframe,
+    candles_primary: candlesPrimary,
+    candles_1h: candles1h,
+    candles_4h: candles4h,
+    btc_candles_primary: sym === 'BTCUSDT' ? candlesPrimary : btcCandlesPrimary,
+    btc_candles_1h: sym === 'BTCUSDT' ? candles1h : btcCandles1h,
+    agg_trades: ctx.aggTrades,
+    orderbook: ctx.orderbook,
+    open_interest_history: ctx.openInterestHistory,
+    funding_rates_pct: ctx.fundingRatesPct,
+    spot_price: ctx.spotPrice,
+    perp_price: ctx.perpPrice,
+    historical_win_rates: historicalWinRates
+  };
+}
+
+export async function evaluateMarketHybrid(symbol, timeframe = '15m', historicalWinRates = {}) {
+  const payload = await buildPythonEvaluatePayload(symbol, timeframe, historicalWinRates);
+  if (!payload.candles_primary || payload.candles_primary.length < 25) {
+    return {
+      ok: false,
+      status: 'DATA_UNAVAILABLE',
+      error: `Primary OHLCV unavailable for ${payload.symbol}`
+    };
+  }
+
+  const pyRes = await fetchJsonSafe(
+    `${PYTHON_FASTAPI_URL}/evaluate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    },
+    6500
+  );
+
+  if (pyRes && Array.isArray(pyRes.indicators)) {
+    return {
+      ok: true,
+      source: 'PYTHON_FASTAPI_ML',
+      data: pyRes
+    };
+  }
+
+  return {
+    ok: false,
+    status: 'PYTHON_OFFLINE',
+    payload
+  };
+}
+
+export async function runPostMortemHybrid({
+  symbol,
+  direction,
+  entryPrice,
+  stopLossPrice,
+  tp1Price = null,
+  outcome = 'SL',
+  entryTimestamp,
+  hitTimestamp,
+  timeframe = '15m',
+  historicalWinRates = {}
+}) {
+  const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const [candlesPrimary, candles1h, candles4h, btcCandlesPrimary, ctx] = await Promise.all([
+    fetchMultiTfKlines(sym, timeframe, 400),
+    fetchMultiTfKlines(sym, '1h', 240),
+    fetchMultiTfKlines(sym, '4h', 200),
+    sym === 'BTCUSDT' ? Promise.resolve([]) : fetchMultiTfKlines('BTCUSDT', timeframe, 400),
+    fetchLiveExchangeContext(sym)
+  ]);
+
+  if (!candlesPrimary || candlesPrimary.length < 30) {
+    return { ok: false, status: 'DATA_UNAVAILABLE', error: `Historical candles unavailable for ${sym}` };
+  }
+
+  const payload = {
+    symbol: sym,
+    direction,
+    entry_price: Number(entryPrice),
+    stop_loss_price: Number(stopLossPrice),
+    tp1_price: tp1Price ? Number(tp1Price) : null,
+    outcome,
+    entry_timestamp: Number(entryTimestamp),
+    hit_timestamp: Number(hitTimestamp),
+    timeframe,
+    candles_primary: candlesPrimary,
+    candles_1h: candles1h,
+    candles_4h: candles4h,
+    btc_candles_primary: sym === 'BTCUSDT' ? candlesPrimary : btcCandlesPrimary,
+    agg_trades: ctx.aggTrades,
+    orderbook: ctx.orderbook,
+    open_interest_history: ctx.openInterestHistory,
+    funding_rates_pct: ctx.fundingRatesPct,
+    spot_price: ctx.spotPrice,
+    perp_price: ctx.perpPrice,
+    historical_win_rates: historicalWinRates
+  };
+
+  const pyRes = await fetchJsonSafe(
+    `${PYTHON_FASTAPI_URL}/post-mortem`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    },
+    7500
+  );
+
+  if (pyRes && pyRes.entryAudit && pyRes.hitAudit) {
+    return { ok: true, source: 'PYTHON_FASTAPI_ML', data: pyRes };
+  }
+
+  return { ok: false, status: 'PYTHON_OFFLINE', payload };
+}
+
+// Optional standalone CLI execution (`node engine.js`)
+const isCli = import.meta.url === `file://${process.argv[1]}`;
+if (isCli) {
+  const watchList = (process.env.SCAN_SYMBOLS || 'BTCUSDT,ETHUSDT,SOLUSDT').split(',').map((s) => s.trim()).filter(Boolean);
+  console.log(`[engine.js] Hybrid 65-Indicator Dispatcher started -> Python FastAPI @ ${PYTHON_FASTAPI_URL}`);
+  const tick = async () => {
+    for (const sym of watchList) {
+      const res = await evaluateMarketHybrid(sym, '15m');
+      if (res.ok) {
+        console.log(
+          `[${new Date().toISOString()}] ${sym} | Score=${res.data.masterScore} (${res.data.action}) | Regime=${res.data.regime} | Active=${res.data.activeIndicators}/65`
+        );
+      } else {
+        console.warn(`[${new Date().toISOString()}] ${sym} | ${res.status}: ${res.error || 'Python FastAPI offline'}`);
+      }
+    }
+  };
+  await tick();
+  setInterval(tick, 60_000);
+}

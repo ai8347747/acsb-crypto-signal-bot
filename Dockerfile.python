@@ -9,11 +9,11 @@ COPY python_worker ./python_worker
 RUN mkdir -p /app/data
 
 ENV PYTHONUNBUFFERED=1
-ENV PYTHON_WORKER_PORT=3002
+ENV PYTHON_WORKER_PORT=8000
 
-EXPOSE 3002
+EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3002/healthz', timeout=4)" || exit 1
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)" || exit 1
 
-CMD ["python3", "python_worker/main.py"]
+CMD ["uvicorn", "python_worker.main:app", "--host", "0.0.0.0", "--port", "8000"]

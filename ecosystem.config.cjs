@@ -14,7 +14,8 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PORT: 3000,
-        PYTHON_WORKER_PORT: 3002
+        PYTHON_WORKER_PORT: 8000,
+        PYTHON_FASTAPI_URL: 'http://127.0.0.1:8000'
       },
       error_file: './logs/web-err.log',
       out_file: './logs/web-out.log',
@@ -22,9 +23,9 @@ module.exports = {
       time: true
     },
     {
-      name: 'acsb-confluence-worker',
-      script: 'npx',
-      args: 'tsx worker/index.ts',
+      name: 'acsb-hybrid-engine',
+      script: 'node',
+      args: 'engine.js',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
@@ -34,27 +35,27 @@ module.exports = {
       exp_backoff_restart_delay: 500,
       env: {
         NODE_ENV: 'production',
-        WORKER_HEALTH_PORT: 3001
+        PYTHON_FASTAPI_URL: 'http://127.0.0.1:8000'
       },
-      error_file: './logs/worker-err.log',
-      out_file: './logs/worker-out.log',
+      error_file: './logs/engine-err.log',
+      out_file: './logs/engine-out.log',
       merge_logs: true,
       time: true
     },
     {
-      name: 'acsb-python-quant-worker',
-      script: 'python3',
-      args: 'python_worker/main.py',
+      name: 'acsb-python-fastapi',
+      script: 'uvicorn',
+      args: 'python_worker.main:app --host 0.0.0.0 --port 8000',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
       watch: false,
-      max_memory_restart: '512M',
+      max_memory_restart: '768M',
       restart_delay: 4000,
       exp_backoff_restart_delay: 500,
       env: {
         PYTHONUNBUFFERED: '1',
-        PYTHON_WORKER_PORT: 3002
+        PYTHON_WORKER_PORT: 8000
       },
       error_file: './logs/python-worker-err.log',
       out_file: './logs/python-worker-out.log',
