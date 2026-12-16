@@ -6,6 +6,7 @@ import {
 import { ScreenType } from '../types';
 import { TOP_50_SCANNED_COINS, ScannedCoin } from '../data/scannerData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
 
 interface AnalyticsProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -180,6 +181,11 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
           <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
         </button>
+      </div>
+
+      {/* Remote Python Quant Engine Connection Status */}
+      <div className="mb-3 z-10 relative">
+        <PythonEngineStatusBadge />
       </div>
 
       {/* Live Stats Summary Card */}

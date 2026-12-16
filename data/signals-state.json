@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "lastRunAt": "2026-12-16T08:33:46.652Z",
+  "lastRunAt": "2026-12-16T15:54:26.513Z",
   "lastScanSummary": {
     "scannedPairs": 50,
     "activeSignalsCount": 10,
@@ -9,40 +9,40 @@
     "tpHitsThisRun": 0,
     "slHitsThisRun": 0,
     "btcMacroFilter": {
-      "btcClose": 44546.69,
-      "btcEma50": 45512.11339431872,
-      "btcRsi14": 41.78009771399018,
+      "btcClose": 42931.48,
+      "btcEma50": 45051.95438378708,
+      "btcRsi14": 28.205907541278236,
       "blockAltcoinLongs": true,
       "blockAltcoinShorts": false,
       "biasLabel": "Bearish (Altcoin LONG Blocked)"
     },
     "topScores": [
       {
-        "symbol": "BNBUSDT",
+        "symbol": "AVAXUSDT",
+        "direction": "SHORT",
+        "score": 89,
+        "confluence": "4/5"
+      },
+      {
+        "symbol": "HBARUSDT",
+        "direction": "SHORT",
+        "score": 88,
+        "confluence": "4/5"
+      },
+      {
+        "symbol": "ARBUSDT",
         "direction": "SHORT",
         "score": 87,
         "confluence": "4/5"
       },
       {
-        "symbol": "PEPEUSDT",
-        "direction": "LONG",
-        "score": 76,
+        "symbol": "TRXUSDT",
+        "direction": "SHORT",
+        "score": 70,
         "confluence": "4/5"
       },
       {
-        "symbol": "LINKUSDT",
-        "direction": "SHORT",
-        "score": 68,
-        "confluence": "3/5"
-      },
-      {
-        "symbol": "NEARUSDT",
-        "direction": "SHORT",
-        "score": 68,
-        "confluence": "3/5"
-      },
-      {
-        "symbol": "APTUSDT",
+        "symbol": "BTCUSDT",
         "direction": "SHORT",
         "score": 68,
         "confluence": "3/5"
@@ -147,8 +147,8 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797410026652,
-      "highestPriceSinceSignal": 0.283,
+      "lastCheckedAtMs": 1797436466513,
+      "highestPriceSinceSignal": 0.2831,
       "lowestPriceSinceSignal": 0.2708,
       "highestTpHit": 4,
       "stoppedOut": false,
@@ -212,8 +212,8 @@
           "price": 1.400256,
           "priceFormatted": "1.40",
           "expectedRoiPct": 128.00000000000006,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797412739999
         },
         {
           "level": 6,
@@ -221,8 +221,8 @@
           "price": 1.36884,
           "priceFormatted": "1.37",
           "expectedRoiPct": 169.99999999999994,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797430559999
         },
         {
           "level": 7,
@@ -230,8 +230,8 @@
           "price": 1.31648,
           "priceFormatted": "1.32",
           "expectedRoiPct": 239.99999999999986,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797433859999
         },
         {
           "level": 8,
@@ -254,13 +254,13 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797232561926,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 1.499,
-      "lowestPriceSinceSignal": 1.401,
-      "highestTpHit": 4,
+      "lowestPriceSinceSignal": 1.311,
+      "highestTpHit": 7,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "TP4 HIT ✅",
+      "status": "TP7 HIT ✅",
       "entryTelegramSent": true,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -284,8 +284,8 @@
           "price": 0.04417824515979281,
           "priceFormatted": "0.04418",
           "expectedRoiPct": 26.737044471115727,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797435719999
         },
         {
           "level": 2,
@@ -362,13 +362,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 0.04558,
-      "lowestPriceSinceSignal": 0.04482,
-      "highestTpHit": 0,
+      "lowestPriceSinceSignal": 0.04414,
+      "highestTpHit": 1,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP1 HIT ✅",
       "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -392,8 +392,8 @@
           "price": 0.31455651265200524,
           "priceFormatted": "0.31456",
           "expectedRoiPct": 29.65170153316351,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797412739999
         },
         {
           "level": 2,
@@ -470,13 +470,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 0.3226,
-      "lowestPriceSinceSignal": 0.3181,
-      "highestTpHit": 0,
+      "lowestPriceSinceSignal": 0.3097,
+      "highestTpHit": 1,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP1 HIT ✅",
       "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -500,8 +500,8 @@
           "price": 0.11918871329235398,
           "priceFormatted": "0.11919",
           "expectedRoiPct": 33.362838896382506,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797435719999
         },
         {
           "level": 2,
@@ -578,13 +578,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797409420703,
-      "lastCheckedAtMs": 1797410026652,
-      "highestPriceSinceSignal": 0.1225,
-      "lowestPriceSinceSignal": 0.1218,
-      "highestTpHit": 0,
+      "lastCheckedAtMs": 1797436466513,
+      "highestPriceSinceSignal": 0.1226,
+      "lowestPriceSinceSignal": 0.1189,
+      "highestTpHit": 1,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP1 HIT ✅",
       "entryTelegramSent": true,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -608,8 +608,8 @@
           "price": 424.39909613389347,
           "priceFormatted": "424.40",
           "expectedRoiPct": 27.885241013506096,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797412739999
         },
         {
           "level": 2,
@@ -617,8 +617,8 @@
           "price": 418.39819226778695,
           "priceFormatted": "418.40",
           "expectedRoiPct": 55.77048202701219,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797435659999
         },
         {
           "level": 3,
@@ -686,13 +686,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797409420703,
-      "lastCheckedAtMs": 1797410026652,
-      "highestPriceSinceSignal": 430.94,
-      "lowestPriceSinceSignal": 430.05,
-      "highestTpHit": 0,
+      "lastCheckedAtMs": 1797436466513,
+      "highestPriceSinceSignal": 430.95,
+      "lowestPriceSinceSignal": 417.38,
+      "highestTpHit": 2,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP2 HIT ✅",
       "entryTelegramSent": true,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -716,8 +716,8 @@
           "price": 3.724286718228074,
           "priceFormatted": "3.72",
           "expectedRoiPct": 31.04652186639199,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797434759999
         },
         {
           "level": 2,
@@ -794,13 +794,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 3.839,
-      "lowestPriceSinceSignal": 3.766,
-      "highestTpHit": 0,
+      "lowestPriceSinceSignal": 3.709,
+      "highestTpHit": 1,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP1 HIT ✅",
       "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -824,8 +824,8 @@
           "price": 1371.2584522435145,
           "priceFormatted": "1,371.26",
           "expectedRoiPct": 32.34545523961177,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797412679999
         },
         {
           "level": 2,
@@ -833,8 +833,8 @@
           "price": 1348.7169044870293,
           "priceFormatted": "1,348.72",
           "expectedRoiPct": 64.69091047922322,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797430919999
         },
         {
           "level": 3,
@@ -842,8 +842,8 @@
           "price": 1333.6892059827057,
           "priceFormatted": "1,333.69",
           "expectedRoiPct": 86.25454730563095,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797431339999
         },
         {
           "level": 4,
@@ -851,8 +851,8 @@
           "price": 1318.6615074783822,
           "priceFormatted": "1,318.66",
           "expectedRoiPct": 107.8181841320387,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797434759999
         },
         {
           "level": 5,
@@ -902,13 +902,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 1398.58,
-      "lowestPriceSinceSignal": 1382.69,
-      "highestTpHit": 0,
+      "lowestPriceSinceSignal": 1309.71,
+      "highestTpHit": 4,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "MONITORING",
+      "status": "TP4 HIT ✅",
       "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
@@ -986,8 +986,8 @@
           "price": 2.2466399999999997,
           "priceFormatted": "2.25",
           "expectedRoiPct": 240.00000000000017,
-          "hit": false,
-          "hitAtMs": null
+          "hit": true,
+          "hitAtMs": 1797412739999
         },
         {
           "level": 8,
@@ -1010,13 +1010,13 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 2.563,
-      "lowestPriceSinceSignal": 2.256,
-      "highestTpHit": 6,
+      "lowestPriceSinceSignal": 2.155,
+      "highestTpHit": 7,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
-      "status": "TP6 HIT ✅",
+      "status": "TP7 HIT ✅",
       "entryTelegramSent": true,
       "slTelegramSent": false
     },
@@ -1117,7 +1117,7 @@
       "timeframe": "15m",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797410026652,
+      "lastCheckedAtMs": 1797436466513,
       "highestPriceSinceSignal": 42.48,
       "lowestPriceSinceSignal": 38.59,
       "highestTpHit": 6,

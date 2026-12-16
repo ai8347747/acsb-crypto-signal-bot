@@ -15,6 +15,7 @@ import {
   getSavedFcmToken,
   saveFcmTokenToFirestore
 } from '../services/notifications';
+import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
 
 const OVERVIEW_COINS = [
   { symbol: 'BTC', name: 'Bitcoin' },
@@ -134,7 +135,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
       <div className="absolute top-0 right-0 w-72 h-72 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-20 left-0 w-72 h-72 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-3 min-w-0">
           <div 
             onClick={() => setCurrentScreen('profile')} 
@@ -205,6 +206,11 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             )}
           </button>
         </div>
+      </div>
+
+      {/* Live Remote Python Quant Engine Connection Status */}
+      <div className="mb-5">
+        <PythonEngineStatusBadge />
       </div>
 
       {alertStatusToast && (

@@ -35,6 +35,7 @@ import type { MasterConfluenceResult } from '../engine/unifiedConfluence';
 import type { MultiAgentPipelineResult } from '../engine/multiAgentEngine';
 import type { Quant65EvaluationResult } from '../engine/quant65Engine';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
+import { PythonEngineStatusBadge, type PythonEngineStatus } from './PythonEngineStatusBadge';
 
 interface InstitutionalTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -159,6 +160,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [multiAgent, setMultiAgent] = useState<MultiAgentPipelineResult | null>(null);
   const [quant65, setQuant65] = useState<Quant65EvaluationResult | null>(null);
   const [pythonWorkerOnline, setPythonWorkerOnline] = useState<boolean>(false);
+  const [pythonEngineStatus, setPythonEngineStatus] = useState<PythonEngineStatus | null>(null);
   const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
   const [feedsError, setFeedsError] = useState<boolean>(false);
 
@@ -239,6 +241,9 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       if (hybridRes.ok) {
         const hybridJson = await hybridRes.json();
         setPythonWorkerOnline(Boolean(hybridJson?.pythonWorkerOnline));
+        if (hybridJson?.pythonEngineStatus) {
+          setPythonEngineStatus(hybridJson.pythonEngineStatus as PythonEngineStatus);
+        }
         if (hybridJson?.multiAgent) {
           setMultiAgent(hybridJson.multiAgent as MultiAgentPipelineResult);
         }
@@ -515,6 +520,10 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         </button>
       </header>
 
+      <div className="mb-3">
+        <PythonEngineStatusBadge externalStatus={pythonEngineStatus} />
+      </div>
+
       {/* Indicators Header + Active Count + ALL ON / ALL OFF Button */}
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
@@ -648,7 +657,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
                         }`}
                       >
-                        {pythonWorkerOnline ? 'PY + NODE 24/7' : 'HYBRID READY'}
+                        {pythonWorkerOnline ? 'RENDER PY + NODE' : 'TS BACKUP ACTIVE'}
                       </span>
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono truncate">

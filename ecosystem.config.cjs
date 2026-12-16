@@ -15,7 +15,7 @@ module.exports = {
         NODE_ENV: 'production',
         PORT: 3000,
         PYTHON_WORKER_PORT: 8000,
-        PYTHON_FASTAPI_URL: 'http://127.0.0.1:8000'
+        PYTHON_FASTAPI_URL: process.env.PYTHON_FASTAPI_URL || 'https://acsb-crypto-signal-bot.onrender.com'
       },
       error_file: './logs/web-err.log',
       out_file: './logs/web-out.log',
@@ -35,7 +35,7 @@ module.exports = {
       exp_backoff_restart_delay: 500,
       env: {
         NODE_ENV: 'production',
-        PYTHON_FASTAPI_URL: 'http://127.0.0.1:8000'
+        PYTHON_FASTAPI_URL: process.env.PYTHON_FASTAPI_URL || 'https://acsb-crypto-signal-bot.onrender.com'
       },
       error_file: './logs/engine-err.log',
       out_file: './logs/engine-out.log',

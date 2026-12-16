@@ -14,19 +14,47 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-const PYTHON_FASTAPI_URL = (process.env.PYTHON_FASTAPI_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const DEFAULT_PYTHON_FASTAPI_URL = 'https://acsb-crypto-signal-bot.onrender.com';
+
+function resolvePythonFastApiUrl(rawEnv) {
+  const candidate = String(rawEnv || '').trim();
+  if (!candidate || candidate.includes('[') || candidate.includes(']') || candidate.includes('PYTHON_FASTAPI_URL=')) {
+    return DEFAULT_PYTHON_FASTAPI_URL;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return DEFAULT_PYTHON_FASTAPI_URL;
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_PYTHON_FASTAPI_URL;
+  }
+}
+
+const PYTHON_FASTAPI_URL = resolvePythonFastApiUrl(process.env.PYTHON_FASTAPI_URL);
+const PYTHON_TIMEOUT_MS = 30_000;
 const BINANCE_SPOT_HOSTS = ['https://api.binance.com', 'https://data-api.binance.vision'];
 const BINANCE_FAPI = 'https://fapi.binance.com';
 const BYBIT_REST = 'https://api.bybit.com';
 
-async function fetchJsonSafe(url, options = {}, timeoutMs = 7000) {
+async function fetchJsonSafe(url, options = {}, timeoutMs = 7000, logLabel = null) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: ctrl.signal });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      if (logLabel) {
+        const errText = await res.text().catch(() => '');
+        console.error(`[engine.js ${logLabel}] HTTP ${res.status}: ${errText.slice(0, 600)}`);
+      }
+      return null;
+    }
     return await res.json();
-  } catch {
+  } catch (err) {
+    if (logLabel) {
+      console.error(`[engine.js ${logLabel}] Request error: ${err?.message || err}`);
+    }
     return null;
   } finally {
     clearTimeout(timer);
@@ -176,7 +204,8 @@ export async function evaluateMarketHybrid(symbol, timeframe = '15m', historical
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     },
-    6500
+    PYTHON_TIMEOUT_MS,
+    '/evaluate'
   );
 
   if (pyRes && Array.isArray(pyRes.indicators)) {
@@ -249,7 +278,8 @@ export async function runPostMortemHybrid({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     },
-    7500
+    PYTHON_TIMEOUT_MS,
+    '/post-mortem'
   );
 
   if (pyRes && pyRes.entryAudit && pyRes.hitAudit) {
