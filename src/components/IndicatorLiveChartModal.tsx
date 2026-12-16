@@ -572,7 +572,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       o3.setData(times.map((t, i) => ({ time: t, value: anchor[i] })));
     }
 
-    // Lower oscillator pane (Net Delta Slope / RSI Centered / MACD Histogram)
+    // Lower oscillator pane (Net Delta Slope / RSI Centered / Zero-Lag MACD 8,21,5)
     if (indicator.id === 'rsi-divergence' || indicator.id === 'adx-trend') {
       const oscPts = klines.map((_, i) => {
         const val = calcRsiAt(closes.slice(0, i + 1), Math.max(6, lengthPeriod)) ?? 50;
@@ -584,6 +584,20 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       );
       subOsc.setData(oscPts);
       subSig.setData(times.map((t, i) => ({ time: t, value: sigSeries[i] })));
+    } else if (indicator.id === 'macd-momentum') {
+      const zlema = (vals: number[], period: number) => {
+        const lag = Math.max(1, Math.floor((period - 1) / 2));
+        const adj = vals.map((v, idx) => 2 * v - (idx >= lag ? vals[idx - lag] : vals[0]));
+        return calcEmaSeries(adj, period);
+      };
+      const fastLen = Math.max(4, lengthPeriod);
+      const slowLen = Math.max(fastLen + 6, 21);
+      const sigLen = Math.max(3, smoothing);
+      const line = zlema(closes, fastLen).map((v, i) => v - zlema(closes, slowLen)[i]);
+      const sig = zlema(line, sigLen);
+      const hist = line.map((v, i) => v - sig[i]);
+      subOsc.setData(times.map((t, i) => ({ time: t, value: hist[i] })));
+      subSig.setData(times.map((t, i) => ({ time: t, value: sig[i] })));
     } else {
       const rawDelta = klines.map((k) => {
         const buy = k.takerBuyBaseVol > 0 ? k.takerBuyBaseVol : k.close >= k.open ? k.volume * 0.56 : k.volume * 0.44;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'acsb-pwa-cache-v2';
+const CACHE_NAME = 'acsb-pwa-cache-v3';
 
 const APP_SHELL_ASSETS = [
   '/',
@@ -49,10 +49,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept cross-origin API/WS/Firebase/GitHub calls, backend /api/* routes, verification files, or FCM SW
+  // Never intercept cross-origin calls, backend /api/*, Vite dev modules (/src/, /@vite/, /node_modules/), or FCM SW
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/') ||
     url.pathname.startsWith('/.well-known/') ||
     url.pathname === '/firebase-messaging-sw.js'
   ) {
@@ -75,21 +78,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static local assets (JS, CSS, icons, manifest)
+  // Network-first for JS/CSS/local assets so updates appear immediately while preserving offline fallback
   event.respondWith(
-    caches.match(request).then((cachedResponse) => {
-      const networkFetch = fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
-            const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return networkResponse;
-        })
-        .catch(() => cachedResponse);
-
-      return cachedResponse || networkFetch;
-    })
+    fetch(request)
+      .then((networkResponse) => {
+        if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+          const copy = networkResponse.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        }
+        return networkResponse;
+      })
+      .catch(() => caches.match(request))
   );
 });
 

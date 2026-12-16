@@ -12,6 +12,9 @@ import {
   evaluateBayesianAutoTuning,
   toDashboardCardJson
 } from './src/engine/unifiedConfluence';
+import { runMultiAgentPipeline, type CoreIndicatorId } from './src/engine/multiAgentEngine';
+import { fetchInstitutionalPublicFeeds } from './worker/publicFeeds';
+import { ConfluenceStateStore } from './worker/stateStore';
 
 dotenv.config();
 
@@ -254,7 +257,12 @@ async function startServer() {
 
   // Initialize Gemini API client if key exists
   const geminiApiKey = process.env.GEMINI_API_KEY || '';
-  const ai = geminiApiKey ? new GoogleGenAI({ apiKey: geminiApiKey }) : null;
+  const ai = geminiApiKey
+    ? new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+      })
+    : null;
 
   // Keep data/signals-state.json continuously refreshed with live Binance 1h/4h klines
   let botRunning = false;
@@ -1514,7 +1522,7 @@ $${live.fmt(tp3Price)}
     }
   });
 
-  // Unified Master Confluence Engine (56 Indicators -> 1 Master Score [-100, +100])
+  // Unified Master Confluence + 4-Agent AI Engine (/api/confluence/snapshot)
   app.get('/api/confluence/snapshot', async (req, res) => {
     try {
       const symbol = String(req.query.symbol || 'BTCUSDT')
@@ -1522,10 +1530,11 @@ $${live.fmt(tp3Price)}
         .replace(/[^A-Z0-9]/g, '');
       const timeframe = String(req.query.tf || '15m');
 
-      const [barsPrimary, bars1h, bars4h] = await Promise.all([
+      const [barsPrimary, bars1h, bars4h, publicFeeds] = await Promise.all([
         fetchBinanceKlinesServer(symbol, timeframe, 500),
         fetchBinanceKlinesServer(symbol, '1h', 200),
-        fetchBinanceKlinesServer(symbol, '4h', 200)
+        fetchBinanceKlinesServer(symbol, '4h', 200),
+        fetchInstitutionalPublicFeeds(symbol)
       ]);
 
       if (!barsPrimary || barsPrimary.length < 30) {
@@ -1540,11 +1549,20 @@ $${live.fmt(tp3Price)}
         bars4h
       });
 
-      const clusterCards = snapshot.clusters.map((cluster) => {
+      const multiAgent = runMultiAgentPipeline({
+        symbol,
+        timeframe,
+        barsPrimary,
+        bars1h,
+        bars4h,
+        publicFeeds
+      });
+
+      const clusterCards = multiAgent.clusters.map((cluster) => {
         const bayes = evaluateBayesianAutoTuning({
           indicatorId: cluster.clusterId,
           indicatorName: cluster.label,
-          cluster: cluster.clusterId,
+          cluster: cluster.clusterId === 'smc' ? 'smc' : cluster.clusterId === 'orderflow' ? 'orderflow' : 'trend',
           bars: barsPrimary,
           priorWins: 18,
           priorLosses: 6
@@ -1552,7 +1570,7 @@ $${live.fmt(tp3Price)}
         return toDashboardCardJson({
           id: cluster.clusterId,
           name: cluster.label,
-          cluster: cluster.clusterId,
+          cluster: cluster.clusterId === 'smc' ? 'smc' : cluster.clusterId === 'orderflow' ? 'orderflow' : 'trend',
           weight: Math.round(cluster.appliedWeight * 100),
           voteInfluenceMultiplier: bayes.voteInfluenceMultiplier,
           liveSignalState: cluster.muted
@@ -1583,9 +1601,415 @@ $${live.fmt(tp3Price)}
         });
       });
 
-      res.json({ snapshot, clusterCards });
+      res.json({ snapshot, multiAgent, publicFeeds, clusterCards });
     } catch {
       res.status(502).json({ error: 'API Connection Error' });
+    }
+  });
+
+  const portfolioStateStore = new ConfluenceStateStore();
+  const portfolioSettingsPath = path.resolve(__dirname, 'data', 'portfolio-settings.json');
+
+  // Automated SL Post-Mortem Analysis: Real historical candles, EP/SL candle markers, SMC OB/FVG zones, Misleading Indicators & 1-Click Fixes
+  app.post('/api/portfolio/sl-post-mortem', async (req, res) => {
+    try {
+      const symbol = String(req.body?.symbol || 'BTCUSDT')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+      const direction: 'LONG' | 'SHORT' = req.body?.direction === 'SHORT' ? 'SHORT' : 'LONG';
+      const entryPrice = Number(req.body?.entryPrice || 0);
+      const stopLossPrice = Number(req.body?.stopLossPrice || 0);
+      const createdAtMs = Number(req.body?.createdAtMs || 0);
+      const stoppedOutAtMs = Number(req.body?.stoppedOutAtMs || 0);
+      const tfRaw = String(req.body?.timeframe || '15m').toLowerCase();
+      const interval = ['1m', '5m', '15m', '1h', '4h'].includes(tfRaw) ? tfRaw : '15m';
+
+      const [bars, bars1h, bars4h, publicFeeds, persistedState] = await Promise.all([
+        fetchBinanceKlinesServer(symbol, interval, 240),
+        fetchBinanceKlinesServer(symbol, '1h', 200),
+        fetchBinanceKlinesServer(symbol, '4h', 200),
+        fetchInstitutionalPublicFeeds(symbol),
+        portfolioStateStore.loadState()
+      ]);
+
+      if (!bars || bars.length < 40) {
+        return res.status(502).json({ error: 'API Connection Error' });
+      }
+
+      // Locate closest EP candle and SL candle in fetched bars (handles both live timestamps & shifted clock)
+      let epIdx = Math.max(35, bars.length - 28);
+      if (createdAtMs > 0 && createdAtMs >= bars[0].openTime && createdAtMs <= bars[bars.length - 1].openTime) {
+        let bestDiff = Infinity;
+        bars.forEach((b, idx) => {
+          if (idx < 35) return;
+          const diff = Math.abs(b.openTime - createdAtMs);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            epIdx = idx;
+          }
+        });
+      } else if (entryPrice > 0) {
+        let bestDist = Infinity;
+        for (let idx = 35; idx < bars.length - 4; idx++) {
+          const dist = Math.abs(bars[idx].close - entryPrice);
+          if (dist < bestDist) {
+            bestDist = dist;
+            epIdx = idx;
+          }
+        }
+      }
+
+      let slIdx = Math.min(bars.length - 1, epIdx + 8);
+      if (stoppedOutAtMs > 0 && stoppedOutAtMs >= bars[epIdx].openTime && stoppedOutAtMs <= bars[bars.length - 1].openTime) {
+        let bestDiff = Infinity;
+        for (let idx = epIdx + 1; idx < bars.length; idx++) {
+          const diff = Math.abs(bars[idx].openTime - stoppedOutAtMs);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            slIdx = idx;
+          }
+        }
+      } else if (stopLossPrice > 0) {
+        for (let idx = epIdx + 1; idx < bars.length; idx++) {
+          const hit = direction === 'LONG' ? bars[idx].low <= stopLossPrice : bars[idx].high >= stopLossPrice;
+          if (hit) {
+            slIdx = idx;
+            break;
+          }
+        }
+      }
+
+      // Evaluate 10 Core Indicators & 4-Agent pipeline on candles up to entry
+      const entrySlice = bars.slice(0, epIdx + 1);
+      const multiAgentAtEntry = runMultiAgentPipeline({
+        symbol,
+        timeframe: interval,
+        barsPrimary: entrySlice,
+        bars1h,
+        bars4h,
+        publicFeeds,
+        voteWeights: persistedState.voteWeights
+      });
+
+      // Detect real SMC Order Blocks & Fair Value Gaps around the trade window
+      const atr14 = calcAtr(bars.slice(0, slIdx + 1), 14) || (bars[bars.length - 1].close * 0.01);
+      const orderBlocks: Array<{ type: 'BULL_OB' | 'BEAR_OB'; low: number; high: number; timeSec: number }> = [];
+      const fvgZones: Array<{ type: 'BULL_FVG' | 'BEAR_FVG'; low: number; high: number; timeSec: number }> = [];
+
+      const scanStart = Math.max(2, epIdx - 36);
+      const scanEnd = Math.min(bars.length - 2, slIdx + 4);
+      for (let i = scanStart; i <= scanEnd; i++) {
+        const prev = bars[i];
+        const next = bars[i + 1];
+        const bodyNext = Math.abs(next.close - next.open);
+        if (prev.close < prev.open && next.close > next.open && bodyNext > atr14 * 0.7) {
+          orderBlocks.push({
+            type: 'BULL_OB',
+            low: prev.low,
+            high: prev.high,
+            timeSec: Math.floor(prev.openTime / 1000)
+          });
+        } else if (prev.close > prev.open && next.close < next.open && bodyNext > atr14 * 0.7) {
+          orderBlocks.push({
+            type: 'BEAR_OB',
+            low: prev.low,
+            high: prev.high,
+            timeSec: Math.floor(prev.openTime / 1000)
+          });
+        }
+        if (i >= 2) {
+          const c0 = bars[i - 2];
+          const c2 = bars[i];
+          if (c2.low > c0.high && c2.low - c0.high > atr14 * 0.15) {
+            fvgZones.push({
+              type: 'BULL_FVG',
+              low: c0.high,
+              high: c2.low,
+              timeSec: Math.floor(c2.openTime / 1000)
+            });
+          } else if (c2.high < c0.low && c0.low - c2.high > atr14 * 0.15) {
+            fvgZones.push({
+              type: 'BEAR_FVG',
+              low: c2.high,
+              high: c0.low,
+              timeSec: Math.floor(c2.openTime / 1000)
+            });
+          }
+        }
+      }
+
+      // Identify exact Misleading Indicators at entry & produce 1-Click Fix recommendations
+      const tradeSign = direction === 'LONG' ? 1 : -1;
+      const scored = multiAgentAtEntry.indicators
+        .map((ind) => {
+          const alignmentWithLosingSide = ind.zScoreNormalized * tradeSign;
+          return { ind, alignmentWithLosingSide };
+        })
+        .sort((a, b) => b.alignmentWithLosingSide - a.alignmentWithLosingSide);
+
+      const misleadingCandidates = scored
+        .filter((x) => x.alignmentWithLosingSide > 0.05)
+        .slice(0, 4);
+      const finalMisleading = (misleadingCandidates.length > 0 ? misleadingCandidates : scored.slice(0, 3)).map(
+        ({ ind }) => {
+          const currentVote = ind.voteWeight;
+          const recommendedVote = Math.max(1, currentVote - 1);
+          const alreadyApplied = Boolean(persistedState.appliedFixes?.[ind.id]);
+
+          let reason = `Entered ${direction} with ${ind.zScoreNormalized >= 0 ? '+' : ''}${ind.zScoreNormalized.toFixed(2)}σ reading (${ind.note}) before SL sweep.`;
+          let suggestion = `Reduce ${ind.name} Vote Weight (${currentVote}x → ${recommendedVote}x) & lock 4H HTF alignment.`;
+          let minVol = 1.75;
+
+          if (ind.id === 'ema-crossover' || ind.id === 'supertrend') {
+            reason = `Printed ${ind.zScoreNormalized >= 0 ? '+' : ''}${ind.zScoreNormalized.toFixed(2)}σ trend bias despite opposing ${multiAgentAtEntry.agent2Gatekeeper.mtf4hBias} 4H OB supply/demand.`;
+            suggestion = `Drop Vote Weight ${currentVote}x → ${recommendedVote}x and enforce strict 4H higher-timeframe trend lock.`;
+            minVol = 1.65;
+          } else if (ind.id === 'bollinger-squeeze') {
+            reason = `Triggered false squeeze breakout (${ind.zScoreNormalized >= 0 ? '+' : ''}${ind.zScoreNormalized.toFixed(2)}σ) without institutional Delta River follow-through.`;
+            suggestion = `Raise Volume Spike floor to 1.85x & reduce Vote Weight ${currentVote}x → ${recommendedVote}x.`;
+            minVol = 1.85;
+          } else if (ind.id === 'delta-river' || ind.id === 'volume-cvd') {
+            reason = `Orderflow impulse (${ind.zScoreNormalized >= 0 ? '+' : ''}${ind.zScoreNormalized.toFixed(2)}σ) faded quickly into stop-run liquidity.`;
+            suggestion = `Require 1.80x sustained taker delta surge & lower Vote Weight ${currentVote}x → ${recommendedVote}x.`;
+            minVol = 1.8;
+          } else if (ind.id === 'macd-momentum' || ind.id === 'rsi-divergence') {
+            reason = `Oscillator inflection (${ind.zScoreNormalized >= 0 ? '+' : ''}${ind.zScoreNormalized.toFixed(2)}σ) fired inside choppy consolidation (${multiAgentAtEntry.agent1Regime.regime}).`;
+            suggestion = `Tighten momentum threshold & drop Vote Weight ${currentVote}x → ${recommendedVote}x during ranging regimes.`;
+            minVol = 1.6;
+          }
+
+          return {
+            indicatorId: ind.id,
+            name: ind.name,
+            cluster: ind.cluster,
+            zScoreAtEntry: ind.zScoreNormalized,
+            signalAtEntry: ind.signalLabel,
+            currentVoteWeight: currentVote,
+            recommendedVoteWeight: recommendedVote,
+            recommendedMinVolume: minVol,
+            reason,
+            suggestion,
+            alreadyApplied
+          };
+        }
+      );
+
+      // Summary Root Cause Tag
+      const htfConflict =
+        (direction === 'LONG' && multiAgentAtEntry.agent2Gatekeeper.mtf4hBias === 'BEARISH') ||
+        (direction === 'SHORT' && multiAgentAtEntry.agent2Gatekeeper.mtf4hBias === 'BULLISH');
+      const squeezeTrap =
+        (direction === 'LONG' && multiAgentAtEntry.agent2Gatekeeper.oiMatrix.regime === 'SHORT_SQUEEZE_TRAP') ||
+        Math.abs(multiAgentAtEntry.agent2Gatekeeper.fundingTrap.zScore) > 1.8;
+
+      const primaryRootCause = squeezeTrap
+        ? 'Funding / OI Squeeze Trap'
+        : htfConflict
+        ? `Counter-Trend 4H OB Rejection (${multiAgentAtEntry.agent2Gatekeeper.mtf4hBias})`
+        : multiAgentAtEntry.agent1Regime.regime === 'NOISE_CHOP' ||
+          multiAgentAtEntry.agent1Regime.regime === 'RANGING'
+        ? `Hurst/CHOP Noise Regime (H=${multiAgentAtEntry.agent1Regime.hurstH.toFixed(2)}, CHOP=${multiAgentAtEntry.agent1Regime.chop14.toFixed(1)})`
+        : 'SMC Order Block Mitigation Sweep';
+
+      // Agent 3 LLM Post-Mortem Synthesis (Google Gemini Free Tier -> Groq Llama 3.3 -> Deterministic Quant)
+      let llmProvider = 'deterministic-quant';
+      let agent3Summary = `${primaryRootCause}. Hurst H=${multiAgentAtEntry.agent1Regime.hurstH.toFixed(3)}, CHOP(14)=${multiAgentAtEntry.agent1Regime.chop14.toFixed(1)}, OBI=${multiAgentAtEntry.agent2Gatekeeper.obi ?? 'N/A'}. Tightening vote weights on highest-Z misleading indicators.`;
+      const agent3Prompt = `Institutional crypto SL post-mortem for ${symbol} ${direction} (EP ${entryPrice}, SL ${stopLossPrice}). Primary tag: ${primaryRootCause}. Regime: ${multiAgentAtEntry.agent1Regime.regime} (Hurst H=${multiAgentAtEntry.agent1Regime.hurstH}, CHOP14=${multiAgentAtEntry.agent1Regime.chop14}, OBI=${multiAgentAtEntry.agent2Gatekeeper.obi}). Misleading Z-scores: ${finalMisleading.map((m) => `${m.name}: ${m.zScoreAtEntry.toFixed(2)}σ`).join(', ')}. Write a concise 2-sentence root-cause diagnosis & filter recommendation.`;
+
+      if (ai) {
+        try {
+          const interaction = await ai.interactions.create({
+            model: 'gemini-4-hydrogen',
+            input: agent3Prompt,
+            generation_config: { thinking_level: 'low' },
+            store: false
+          });
+          if (interaction.output_text?.trim()) {
+            agent3Summary = interaction.output_text.trim();
+            llmProvider = 'gemini-4-hydrogen';
+          }
+        } catch {
+          // Fallback to Groq or deterministic summary
+        }
+      }
+
+      if (llmProvider === 'deterministic-quant' && process.env.GROQ_API_KEY) {
+        try {
+          const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              model: 'llama-3.3-70b-versatile',
+              messages: [{ role: 'user', content: agent3Prompt }],
+              max_tokens: 180
+            })
+          });
+          if (groqRes.ok) {
+            const groqJson: any = await groqRes.json();
+            const txt = groqJson?.choices?.[0]?.message?.content;
+            if (typeof txt === 'string' && txt.trim()) {
+              agent3Summary = txt.trim();
+              llmProvider = 'groq-llama-3.3-70b';
+            }
+          }
+        } catch {
+          // Keep deterministic quant summary
+        }
+      }
+
+      res.json({
+        symbol,
+        interval,
+        direction,
+        primaryRootCause,
+        agent3Summary,
+        llmProvider,
+        regimeAtEntry: multiAgentAtEntry.agent1Regime.regime,
+        hurstH: multiAgentAtEntry.agent1Regime.hurstH,
+        chop14: multiAgentAtEntry.agent1Regime.chop14,
+        obi: multiAgentAtEntry.agent2Gatekeeper.obi,
+        btcDominancePct: multiAgentAtEntry.agent2Gatekeeper.btcDominancePct,
+        mtf1hBias: multiAgentAtEntry.agent2Gatekeeper.mtf1hBias,
+        mtf4hBias: multiAgentAtEntry.agent2Gatekeeper.mtf4hBias,
+        epTimeSec: Math.floor(bars[epIdx].openTime / 1000),
+        slTimeSec: Math.floor(bars[slIdx].openTime / 1000),
+        candles: bars.slice(Math.max(0, epIdx - 60)).map((b) => ({
+          time: Math.floor(b.openTime / 1000),
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+          volume: b.volume
+        })),
+        orderBlocks: orderBlocks.slice(-3),
+        fvgZones: fvgZones.slice(-3),
+        misleadingIndicators: finalMisleading
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'API Connection Error' });
+    }
+  });
+
+  // Hybrid Python + Node.js Quant Telemetry Endpoint
+  app.get('/api/hybrid/telemetry', async (req, res) => {
+    try {
+      const symbol = String(req.query.symbol || 'BTCUSDT')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+      const pyPort = Number(process.env.PYTHON_WORKER_PORT || 3002);
+      const pythonWorker = await fetchJsonWithTimeout(
+        `http://127.0.0.1:${pyPort}/telemetry?symbol=${encodeURIComponent(symbol)}`,
+        1200
+      );
+
+      const [barsPrimary, bars1h, bars4h, publicFeeds, persistedState] = await Promise.all([
+        fetchBinanceKlinesServer(symbol, '15m', 200),
+        fetchBinanceKlinesServer(symbol, '1h', 120),
+        fetchBinanceKlinesServer(symbol, '4h', 120),
+        fetchInstitutionalPublicFeeds(symbol),
+        portfolioStateStore.loadState()
+      ]);
+
+      const multiAgent =
+        barsPrimary.length >= 35
+          ? runMultiAgentPipeline({
+              symbol,
+              timeframe: '15m',
+              barsPrimary,
+              bars1h,
+              bars4h,
+              publicFeeds,
+              voteWeights: persistedState.voteWeights
+            })
+          : null;
+
+      res.json({
+        symbol,
+        hybridMode: pythonWorker ? 'PYTHON_ASYNCIO_PLUS_NODE' : 'NODE_TS_QUANT_ACTIVE',
+        pythonWorkerOnline: Boolean(pythonWorker),
+        pythonWorker,
+        multiAgent,
+        publicFeeds
+      });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'API Connection Error' });
+    }
+  });
+
+  // 1-Click Apply Optimization Fix to backend state store & Firestore
+  app.post('/api/indicators/apply-fix', async (req, res) => {
+    try {
+      const indicatorId = String(req.body?.indicatorId || '') as CoreIndicatorId;
+      const voteWeight = Math.max(1, Math.min(5, Math.round(Number(req.body?.voteWeight || 2))));
+      const minVolumeMultiplier = Number(req.body?.minVolumeMultiplier || 1.75);
+      const require4HTrend = Boolean(req.body?.require4HTrend ?? true);
+      const note = String(req.body?.note || 'Applied 1-Click SL Post-Mortem optimization');
+
+      if (!indicatorId) {
+        return res.status(400).json({ error: 'indicatorId is required' });
+      }
+
+      const state = await portfolioStateStore.loadState();
+      state.voteWeights = {
+        ...(state.voteWeights || {}),
+        [indicatorId]: voteWeight
+      };
+      state.appliedFixes = {
+        ...(state.appliedFixes || {}),
+        [indicatorId]: {
+          voteWeight,
+          minVolumeMultiplier,
+          require4HTrend,
+          note,
+          appliedAt: Date.now()
+        }
+      };
+      await portfolioStateStore.saveState(state);
+
+      res.json({
+        ok: true,
+        indicatorId,
+        voteWeight,
+        minVolumeMultiplier,
+        require4HTrend,
+        appliedAt: Date.now()
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed applying indicator fix' });
+    }
+  });
+
+  // Persist Portfolio Auto Break-Even (60% of TP1) setting
+  app.get('/api/portfolio/settings', (_req, res) => {
+    try {
+      if (fs.existsSync(portfolioSettingsPath)) {
+        const raw = JSON.parse(fs.readFileSync(portfolioSettingsPath, 'utf8'));
+        return res.json({
+          autoBreakEvenEnabled: Boolean(raw?.autoBreakEvenEnabled),
+          breakEvenTriggerPct: 60
+        });
+      }
+    } catch {
+      // Ignore read error
+    }
+    res.json({ autoBreakEvenEnabled: true, breakEvenTriggerPct: 60 });
+  });
+
+  app.post('/api/portfolio/settings', (req, res) => {
+    try {
+      const autoBreakEvenEnabled = Boolean(req.body?.autoBreakEvenEnabled);
+      fs.mkdirSync(path.dirname(portfolioSettingsPath), { recursive: true });
+      fs.writeFileSync(
+        portfolioSettingsPath,
+        JSON.stringify({ autoBreakEvenEnabled, breakEvenTriggerPct: 60, updatedAt: Date.now() }, null, 2),
+        'utf8'
+      );
+      res.json({ ok: true, autoBreakEvenEnabled, breakEvenTriggerPct: 60 });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed saving portfolio settings' });
     }
   });
 

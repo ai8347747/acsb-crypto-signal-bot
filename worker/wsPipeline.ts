@@ -3,6 +3,19 @@ import type { UnifiedKlineBar } from '../src/engine/unifiedConfluence';
 
 export type WorkerTimeframe = '1m' | '5m' | '15m' | '1h' | '4h';
 
+export const TOP_50_FUTURES_PAIRS: string[] = [
+  'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
+  'DOGEUSDT', 'ADAUSDT', 'SUIUSDT', 'AVAXUSDT', 'LINKUSDT',
+  'DOTUSDT', 'TRXUSDT', 'TONUSDT', 'SHIBUSDT', 'LTCUSDT',
+  'BCHUSDT', 'NEARUSDT', 'APTUSDT', 'UNIUSDT', 'ICPUSDT',
+  'PEPEUSDT', 'WIFUSDT', 'ARBUSDT', 'OPUSDT', 'INJUSDT',
+  'FILUSDT', 'ETCUSDT', 'ATOMUSDT', 'RENDERUSDT', 'FETUSDT',
+  'AAVEUSDT', 'TAOUSDT', 'STXUSDT', 'SEIUSDT', 'IMXUSDT',
+  'GRTUSDT', 'TIAUSDT', 'RUNEUSDT', 'MKRUSDT', 'LDOUSDT',
+  'JUPUSDT', 'ENAUSDT', 'ONDOUSDT', 'ORDIUSDT', 'PENDLEUSDT',
+  'PYTHUSDT', 'BONKUSDT', 'FLOKIUSDT', 'GALAUSDT', 'FTMUSDT'
+];
+
 const TIMEFRAMES: WorkerTimeframe[] = ['1m', '5m', '15m', '1h', '4h'];
 const MAX_BUFFER_CANDLES = 500;
 const BINANCE_REST_HOSTS = [
@@ -19,9 +32,18 @@ export interface AggTradeTick {
   timestamp: number;
 }
 
+export interface OrderBookDepthSnapshot {
+  obi: number;
+  bidVolTop20: number;
+  askVolTop20: number;
+  updatedAt: number;
+}
+
 export class RollingBuffer500 {
   private readonly store = new Map<string, UnifiedKlineBar[]>();
   private readonly cvdAccumulator = new Map<string, number>();
+  private readonly depthStore = new Map<string, OrderBookDepthSnapshot>();
+  private readonly liquidations = new Map<string, Array<{ side: string; notional: number; ts: number }>>();
 
   private key(symbol: string, tf: WorkerTimeframe): string {
     return `${symbol.toUpperCase()}:${tf}`;
@@ -45,7 +67,6 @@ export class RollingBuffer500 {
     }
     const last = list[list.length - 1];
     if (last.openTime === bar.openTime) {
-      // Preserve live aggTrade takerBuyBaseVol if WS kline sends 0
       const mergedBuy = bar.takerBuyBaseVol > 0 ? bar.takerBuyBaseVol : last.takerBuyBaseVol;
       list[list.length - 1] = { ...bar, takerBuyBaseVol: mergedBuy };
     } else if (bar.openTime > last.openTime) {
@@ -62,19 +83,44 @@ export class RollingBuffer500 {
     const signedDelta = tick.isBuyerMaker ? -tick.qty : tick.qty;
     this.cvdAccumulator.set(sym, (this.cvdAccumulator.get(sym) || 0) + signedDelta);
 
-    // Update takerBuyBaseVol on the active candle of every timeframe
-    if (!tick.isBuyerMaker) {
-      for (const tf of TIMEFRAMES) {
-        const list = this.store.get(this.key(sym, tf));
-        if (list && list.length > 0) {
-          const last = list[list.length - 1];
+    for (const tf of TIMEFRAMES) {
+      const list = this.store.get(this.key(sym, tf));
+      if (list && list.length > 0) {
+        const last = list[list.length - 1];
+        if (!tick.isBuyerMaker) {
           last.takerBuyBaseVol += tick.qty;
-          last.close = tick.price;
-          if (tick.price > last.high) last.high = tick.price;
-          if (tick.price < last.low) last.low = tick.price;
         }
+        last.close = tick.price;
+        if (tick.price > last.high) last.high = tick.price;
+        if (tick.price < last.low) last.low = tick.price;
       }
     }
+  }
+
+  public updateDepth(symbol: string, bids: Array<[string, string]>, asks: Array<[string, string]>): void {
+    const sym = symbol.toUpperCase();
+    const bidVolTop20 = bids.slice(0, 20).reduce((s, r) => s + (parseFloat(r[1]) || 0), 0);
+    const askVolTop20 = asks.slice(0, 20).reduce((s, r) => s + (parseFloat(r[1]) || 0), 0);
+    const denom = bidVolTop20 + askVolTop20;
+    const obi = denom > 1e-9 ? (bidVolTop20 - askVolTop20) / denom : 0;
+    this.depthStore.set(sym, {
+      obi: Number(obi.toFixed(4)),
+      bidVolTop20: Number(bidVolTop20.toFixed(2)),
+      askVolTop20: Number(askVolTop20.toFixed(2)),
+      updatedAt: Date.now()
+    });
+  }
+
+  public getDepth(symbol: string): OrderBookDepthSnapshot | null {
+    return this.depthStore.get(symbol.toUpperCase()) || null;
+  }
+
+  public recordForceOrder(symbol: string, side: string, notional: number, ts: number): void {
+    const sym = symbol.toUpperCase();
+    const list = this.liquidations.get(sym) || [];
+    list.push({ side, notional, ts });
+    if (list.length > 100) list.splice(0, list.length - 100);
+    this.liquidations.set(sym, list);
   }
 
   public getLiveCvd(symbol: string): number {
@@ -92,7 +138,7 @@ export class FuturesWebSocketPipeline {
   public readonly buffer = new RollingBuffer500();
   private readonly symbols: string[];
   private readonly callbacks: WsPipelineCallbacks;
-  private ws: WebSocket | null = null;
+  private sockets: WebSocket[] = [];
   private reconnectAttempt = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private pingTimer: NodeJS.Timeout | null = null;
@@ -113,21 +159,41 @@ export class FuturesWebSocketPipeline {
     this.stopped = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pingTimer) clearInterval(this.pingTimer);
-    if (this.ws) {
-      this.ws.removeAllListeners();
-      this.ws.close();
-      this.ws = null;
-    }
+    this.closeAllSockets();
   }
 
-  private async backfillAllBuffers(): Promise<void> {
-    for (const sym of this.symbols) {
-      for (const tf of TIMEFRAMES) {
-        const bars = await this.fetchRestBackfill(sym, tf, MAX_BUFFER_CANDLES);
-        if (bars.length > 0) {
-          this.buffer.seed(sym, tf, bars);
-        }
+  private closeAllSockets(): void {
+    for (const ws of this.sockets) {
+      ws.removeAllListeners();
+      try {
+        ws.close();
+      } catch {
+        // Ignore close error
       }
+    }
+    this.sockets = [];
+  }
+
+  // Concurrency-bounded parallel REST backfill for 50 pairs x 5 timeframes (500 candles)
+  private async backfillAllBuffers(): Promise<void> {
+    const concurrency = 6;
+    for (let i = 0; i < this.symbols.length; i += concurrency) {
+      const batch = this.symbols.slice(i, i + concurrency);
+      await Promise.all(
+        batch.map(async (sym) => {
+          const results = await Promise.all(
+            TIMEFRAMES.map(async (tf) => ({
+              tf,
+              bars: await this.fetchRestBackfill(sym, tf, MAX_BUFFER_CANDLES)
+            }))
+          );
+          for (const { tf, bars } of results) {
+            if (bars.length > 0) {
+              this.buffer.seed(sym, tf, bars);
+            }
+          }
+        })
+      );
     }
   }
 
@@ -166,6 +232,7 @@ export class FuturesWebSocketPipeline {
 
   private connectStream(): void {
     if (this.stopped) return;
+    this.closeAllSockets();
     const useBybit = this.reconnectAttempt % 3 === 2;
     if (!useBybit) {
       this.connectBinanceFuturesWs();
@@ -175,82 +242,107 @@ export class FuturesWebSocketPipeline {
   }
 
   private connectBinanceFuturesWs(): void {
-    const streams: string[] = [];
-    for (const sym of this.symbols) {
-      const lower = sym.toLowerCase();
-      for (const tf of TIMEFRAMES) {
-        streams.push(`${lower}@kline_${tf}`);
+    // Chunk into groups of 25 symbols for reliability across 50 pairs + @depth20@100ms + !forceOrder@arr
+    const chunkSize = 25;
+    for (let i = 0; i < this.symbols.length; i += chunkSize) {
+      const group = this.symbols.slice(i, i + chunkSize);
+      const streams: string[] = [];
+      for (const sym of group) {
+        const lower = sym.toLowerCase();
+        for (const tf of TIMEFRAMES) {
+          streams.push(`${lower}@kline_${tf}`);
+        }
+        streams.push(`${lower}@aggTrade`);
+        streams.push(`${lower}@depth20@100ms`);
       }
-      streams.push(`${lower}@aggTrade`);
+      if (i === 0) {
+        streams.push('!forceOrder@arr');
+      }
+
+      const url = `wss://fstream.binance.com/stream?streams=${streams.join('/')}`;
+      const ws = new WebSocket(url);
+      this.sockets.push(ws);
+
+      ws.on('open', () => {
+        this.reconnectAttempt = 0;
+        this.callbacks.onStatusChange?.('BINANCE_WS');
+      });
+
+      ws.on('message', async (rawBuf) => {
+        try {
+          const msg = JSON.parse(rawBuf.toString());
+          const data = msg?.data;
+          if (!data) return;
+
+          if (data.e === 'aggTrade') {
+            const tick: AggTradeTick = {
+              symbol: String(data.s),
+              price: parseFloat(data.p),
+              qty: parseFloat(data.q),
+              isBuyerMaker: Boolean(data.m),
+              timestamp: Number(data.T || Date.now())
+            };
+            this.buffer.applyAggTrade(tick);
+            await this.callbacks.onPriceTick?.(tick.symbol, tick.price, tick.timestamp);
+            return;
+          }
+
+          if (data.e === 'depthUpdate' || (Array.isArray(data.b) && Array.isArray(data.a)) || (Array.isArray(data.bids) && Array.isArray(data.asks))) {
+            const streamSym = String(data.s || String(msg?.stream || '').split('@')[0]).toUpperCase();
+            const bids = (data.b || data.bids || []) as Array<[string, string]>;
+            const asks = (data.a || data.asks || []) as Array<[string, string]>;
+            if (streamSym && (bids.length || asks.length)) {
+              this.buffer.updateDepth(streamSym, bids, asks);
+            }
+            return;
+          }
+
+          if (data.e === 'forceOrder' && data.o) {
+            const o = data.o;
+            const qty = parseFloat(o.q || '0');
+            const px = parseFloat(o.ap || o.p || '0');
+            this.buffer.recordForceOrder(String(o.s || ''), String(o.S || 'SELL'), qty * px, Number(data.E || Date.now()));
+            return;
+          }
+
+          if (data.e === 'kline' && data.k) {
+            const k = data.k;
+            const symbol = String(k.s || data.s).toUpperCase();
+            const tf = String(k.i) as WorkerTimeframe;
+            const bar: UnifiedKlineBar = {
+              openTime: Number(k.t),
+              open: parseFloat(k.o),
+              high: parseFloat(k.h),
+              low: parseFloat(k.l),
+              close: parseFloat(k.c),
+              volume: parseFloat(k.v),
+              takerBuyBaseVol: parseFloat(k.V || 0)
+            };
+            this.buffer.upsertBar(symbol, tf, bar);
+            if (k.x === true) {
+              await this.callbacks.onCandleClosed(symbol, tf, this.buffer.get(symbol, tf));
+            }
+          }
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+
+      ws.on('error', () => ws.close());
+      ws.on('close', () => this.scheduleReconnect());
     }
 
-    const url = `wss://fstream.binance.com/stream?streams=${streams.join('/')}`;
-    const ws = new WebSocket(url);
-    this.ws = ws;
-
-    ws.on('open', () => {
-      this.reconnectAttempt = 0;
-      this.callbacks.onStatusChange?.('BINANCE_WS');
-      if (this.pingTimer) clearInterval(this.pingTimer);
-      this.pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) ws.ping();
-      }, 25_000);
-    });
-
-    ws.on('message', async (rawBuf) => {
-      try {
-        const msg = JSON.parse(rawBuf.toString());
-        const data = msg?.data;
-        if (!data) return;
-
-        if (data.e === 'aggTrade') {
-          const tick: AggTradeTick = {
-            symbol: String(data.s),
-            price: parseFloat(data.p),
-            qty: parseFloat(data.q),
-            isBuyerMaker: Boolean(data.m),
-            timestamp: Number(data.T || Date.now())
-          };
-          this.buffer.applyAggTrade(tick);
-          await this.callbacks.onPriceTick?.(tick.symbol, tick.price, tick.timestamp);
-          return;
-        }
-
-        if (data.e === 'kline' && data.k) {
-          const k = data.k;
-          const symbol = String(k.s || data.s).toUpperCase();
-          const tf = String(k.i) as WorkerTimeframe;
-          const bar: UnifiedKlineBar = {
-            openTime: Number(k.t),
-            open: parseFloat(k.o),
-            high: parseFloat(k.h),
-            low: parseFloat(k.l),
-            close: parseFloat(k.c),
-            volume: parseFloat(k.v),
-            takerBuyBaseVol: parseFloat(k.V || 0)
-          };
-          this.buffer.upsertBar(symbol, tf, bar);
-          if (k.x === true) {
-            await this.callbacks.onCandleClosed(symbol, tf, this.buffer.get(symbol, tf));
-          }
-        }
-      } catch {
-        // Ignore malformed frame
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = setInterval(() => {
+      for (const s of this.sockets) {
+        if (s.readyState === WebSocket.OPEN) s.ping();
       }
-    });
-
-    ws.on('error', () => {
-      ws.close();
-    });
-
-    ws.on('close', () => {
-      this.scheduleReconnect();
-    });
+    }, 25_000);
   }
 
   private connectBybitLinearWs(): void {
     const ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
-    this.ws = ws;
+    this.sockets.push(ws);
     const tfMap: Record<WorkerTimeframe, string> = {
       '1m': '1',
       '5m': '5',
@@ -269,7 +361,10 @@ export class FuturesWebSocketPipeline {
         }
         args.push(`publicTrade.${sym}`);
       }
-      ws.send(JSON.stringify({ op: 'subscribe', args }));
+      // Bybit allows up to 10 args per subscribe frame safely
+      for (let i = 0; i < args.length; i += 10) {
+        ws.send(JSON.stringify({ op: 'subscribe', args: args.slice(i, i + 10) }));
+      }
 
       if (this.pingTimer) clearInterval(this.pingTimer);
       this.pingTimer = setInterval(() => {
@@ -332,11 +427,14 @@ export class FuturesWebSocketPipeline {
   }
 
   private scheduleReconnect(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.reconnectTimer) return;
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.callbacks.onStatusChange?.('RECONNECTING');
     this.reconnectAttempt++;
     const delayMs = Math.min(30_000, 1500 * Math.pow(1.5, Math.min(this.reconnectAttempt, 6)));
-    this.reconnectTimer = setTimeout(() => this.connectStream(), delayMs);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connectStream();
+    }, delayMs);
   }
 }

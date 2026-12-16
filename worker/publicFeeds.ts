@@ -1,0 +1,394 @@
+export interface OpenInterestSnapshot {
+  symbol: string;
+  latestOi: number;
+  prevOi: number;
+  oiDeltaPct: number;
+  history: number[];
+}
+
+export interface BybitOpenInterestSnapshot {
+  symbol: string;
+  latestOi: number;
+  oiDeltaPct: number;
+}
+
+export interface TopTraderRatioSnapshot {
+  symbol: string;
+  longAccountPct: number;
+  shortAccountPct: number;
+  longShortRatio: number;
+}
+
+export interface FundingRateSnapshot {
+  symbol: string;
+  latestRatePct: number;
+  meanRatePct: number;
+  stdDevPct: number;
+  zScore: number;
+}
+
+export interface OrderBookImbalanceSnapshot {
+  symbol: string;
+  obi: number; // [-1, +1]
+  bidVolTop20: number;
+  askVolTop20: number;
+  fetchedAt: number;
+}
+
+export interface DeribitOptionsSnapshot {
+  currency: string;
+  avgIvPct: number;
+  totalOiBtc: number;
+  putCallRatio: number;
+}
+
+export interface FearGreedSnapshot {
+  value: number;
+  classification: string;
+  riskMultiplier: number; // 0.65x during Extreme Fear (<20) or Extreme Greed (>80)
+}
+
+export interface BtcDominanceSnapshot {
+  btcDominancePct: number;
+  ethDominancePct: number;
+  marketCapChange24hPct: number;
+}
+
+export interface InstitutionalPublicFeeds {
+  symbol: string;
+  fetchedAt: number;
+  openInterest: OpenInterestSnapshot | null;
+  bybitOi: BybitOpenInterestSnapshot | null;
+  topLongShort: TopTraderRatioSnapshot | null;
+  funding: FundingRateSnapshot | null;
+  orderBook: OrderBookImbalanceSnapshot | null;
+  deribit: DeribitOptionsSnapshot | null;
+  fearGreed: FearGreedSnapshot | null;
+  btcDominance: BtcDominanceSnapshot | null;
+}
+
+interface CacheEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+const cache = new Map<string, CacheEntry<unknown>>();
+const FAPI_BASE = 'https://fapi.binance.com';
+const BYBIT_OI_URL = 'https://api.bybit.com/v5/market/open-interest';
+const DERIBIT_URL =
+  'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option';
+const FNG_URL = 'https://api.alternative.me/fng/?limit=2';
+const COINGECKO_GLOBAL_URL = 'https://api.coingecko.com/api/v3/global';
+
+async function fetchJsonSafe<T>(url: string, timeoutMs = 6000): Promise<T | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function getCached<T>(key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function setCached<T>(key: string, data: T, ttlMs: number): void {
+  cache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+export async function fetchOpenInterestHist(symbol: string): Promise<OpenInterestSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `oi:${sym}`;
+  const hit = getCached<OpenInterestSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const rows = await fetchJsonSafe<Array<{ sumOpenInterest: string; sumOpenInterestValue: string }>>(
+    `${FAPI_BASE}/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=15m&limit=30`
+  );
+  if (!Array.isArray(rows) || rows.length < 2) return null;
+
+  const history = rows
+    .map((r) => parseFloat(r.sumOpenInterest))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  if (history.length < 2) return null;
+
+  const latestOi = history[history.length - 1];
+  const prevOi = history[Math.max(0, history.length - 4)];
+  const oiDeltaPct = prevOi > 0 ? ((latestOi - prevOi) / prevOi) * 100 : 0;
+
+  const result: OpenInterestSnapshot = {
+    symbol: sym,
+    latestOi,
+    prevOi,
+    oiDeltaPct: Number(oiDeltaPct.toFixed(3)),
+    history
+  };
+  setCached(cacheKey, result, 60_000);
+  return result;
+}
+
+export async function fetchBybitOpenInterest(
+  symbol: string
+): Promise<BybitOpenInterestSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `bybit_oi:${sym}`;
+  const hit = getCached<BybitOpenInterestSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const json = await fetchJsonSafe<{
+    result?: { list?: Array<{ openInterest: string; timestamp: string }> };
+  }>(`${BYBIT_OI_URL}?category=linear&symbol=${encodeURIComponent(sym)}&intervalTime=15min&limit=10`);
+
+  const list = json?.result?.list;
+  if (!Array.isArray(list) || list.length < 2) return null;
+
+  const ordered = [...list]
+    .reverse()
+    .map((x) => parseFloat(x.openInterest))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  if (ordered.length < 2) return null;
+
+  const latestOi = ordered[ordered.length - 1];
+  const prevOi = ordered[Math.max(0, ordered.length - 4)];
+  const oiDeltaPct = prevOi > 0 ? ((latestOi - prevOi) / prevOi) * 100 : 0;
+
+  const result: BybitOpenInterestSnapshot = {
+    symbol: sym,
+    latestOi,
+    oiDeltaPct: Number(oiDeltaPct.toFixed(3))
+  };
+  setCached(cacheKey, result, 60_000);
+  return result;
+}
+
+export async function fetchTopLongShortRatio(
+  symbol: string
+): Promise<TopTraderRatioSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `tls:${sym}`;
+  const hit = getCached<TopTraderRatioSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  let rows = await fetchJsonSafe<
+    Array<{ longShortRatio: string; longAccount: string; shortAccount: string }>
+  >(
+    `${FAPI_BASE}/futures/data/topLongShortAccountRatio?symbol=${encodeURIComponent(
+      sym
+    )}&period=15m&limit=10`
+  );
+  if (!Array.isArray(rows) || rows.length === 0) {
+    rows = await fetchJsonSafe<
+      Array<{ longShortRatio: string; longAccount: string; shortAccount: string }>
+    >(
+      `${FAPI_BASE}/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(
+        sym
+      )}&period=15m&limit=10`
+    );
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const latest = rows[rows.length - 1];
+  const result: TopTraderRatioSnapshot = {
+    symbol: sym,
+    longAccountPct: Number((parseFloat(latest.longAccount) * 100).toFixed(2)),
+    shortAccountPct: Number((parseFloat(latest.shortAccount) * 100).toFixed(2)),
+    longShortRatio: Number(parseFloat(latest.longShortRatio).toFixed(3))
+  };
+  setCached(cacheKey, result, 60_000);
+  return result;
+}
+
+export async function fetchFundingRateZScore(symbol: string): Promise<FundingRateSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `funding:${sym}`;
+  const hit = getCached<FundingRateSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const rows = await fetchJsonSafe<Array<{ fundingRate: string }>>(
+    `${FAPI_BASE}/fapi/v1/fundingRate?symbol=${encodeURIComponent(sym)}&limit=30`
+  );
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const ratesPct = rows
+    .map((r) => parseFloat(r.fundingRate) * 100)
+    .filter((v) => Number.isFinite(v));
+  if (ratesPct.length === 0) return null;
+
+  const latestRatePct = ratesPct[ratesPct.length - 1];
+  const meanRatePct = ratesPct.reduce((a, b) => a + b, 0) / ratesPct.length;
+  const variance =
+    ratesPct.reduce((acc, v) => acc + (v - meanRatePct) ** 2, 0) / ratesPct.length;
+  const stdDevPct = Math.sqrt(variance);
+  const zScore = stdDevPct > 1e-6 ? (latestRatePct - meanRatePct) / stdDevPct : 0;
+
+  const result: FundingRateSnapshot = {
+    symbol: sym,
+    latestRatePct: Number(latestRatePct.toFixed(5)),
+    meanRatePct: Number(meanRatePct.toFixed(5)),
+    stdDevPct: Number(stdDevPct.toFixed(5)),
+    zScore: Number(zScore.toFixed(3))
+  };
+  setCached(cacheKey, result, 90_000);
+  return result;
+}
+
+export async function fetchOrderBookImbalanceSnapshot(
+  symbol: string
+): Promise<OrderBookImbalanceSnapshot | null> {
+  const sym = symbol.toUpperCase();
+  const cacheKey = `obi:${sym}`;
+  const hit = getCached<OrderBookImbalanceSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const depth = await fetchJsonSafe<{
+    bids?: Array<[string, string]>;
+    asks?: Array<[string, string]>;
+  }>(`${FAPI_BASE}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
+
+  if (!depth?.bids || !depth?.asks) return null;
+  const bidVolTop20 = depth.bids.slice(0, 20).reduce((s, row) => s + (parseFloat(row[1]) || 0), 0);
+  const askVolTop20 = depth.asks.slice(0, 20).reduce((s, row) => s + (parseFloat(row[1]) || 0), 0);
+  const denom = bidVolTop20 + askVolTop20;
+  const obi = denom > 1e-9 ? (bidVolTop20 - askVolTop20) / denom : 0;
+
+  const result: OrderBookImbalanceSnapshot = {
+    symbol: sym,
+    obi: Number(obi.toFixed(4)),
+    bidVolTop20: Number(bidVolTop20.toFixed(2)),
+    askVolTop20: Number(askVolTop20.toFixed(2)),
+    fetchedAt: Date.now()
+  };
+  setCached(cacheKey, result, 12_000);
+  return result;
+}
+
+export async function fetchDeribitOptionsSummary(): Promise<DeribitOptionsSnapshot | null> {
+  const cacheKey = 'deribit:btc';
+  const hit = getCached<DeribitOptionsSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const json = await fetchJsonSafe<{
+    result?: Array<{
+      instrument_name: string;
+      mark_iv?: number;
+      open_interest?: number;
+    }>;
+  }>(DERIBIT_URL);
+  const list = json?.result;
+  if (!Array.isArray(list) || list.length === 0) return null;
+
+  let ivSum = 0;
+  let ivCount = 0;
+  let callOi = 0;
+  let putOi = 0;
+
+  for (const item of list) {
+    if (typeof item.mark_iv === 'number' && item.mark_iv > 0 && item.mark_iv < 300) {
+      ivSum += item.mark_iv;
+      ivCount++;
+    }
+    const oi = typeof item.open_interest === 'number' ? item.open_interest : 0;
+    if (item.instrument_name?.endsWith('-C')) callOi += oi;
+    else if (item.instrument_name?.endsWith('-P')) putOi += oi;
+  }
+
+  const result: DeribitOptionsSnapshot = {
+    currency: 'BTC',
+    avgIvPct: ivCount > 0 ? Number((ivSum / ivCount).toFixed(1)) : 0,
+    totalOiBtc: Number((callOi + putOi).toFixed(0)),
+    putCallRatio: callOi > 0 ? Number((putOi / callOi).toFixed(2)) : 1
+  };
+  setCached(cacheKey, result, 180_000);
+  return result;
+}
+
+export async function fetchFearGreedIndex(): Promise<FearGreedSnapshot | null> {
+  const cacheKey = 'fng:global';
+  const hit = getCached<FearGreedSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const json = await fetchJsonSafe<{
+    data?: Array<{ value: string; value_classification: string }>;
+  }>(FNG_URL);
+  const row = json?.data?.[0];
+  if (!row) return null;
+
+  const value = parseInt(row.value, 10);
+  if (!Number.isFinite(value)) return null;
+
+  const riskMultiplier = value > 80 || value < 20 ? 0.65 : 1.0;
+
+  const result: FearGreedSnapshot = {
+    value,
+    classification: row.value_classification || 'Neutral',
+    riskMultiplier
+  };
+  setCached(cacheKey, result, 300_000);
+  return result;
+}
+
+export async function fetchBtcDominanceGlobal(): Promise<BtcDominanceSnapshot | null> {
+  const cacheKey = 'cg:global_btc_d';
+  const hit = getCached<BtcDominanceSnapshot>(cacheKey);
+  if (hit) return hit;
+
+  const json = await fetchJsonSafe<{
+    data?: {
+      market_cap_percentage?: { btc?: number; eth?: number };
+      market_cap_change_percentage_24h_usd?: number;
+    };
+  }>(COINGECKO_GLOBAL_URL);
+
+  const btcD = Number(json?.data?.market_cap_percentage?.btc || 0);
+  if (!Number.isFinite(btcD) || btcD <= 0) return null;
+
+  const result: BtcDominanceSnapshot = {
+    btcDominancePct: Number(btcD.toFixed(2)),
+    ethDominancePct: Number(Number(json?.data?.market_cap_percentage?.eth || 0).toFixed(2)),
+    marketCapChange24hPct: Number(Number(json?.data?.market_cap_change_percentage_24h_usd || 0).toFixed(2))
+  };
+  setCached(cacheKey, result, 300_000);
+  return result;
+}
+
+export async function fetchInstitutionalPublicFeeds(
+  symbol: string
+): Promise<InstitutionalPublicFeeds> {
+  const sym = symbol.toUpperCase();
+  const [openInterest, bybitOi, topLongShort, funding, orderBook, deribit, fearGreed, btcDominance] =
+    await Promise.all([
+      fetchOpenInterestHist(sym),
+      fetchBybitOpenInterest(sym),
+      fetchTopLongShortRatio(sym),
+      fetchFundingRateZScore(sym),
+      fetchOrderBookImbalanceSnapshot(sym),
+      fetchDeribitOptionsSummary(),
+      fetchFearGreedIndex(),
+      fetchBtcDominanceGlobal()
+    ]);
+
+  return {
+    symbol: sym,
+    fetchedAt: Date.now(),
+    openInterest,
+    bybitOi,
+    topLongShort,
+    funding,
+    orderBook,
+    deribit,
+    fearGreed,
+    btcDominance
+  };
+}

@@ -1,0 +1,15 @@
+{
+  "activeTrades": [],
+  "closedTrades": [],
+  "failedSignalsLog": [],
+  "cardSchemas": [],
+  "voteWeights": {},
+  "allTimeStats": {
+    "wins": 0,
+    "losses": 0,
+    "winRatePct": 0,
+    "totalClosed": 0
+  },
+  "updatedAt": 1797408824365,
+  "appliedFixes": {}
+}

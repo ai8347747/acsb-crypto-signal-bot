@@ -32,6 +32,7 @@ import {
   autoTuneIndicator
 } from '../services/indicatorEngine';
 import type { MasterConfluenceResult } from '../engine/unifiedConfluence';
+import type { MultiAgentPipelineResult } from '../engine/multiAgentEngine';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 
 interface InstitutionalTerminalProps {
@@ -152,6 +153,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [btc5mMovePct, setBtc5mMovePct] = useState<number>(0);
   const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
   const [masterConfluence, setMasterConfluence] = useState<MasterConfluenceResult | null>(null);
+  const [multiAgent, setMultiAgent] = useState<MultiAgentPipelineResult | null>(null);
+  const [pythonWorkerOnline, setPythonWorkerOnline] = useState<boolean>(false);
   const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
   const [feedsError, setFeedsError] = useState<boolean>(false);
 
@@ -186,10 +189,11 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     setLoadingFeeds(true);
     const t0 = performance.now();
     try {
-      const [klineRes, btc5mRes, mceRes] = await Promise.all([
+      const [klineRes, btc5mRes, mceRes, hybridRes] = await Promise.all([
         fetch(`/api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=200`),
         fetch('/api/binance/klines?symbol=BTCUSDT&interval=5m&limit=6'),
-        fetch(`/api/confluence/snapshot?symbol=${encodeURIComponent(sym)}&tf=15m`)
+        fetch(`/api/confluence/snapshot?symbol=${encodeURIComponent(sym)}&tf=15m`),
+        fetch(`/api/hybrid/telemetry?symbol=${encodeURIComponent(sym)}`)
       ]);
       setScanLatencyMs(Math.max(12, Math.round(performance.now() - t0)));
 
@@ -222,6 +226,17 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         const mceJson = await mceRes.json();
         if (mceJson?.snapshot) {
           setMasterConfluence(mceJson.snapshot as MasterConfluenceResult);
+        }
+        if (mceJson?.multiAgent) {
+          setMultiAgent(mceJson.multiAgent as MultiAgentPipelineResult);
+        }
+      }
+
+      if (hybridRes.ok) {
+        const hybridJson = await hybridRes.json();
+        setPythonWorkerOnline(Boolean(hybridJson?.pythonWorkerOnline));
+        if (hybridJson?.multiAgent) {
+          setMultiAgent(hybridJson.multiAgent as MultiAgentPipelineResult);
         }
       }
     } catch {
@@ -605,40 +620,61 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
               </div>
             </div>
 
-            {/* Unified Master Confluence Engine (-100 to +100) */}
-            {masterConfluence && (
+            {/* 4-Agent AI Pipeline & Unified Master Confluence */}
+            {(multiAgent || masterConfluence) && (
               <div className="bg-[#080E14] border border-slate-800 rounded-xl p-2.5 space-y-2">
-                <div className="flex items-center justify-between text-[10px]">
-                  <div>
-                    <span className="font-extrabold text-white">
-                      Master Confluence (56 Indicators)
-                    </span>
-                    <div className="text-[9px] text-slate-400 font-mono">
-                      {masterConfluence.regime} · ADX {masterConfluence.adx14} · {masterConfluence.computeLatencyMs}ms
+                <div className="flex items-center justify-between text-[10px] gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-extrabold text-white">
+                        Multi-Agent AI Engine
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold border whitespace-nowrap shrink-0 ${
+                          pythonWorkerOnline
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
+                        }`}
+                      >
+                        {pythonWorkerOnline ? 'PY + NODE 24/7' : 'HYBRID READY'}
+                      </span>
+                    </div>
+                    <div className="text-[9px] text-slate-400 font-mono truncate">
+                      {multiAgent
+                        ? `${multiAgent.agent1Regime.regime} · H ${multiAgent.agent1Regime.hurstH.toFixed(2)} · CHOP ${multiAgent.agent1Regime.chop14.toFixed(1)}`
+                        : `${masterConfluence?.regime} · ADX ${masterConfluence?.adx14} · ${masterConfluence?.computeLatencyMs}ms`}
                     </div>
                   </div>
                   <div className="text-right font-mono tabular-nums">
                     <div
                       className={`text-xs font-black ${
-                        masterConfluence.action === 'STRONG BUY'
+                        (multiAgent?.agent2Gatekeeper.finalAction || masterConfluence?.action) ===
+                        'STRONG BUY'
                           ? 'text-emerald-400'
-                          : masterConfluence.action === 'STRONG SELL'
+                          : (multiAgent?.agent2Gatekeeper.finalAction || masterConfluence?.action) ===
+                            'STRONG SELL'
                           ? 'text-rose-400'
                           : 'text-amber-300'
                       }`}
                     >
-                      {masterConfluence.masterScore >= 0 ? '+' : ''}
-                      {masterConfluence.masterScore} · {masterConfluence.action}
+                      {multiAgent
+                        ? `${multiAgent.agent2Gatekeeper.confluenceScore >= 0 ? '+' : ''}${
+                            multiAgent.agent2Gatekeeper.confluenceScore
+                          } · ${multiAgent.agent2Gatekeeper.finalAction}`
+                        : `${(masterConfluence?.masterScore ?? 0) >= 0 ? '+' : ''}${
+                            masterConfluence?.masterScore ?? 0
+                          } · ${masterConfluence?.action}`}
                     </div>
                     <div className="text-[9px] text-slate-400">
-                      MTF: 1H {masterConfluence.mtfGate.bias1h} / 4H {masterConfluence.mtfGate.bias4h}
+                      MTF: 1H {multiAgent?.agent2Gatekeeper.mtf1hBias || masterConfluence?.mtfGate.bias1h} / 4H{' '}
+                      {multiAgent?.agent2Gatekeeper.mtf4hBias || masterConfluence?.mtfGate.bias4h}
                     </div>
                   </div>
                 </div>
 
-                {/* 5 Weighted Cluster Bars */}
+                {/* 3 Quant Cluster Contributions */}
                 <div className="space-y-1">
-                  {masterConfluence.clusters.map((cl) => (
+                  {(multiAgent?.clusters || masterConfluence?.clusters || []).map((cl) => (
                     <div
                       key={cl.clusterId}
                       className="flex items-center justify-between text-[9px] font-mono tabular-nums gap-2"
@@ -663,22 +699,129 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                   ))}
                 </div>
 
-                {/* ATR Risk + CVD Filter + Kill-Switch Status */}
+                {/* 4 Autonomous Agent Verdicts + Institutional Pro Quant Add-Ons */}
+                {multiAgent && (
+                  <div className="pt-1.5 border-t border-slate-800/80 space-y-1 text-[9px] font-mono tabular-nums">
+                    <div className="flex items-center justify-between text-slate-300">
+                      <span>Agent 2 Gatekeeper:</span>
+                      <span
+                        className={
+                          multiAgent.agent2Gatekeeper.vetoed
+                            ? 'text-rose-400 font-bold'
+                            : multiAgent.agent2Gatekeeper.approved
+                            ? 'text-emerald-400 font-bold'
+                            : 'text-slate-400'
+                        }
+                      >
+                        {multiAgent.agent2Gatekeeper.vetoed
+                          ? `VETOED (${multiAgent.agent2Gatekeeper.vetoReasons[0] || 'Contradiction'})`
+                          : multiAgent.agent2Gatekeeper.approved
+                          ? 'APPROVED'
+                          : 'STANDBY (<75%)'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5 text-slate-400 pt-0.5">
+                      <div className="truncate">
+                        OI:{' '}
+                        <span className="text-cyan-300 font-bold">
+                          {multiAgent.agent2Gatekeeper.oiMatrix.regime.replace(/_/g, ' ')}
+                        </span>
+                        {multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct !== null &&
+                          ` (Bybit ${multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct >= 0 ? '+' : ''}${multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct.toFixed(1)}%)`}
+                      </div>
+                      <div className="text-right truncate">
+                        Funding Z:{' '}
+                        <span
+                          className={`font-bold ${
+                            Math.abs(multiAgent.agent2Gatekeeper.fundingTrap.zScore) > 2
+                              ? 'text-rose-400'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          {multiAgent.agent2Gatekeeper.fundingTrap.zScore.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="truncate">
+                        OBI:{' '}
+                        <span
+                          className={`font-bold ${
+                            (multiAgent.agent2Gatekeeper.obi ?? 0) > 0.35
+                              ? 'text-emerald-400'
+                              : (multiAgent.agent2Gatekeeper.obi ?? 0) < -0.35
+                              ? 'text-rose-400'
+                              : 'text-slate-200'
+                          }`}
+                        >
+                          {multiAgent.agent2Gatekeeper.obi !== null
+                            ? `${multiAgent.agent2Gatekeeper.obi >= 0 ? '+' : ''}${multiAgent.agent2Gatekeeper.obi.toFixed(2)}`
+                            : '--'}
+                        </span>
+                        {multiAgent.agent2Gatekeeper.btcDominancePct !== null &&
+                          ` · BTC.D ${multiAgent.agent2Gatekeeper.btcDominancePct.toFixed(1)}%`}
+                      </div>
+                      <div className="text-right truncate">
+                        F&amp;G:{' '}
+                        <span className="text-amber-300 font-bold">
+                          {multiAgent.derivativesSummary.fearGreedValue ?? '--'} (Risk{' '}
+                          {multiAgent.agent4Execution.finalRiskPct}%)
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 6 Pro-Level Institutional Indicators (Z-Score [-1, +1]) */}
+                    {Array.isArray(multiAgent.proIndicators) && multiAgent.proIndicators.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-800/70 grid grid-cols-3 gap-1">
+                        {multiAgent.proIndicators.map((pi) => (
+                          <div
+                            key={pi.id}
+                            className="bg-[#0F1821] border border-slate-800/80 rounded-lg px-1.5 py-1 flex items-center justify-between gap-1"
+                            title={pi.note}
+                          >
+                            <span className="text-[8px] text-slate-400 truncate">
+                              {pi.id.replace('-2sigma', '').replace('-14', '').toUpperCase()}
+                            </span>
+                            <span
+                              className={`text-[9px] font-bold shrink-0 ${
+                                pi.zScore > 0.2
+                                  ? 'text-emerald-400'
+                                  : pi.zScore < -0.2
+                                  ? 'text-rose-400'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              {pi.zScore >= 0 ? '+' : ''}
+                              {pi.zScore.toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* ATR Risk + Volatility Kill-Switch */}
                 <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[9px] font-mono text-slate-400 tabular-nums">
                   <span>
-                    SL ${formatDynamicPrice(masterConfluence.riskLevels.stopLoss)} · TP1 $
-                    {formatDynamicPrice(masterConfluence.riskLevels.tp1)}
+                    SL ${formatDynamicPrice(multiAgent?.agent4Execution.stopLoss ?? masterConfluence!.riskLevels.stopLoss)} · TP1 $
+                    {formatDynamicPrice(multiAgent?.agent4Execution.tp1 ?? masterConfluence!.riskLevels.tp1)}
                   </span>
                   <span
                     className={
-                      masterConfluence.riskLevels.killSwitchTriggered
+                      (multiAgent?.agent4Execution.killSwitchTriggered ??
+                        masterConfluence?.riskLevels.killSwitchTriggered)
                         ? 'text-rose-400 font-bold'
                         : 'text-emerald-400'
                     }
                   >
-                    {masterConfluence.riskLevels.killSwitchTriggered
+                    {(multiAgent?.agent4Execution.killSwitchTriggered ??
+                      masterConfluence?.riskLevels.killSwitchTriggered)
                       ? 'KILL-SWITCH (30m)'
-                      : `CVD: ${masterConfluence.cvdDivergence.status}`}
+                      : multiAgent?.agent2Gatekeeper.liquiditySweep.bullishSweepConfirmed
+                      ? 'SWEEP: BULL'
+                      : multiAgent?.agent2Gatekeeper.liquiditySweep.bearishSweepConfirmed
+                      ? 'SWEEP: BEAR'
+                      : `CVD: ${masterConfluence?.cvdDivergence.status ?? 'OK'}`}
                   </span>
                 </div>
               </div>

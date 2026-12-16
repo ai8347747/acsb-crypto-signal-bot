@@ -98,7 +98,7 @@ export interface TelegramFeedPost {
 
 export type TelegramConnectionStatus = 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
 
-export type PortfolioFilterMode = 'all' | 'profit10' | 'loss10';
+export type PortfolioFilterMode = 'all' | 'sl' | 'profit10' | 'loss10';
 
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
@@ -353,21 +353,28 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
       ? raw.lowestPriceSinceSignal
       : entryPrice;
 
+  const hasRawExtremes =
+    typeof raw.highestPriceSinceSignal === 'number' &&
+    raw.highestPriceSinceSignal > 0 &&
+    typeof raw.lowestPriceSinceSignal === 'number' &&
+    raw.lowestPriceSinceSignal > 0;
+  const straddledEntry =
+    hasRawExtremes &&
+    (highestPriceSinceSignal !== entryPrice || lowestPriceSinceSignal !== entryPrice) &&
+    highestPriceSinceSignal >= entryPrice * 0.998 &&
+    lowestPriceSinceSignal <= entryPrice * 1.002;
+
   const highestTpHit = typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0;
-  const entryHit = Boolean(raw.entryHit) || highestTpHit > 0;
-  const entryHitAt =
-    typeof raw.entryHitAtMs === 'number'
-      ? raw.entryHitAtMs
-      : typeof raw.entryHitAt === 'number'
-      ? raw.entryHitAt
-      : undefined;
   const stoppedOut = Boolean(raw.stoppedOut);
+  const entryHit = Boolean(raw.entryHit) || Boolean(raw.entryTelegramSent) || highestTpHit > 0 || stoppedOut || straddledEntry;
+  const entryHitAt =
+    parseSignalTimestampMs(raw.entryHitAtMs) ??
+    parseSignalTimestampMs(raw.entryHitAt) ??
+    (entryHit ? (createdAtMs > 0 ? createdAtMs : lastCheckedAtMs > 0 ? lastCheckedAtMs : undefined) : undefined);
   const stoppedOutAt =
-    typeof raw.stoppedOutAtMs === 'number'
-      ? raw.stoppedOutAtMs
-      : typeof raw.stoppedOutAt === 'number'
-      ? raw.stoppedOutAt
-      : undefined;
+    parseSignalTimestampMs(raw.stoppedOutAtMs) ??
+    parseSignalTimestampMs(raw.stoppedOutAt) ??
+    undefined;
 
   const status: SyncedTradeStatus = stoppedOut
     ? 'STOPPED OUT'

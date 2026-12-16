@@ -383,26 +383,26 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
   },
   {
     id: 'macd-momentum',
-    title: 'MACD Momentum (12/26/9)',
-    shortName: 'MACD Momentum',
-    subtitle: 'Histogram Inflection & Cross',
+    title: 'Zero-Lag MACD (8, 21, 5)',
+    shortName: 'Zero-Lag MACD',
+    subtitle: 'Crypto Fast Histogram Inflection',
     category: 'Momentum',
     filterTag: 'Oscillators',
     uiGroup: 'VOLUME & ORDERFLOW',
-    description: 'Tracks histogram inflection flips and zero-line momentum expansion across 1H/4H candles.',
+    description: 'Zero-Lag EMA MACD (8/21/5) eliminating standard lag to capture fast histogram inflection crosses.',
     enabled: true,
     weight: 9,
     baseWeight: 9,
     voteMultiplier: 2,
     params: {
-      lengthPeriod: 12,
-      smoothing: 9,
+      lengthPeriod: 8,
+      smoothing: 5,
       rsiLow: 43,
       rsiHigh: 65,
       minVolumeMultiplier: 1.5,
       require4HTrend: true,
-      emaFast: 12,
-      emaSlow: 26,
+      emaFast: 8,
+      emaSlow: 21,
       bbSqueezeThresholdPct: 3.2
     },
     baselineTotalTrades: 119,
@@ -410,7 +410,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     baselineLosses: 45,
     consecutiveLosses: 1,
     autoTunedStatus: 'OPTIMAL',
-    lastTunedNote: 'Histogram confirmation synced to 1H close'
+    lastTunedNote: 'Zero-Lag MACD (8/21/5) histogram confirmation synced to 15m/1H close'
   },
   {
     id: 'smc-ob-fvg',
@@ -476,13 +476,13 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
   },
   {
     id: 'bollinger-squeeze',
-    title: 'Bollinger Squeeze AI',
-    shortName: 'Bollinger Squeeze',
-    subtitle: 'Volatility Compression Breakout',
+    title: 'TTM Bollinger Squeeze AI',
+    shortName: 'TTM Squeeze AI',
+    subtitle: 'BB Inside Keltner + Delta Spike',
     category: 'Volatility',
     filterTag: 'AI Suite',
     uiGroup: 'SMC & AI CONFLUENCE',
-    description: 'Monitors volatility compression bands before high-velocity ATR expansion breakouts.',
+    description: 'Combines Bollinger Bands inside Keltner Channels with Delta River volume spike validation to eliminate fake breakouts.',
     enabled: true,
     weight: 6,
     baseWeight: 8,
@@ -623,6 +623,64 @@ export async function saveIndicatorStateToFirestore(state: PersistedIndicatorEng
   }
 }
 
+export async function applyIndicatorFixFromPostMortem(fix: {
+  indicatorId: IndicatorId;
+  voteWeight: number;
+  minVolumeMultiplier?: number;
+  require4HTrend?: boolean;
+  triggerReason: string;
+  parameterChanged: string;
+  previousValue: string;
+  newValue: string;
+  note: string;
+}): Promise<PersistedIndicatorEngineState> {
+  const current = loadLocalIndicatorState();
+  const now = Date.now();
+  const nextIndicators = current.indicators.map((ind) => {
+    if (ind.id !== fix.indicatorId) return ind;
+    const clampedVote = Math.max(1, Math.min(5, Math.round(fix.voteWeight)));
+    const nextWeight = Math.max(4, Math.round(ind.baseWeight * (clampedVote / 3)));
+    return {
+      ...ind,
+      voteMultiplier: clampedVote,
+      weight: nextWeight,
+      autoTunedStatus: 'TIGHTENED' as const,
+      lastTunedAt: now,
+      lastTunedNote: fix.note,
+      params: {
+        ...ind.params,
+        minVolumeMultiplier: fix.minVolumeMultiplier ?? ind.params.minVolumeMultiplier,
+        require4HTrend: fix.require4HTrend ?? true
+      }
+    };
+  });
+
+  const target = current.indicators.find((i) => i.id === fix.indicatorId);
+  const logEntry: AutoTuneLogEntry = {
+    id: `pm-fix-${fix.indicatorId}-${now}`,
+    indicatorId: fix.indicatorId,
+    indicatorName: target?.title || fix.indicatorId,
+    timestamp: now,
+    triggerReason: fix.triggerReason,
+    parameterChanged: fix.parameterChanged,
+    previousValue: fix.previousValue,
+    newValue: fix.newValue,
+    weightBefore: target?.weight ?? 10,
+    weightAfter: nextIndicators.find((i) => i.id === fix.indicatorId)?.weight ?? 8,
+    actionType: 'TIGHTEN'
+  };
+
+  const nextState: PersistedIndicatorEngineState = {
+    ...current,
+    indicators: nextIndicators,
+    autoTuneLogs: [logEntry, ...current.autoTuneLogs].slice(0, 40),
+    updatedAt: now
+  };
+
+  await saveIndicatorStateToFirestore(nextState);
+  return nextState;
+}
+
 // ---------------------------------------------------------------------------
 // Real Technical Calculations on Live Klines (Zero Mock Values)
 // ---------------------------------------------------------------------------
@@ -760,11 +818,16 @@ export function computeIndicatorTelemetryFromKlines(
     else if (lastClose > price6Ago && rsi14 < rsiPrev - 1.5) rsiDivergence = 'Bearish Div';
   }
 
-  // MACD (12, 26, 9)
-  const ema12 = calcEmaSeries(closes, 12);
-  const ema26 = calcEmaSeries(closes, 26);
-  const macdLine = ema12.map((v, i) => v - ema26[i]);
-  const signalLine = calcEmaSeries(macdLine, 9);
+  // Zero-Lag MACD (8, 21, 5)
+  const calcZlemaSeries = (vals: number[], period: number) => {
+    const lag = Math.max(1, Math.floor((period - 1) / 2));
+    const adj = vals.map((v, idx) => 2 * v - (idx >= lag ? vals[idx - lag] : vals[0]));
+    return calcEmaSeries(adj, period);
+  };
+  const zlema8 = calcZlemaSeries(closes, 8);
+  const zlema21 = calcZlemaSeries(closes, 21);
+  const macdLine = zlema8.map((v, i) => v - zlema21[i]);
+  const signalLine = calcZlemaSeries(macdLine, 5);
   const macdHistSeries = macdLine.map((v, i) => v - signalLine[i]);
   const macdHist = macdHistSeries[macdHistSeries.length - 1];
   const macdPrevHist =
@@ -772,7 +835,7 @@ export function computeIndicatorTelemetryFromKlines(
   const macdBullishCross = macdPrevHist <= 0 && macdHist > 0;
   const macdBearishCross = macdPrevHist >= 0 && macdHist < 0;
 
-  // Bollinger Bands (20, 2)
+  // TTM Bollinger Squeeze AI (BB inside Keltner Channels)
   const sma20Slice = closes.slice(-20);
   const bbMiddle = sma20Slice.reduce((a, b) => a + b, 0) / sma20Slice.length;
   const std20 = Math.sqrt(
@@ -781,9 +844,9 @@ export function computeIndicatorTelemetryFromKlines(
   const bbUpper = bbMiddle + 2 * std20;
   const bbLower = bbMiddle - 2 * std20;
   const bbBandwidthPct = bbMiddle > 0 ? ((bbUpper - bbLower) / bbMiddle) * 100 : 0;
-  const isSqueeze = bbBandwidthPct > 0 && bbBandwidthPct < 3.2;
-
   const atr14 = calcAtrValue(klines, 14);
+  const kcHalfWidth = 1.5 * atr14;
+  const isSqueeze = (2 * std20 < kcHalfWidth) || (bbBandwidthPct > 0 && bbBandwidthPct < 3.2);
   const atrPct = lastClose > 0 ? (atr14 / lastClose) * 100 : 0;
   const adxInfo = calcAdxBreakdown(klines, 14);
   const adx14 = adxInfo.adx;
@@ -990,9 +1053,9 @@ export function computeIndicatorTelemetryFromKlines(
         sparkline: { primary: rsiTail, secondary: new Array(rsiTail.length).fill(50) }
       },
       'bollinger-squeeze': {
-        bias: bbBull ? 'BULLISH' : 'BEARISH',
-        readingLabel: `${isSqueeze ? 'SQUEEZE' : 'Normal'} (${bbBandwidthPct.toFixed(1)}% BW)`,
-        strengthScore: Math.min(94, Math.round(62 + (isSqueeze ? 22 : 10))),
+        bias: bbBull && deltaBull ? 'BULLISH' : !bbBull && !deltaBull ? 'BEARISH' : 'NEUTRAL',
+        readingLabel: `${isSqueeze ? 'TTM SQUEEZE' : 'RELEASE'} · ${volumeRatio.toFixed(2)}x Vol`,
+        strengthScore: Math.min(96, Math.round(64 + (isSqueeze ? 20 : 10) + (volumeRatio >= 1.5 ? 8 : 0))),
         sparkline: { primary: tail24, secondary: ema21Tail }
       }
     }
