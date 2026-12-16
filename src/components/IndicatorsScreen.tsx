@@ -31,6 +31,7 @@ import {
   buildFailedSignalPostMortems,
   autoTuneIndicator
 } from '../services/indicatorEngine';
+import type { MasterConfluenceResult } from '../engine/unifiedConfluence';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 
 interface InstitutionalTerminalProps {
@@ -73,20 +74,6 @@ function parseKlines(raw: unknown): KlineBar[] {
 function getLocalDateKey(ms: number): string {
   const d = new Date(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function buildPolylinePoints(values: number[], width: number, height: number): string {
-  if (!values || values.length < 2) return `0,${height / 2} ${width},${height / 2}`;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  return values
-    .map((v, i) => {
-      const x = (i / (values.length - 1)) * width;
-      const y = height - 3 - ((v - min) / span) * (height - 6);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
 }
 
 const MiniSparkline: React.FC<{
@@ -164,6 +151,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [klines, setKlines] = useState<KlineBar[]>([]);
   const [btc5mMovePct, setBtc5mMovePct] = useState<number>(0);
   const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
+  const [masterConfluence, setMasterConfluence] = useState<MasterConfluenceResult | null>(null);
   const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
   const [feedsError, setFeedsError] = useState<boolean>(false);
 
@@ -198,9 +186,10 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     setLoadingFeeds(true);
     const t0 = performance.now();
     try {
-      const [klineRes, btc5mRes] = await Promise.all([
+      const [klineRes, btc5mRes, mceRes] = await Promise.all([
         fetch(`/api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=200`),
-        fetch('/api/binance/klines?symbol=BTCUSDT&interval=5m&limit=6')
+        fetch('/api/binance/klines?symbol=BTCUSDT&interval=5m&limit=6'),
+        fetch(`/api/confluence/snapshot?symbol=${encodeURIComponent(sym)}&tf=15m`)
       ]);
       setScanLatencyMs(Math.max(12, Math.round(performance.now() - t0)));
 
@@ -226,6 +215,13 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
           if (prevBar.open > 0) {
             setBtc5mMovePct(((currBar.close - prevBar.open) / prevBar.open) * 100);
           }
+        }
+      }
+
+      if (mceRes.ok) {
+        const mceJson = await mceRes.json();
+        if (mceJson?.snapshot) {
+          setMasterConfluence(mceJson.snapshot as MasterConfluenceResult);
         }
       }
     } catch {
@@ -461,9 +457,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     );
   });
 
-  // Ensure helper function buildPolylinePoints is used or cleanly omitted if unused
-  void buildPolylinePoints;
-
   return (
     <div className="min-h-screen bg-[#080E14] text-white pb-28 px-4 pt-4 max-w-md mx-auto relative">
       {/* Top App Bar (Matches Mockup Left Screen) */}
@@ -535,7 +528,21 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
               {btc5mMovePct.toFixed(2)}%
             </span>
             <span className="text-slate-600">·</span>
-            <span className="font-extrabold text-cyan-300">{confluence.score}% Conf</span>
+            <span
+              className={`font-extrabold ${
+                masterConfluence
+                  ? masterConfluence.masterScore >= 75
+                    ? 'text-emerald-400'
+                    : masterConfluence.masterScore <= -75
+                    ? 'text-rose-400'
+                    : 'text-cyan-300'
+                  : 'text-cyan-300'
+              }`}
+            >
+              {masterConfluence
+                ? `Score ${masterConfluence.masterScore >= 0 ? '+' : ''}${masterConfluence.masterScore}`
+                : `${confluence.score}% Conf`}
+            </span>
             <button
               type="button"
               onClick={() => setShowGuardsDrawer((prev) => !prev)}
@@ -564,7 +571,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
           </div>
         )}
 
-        {/* Expandable Scanner, Guards, Today Summary & Auto-Tune Controls */}
+        {/* Expandable Scanner, Master Confluence 56-Indicator Engine & Guards */}
         {showGuardsDrawer && (
           <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-2.5">
             {/* Active Benchmark Pair Switcher */}
@@ -597,6 +604,85 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                 </button>
               </div>
             </div>
+
+            {/* Unified Master Confluence Engine (-100 to +100) */}
+            {masterConfluence && (
+              <div className="bg-[#080E14] border border-slate-800 rounded-xl p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[10px]">
+                  <div>
+                    <span className="font-extrabold text-white">
+                      Master Confluence (56 Indicators)
+                    </span>
+                    <div className="text-[9px] text-slate-400 font-mono">
+                      {masterConfluence.regime} · ADX {masterConfluence.adx14} · {masterConfluence.computeLatencyMs}ms
+                    </div>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <div
+                      className={`text-xs font-black ${
+                        masterConfluence.action === 'STRONG BUY'
+                          ? 'text-emerald-400'
+                          : masterConfluence.action === 'STRONG SELL'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      {masterConfluence.masterScore >= 0 ? '+' : ''}
+                      {masterConfluence.masterScore} · {masterConfluence.action}
+                    </div>
+                    <div className="text-[9px] text-slate-400">
+                      MTF: 1H {masterConfluence.mtfGate.bias1h} / 4H {masterConfluence.mtfGate.bias4h}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 5 Weighted Cluster Bars */}
+                <div className="space-y-1">
+                  {masterConfluence.clusters.map((cl) => (
+                    <div
+                      key={cl.clusterId}
+                      className="flex items-center justify-between text-[9px] font-mono tabular-nums gap-2"
+                    >
+                      <span className="text-slate-300 truncate">
+                        {cl.label} ({Math.round(cl.appliedWeight * 100)}%)
+                      </span>
+                      <span
+                        className={`font-bold shrink-0 ${
+                          cl.muted
+                            ? 'text-slate-500'
+                            : cl.weightedContribution >= 0
+                            ? 'text-emerald-400'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {cl.muted
+                          ? 'MUTED (Ranging)'
+                          : `${cl.weightedContribution >= 0 ? '+' : ''}${cl.weightedContribution.toFixed(1)}`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* ATR Risk + CVD Filter + Kill-Switch Status */}
+                <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[9px] font-mono text-slate-400 tabular-nums">
+                  <span>
+                    SL ${formatDynamicPrice(masterConfluence.riskLevels.stopLoss)} · TP1 $
+                    {formatDynamicPrice(masterConfluence.riskLevels.tp1)}
+                  </span>
+                  <span
+                    className={
+                      masterConfluence.riskLevels.killSwitchTriggered
+                        ? 'text-rose-400 font-bold'
+                        : 'text-emerald-400'
+                    }
+                  >
+                    {masterConfluence.riskLevels.killSwitchTriggered
+                      ? 'KILL-SWITCH (30m)'
+                      : `CVD: ${masterConfluence.cvdDivergence.status}`}
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* Market Regime + BTC Guard + Auto-Tune */}
             <div className="grid grid-cols-3 gap-1.5 text-[10px]">

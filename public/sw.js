@@ -1,4 +1,4 @@
-const CACHE_NAME = 'acsb-pwa-cache-v1';
+const CACHE_NAME = 'acsb-pwa-cache-v2';
 
 const APP_SHELL_ASSETS = [
   '/',

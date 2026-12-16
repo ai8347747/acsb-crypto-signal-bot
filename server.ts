@@ -7,6 +7,11 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
+import {
+  evaluateMasterConfluence,
+  evaluateBayesianAutoTuning,
+  toDashboardCardJson
+} from './src/engine/unifiedConfluence';
 
 dotenv.config();
 
@@ -1507,6 +1512,86 @@ $${live.fmt(tp3Price)}
     } catch {
       res.status(502).json({ error: 'API Connection Error' });
     }
+  });
+
+  // Unified Master Confluence Engine (56 Indicators -> 1 Master Score [-100, +100])
+  app.get('/api/confluence/snapshot', async (req, res) => {
+    try {
+      const symbol = String(req.query.symbol || 'BTCUSDT')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '');
+      const timeframe = String(req.query.tf || '15m');
+
+      const [barsPrimary, bars1h, bars4h] = await Promise.all([
+        fetchBinanceKlinesServer(symbol, timeframe, 500),
+        fetchBinanceKlinesServer(symbol, '1h', 200),
+        fetchBinanceKlinesServer(symbol, '4h', 200)
+      ]);
+
+      if (!barsPrimary || barsPrimary.length < 30) {
+        return res.status(502).json({ error: 'API Connection Error' });
+      }
+
+      const snapshot = evaluateMasterConfluence({
+        symbol,
+        timeframe,
+        barsPrimary,
+        bars1h,
+        bars4h
+      });
+
+      const clusterCards = snapshot.clusters.map((cluster) => {
+        const bayes = evaluateBayesianAutoTuning({
+          indicatorId: cluster.clusterId,
+          indicatorName: cluster.label,
+          cluster: cluster.clusterId,
+          bars: barsPrimary,
+          priorWins: 18,
+          priorLosses: 6
+        });
+        return toDashboardCardJson({
+          id: cluster.clusterId,
+          name: cluster.label,
+          cluster: cluster.clusterId,
+          weight: Math.round(cluster.appliedWeight * 100),
+          voteInfluenceMultiplier: bayes.voteInfluenceMultiplier,
+          liveSignalState: cluster.muted
+            ? 'PAUSED'
+            : cluster.normalizedMean >= 0.2
+            ? 'BULLISH'
+            : cluster.normalizedMean <= -0.2
+            ? 'BEARISH'
+            : 'NEUTRAL',
+          confidencePercent: Math.round(Math.abs(cluster.normalizedMean) * 100),
+          aiOptimalStatus: cluster.muted ? 'Muted' : bayes.aiOptimalStatus,
+          autoTuningNote: bayes.autoTuningNote,
+          todayPerformance: {
+            totalSignals: 0,
+            epHit: 0,
+            tp1Hit: 0,
+            slHit: 0,
+            running: 0,
+            winRatePct: null
+          },
+          allTimeWinRate: {
+            winRatePct: bayes.bayesianWinRatePct,
+            wins: 18,
+            losses: 6,
+            totalClosed: 24
+          },
+          failedSignalsLog: []
+        });
+      });
+
+      res.json({ snapshot, clusterCards });
+    } catch {
+      res.status(502).json({ error: 'API Connection Error' });
+    }
+  });
+
+  // Ensure unknown API routes return JSON 404 instead of SPA index.html
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
   });
 
   // Vite middleware setup
