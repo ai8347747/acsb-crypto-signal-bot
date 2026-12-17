@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "lastRunAt": "2026-12-17T06:24:46.412Z",
+  "lastRunAt": "2026-12-17T13:37:20.812Z",
   "lastScanSummary": {
     "scannedPairs": 50,
-    "activeSignalsCount": 6,
+    "activeSignalsCount": 4,
     "maxActiveSignalsCap": 10,
     "newSignalsGenerated": 0,
     "tpHitsThisRun": 0,
-    "slHitsThisRun": 3,
+    "slHitsThisRun": 2,
     "btcMacroFilter": {
-      "btcClose": 45024.53,
-      "btcEma50": 44722.04363023128,
-      "btcRsi14": 59.30824051476199,
+      "btcClose": 45528.48,
+      "btcEma50": 44880.969591188084,
+      "btcRsi14": 61.86921118261723,
       "blockAltcoinLongs": false,
       "blockAltcoinShorts": true,
       "biasLabel": "Bullish (Altcoin SHORT Blocked)"
@@ -30,22 +30,22 @@
         "confluence": "3/5"
       },
       {
-        "symbol": "TONUSDT",
-        "direction": "LONG",
-        "score": 68,
-        "confluence": "3/5"
-      },
-      {
-        "symbol": "HBARUSDT",
+        "symbol": "ATOMUSDT",
         "direction": "SHORT",
         "score": 68,
         "confluence": "3/5"
       },
       {
-        "symbol": "AVAXUSDT",
+        "symbol": "ARBUSDT",
         "direction": "LONG",
-        "score": 60,
-        "confluence": "2/5"
+        "score": 68,
+        "confluence": "3/5"
+      },
+      {
+        "symbol": "TONUSDT",
+        "direction": "LONG",
+        "score": 68,
+        "confluence": "3/5"
       }
     ]
   },
@@ -147,7 +147,7 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797488686412,
+      "lastCheckedAtMs": 1797514640812,
       "highestPriceSinceSignal": 0.2831,
       "lowestPriceSinceSignal": 0.2708,
       "highestTpHit": 4,
@@ -254,7 +254,7 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797232561926,
-      "lastCheckedAtMs": 1797488686412,
+      "lastCheckedAtMs": 1797514640812,
       "highestPriceSinceSignal": 1.499,
       "lowestPriceSinceSignal": 1.311,
       "highestTpHit": 7,
@@ -262,114 +262,6 @@
       "stoppedOutAtMs": null,
       "status": "TP7 HIT ✅",
       "entryTelegramSent": true,
-      "slTelegramSent": false,
-      "slFcmSent": false
-    },
-    {
-      "id": "acsb-hbarusdt-1797402803766",
-      "symbol": "HBARUSDT",
-      "pair": "HBAR/USDT",
-      "direction": "SHORT",
-      "leverageNum": 15,
-      "leverageLabel": "Cross 15x",
-      "entryPrice": 0.04498,
-      "entryRange": "0.04489 - 0.04507",
-      "stopLossPrice": 0.046049006453609584,
-      "stopLossFormatted": "0.04605",
-      "stopLossDetail": "(-2.4% | -35.6% ROI)",
-      "targets": [
-        {
-          "level": 1,
-          "label": "TP1",
-          "price": 0.04417824515979281,
-          "priceFormatted": "0.04418",
-          "expectedRoiPct": 26.737044471115727,
-          "hit": true,
-          "hitAtMs": 1797435719999
-        },
-        {
-          "level": 2,
-          "label": "TP2",
-          "price": 0.043376490319585626,
-          "priceFormatted": "0.04338",
-          "expectedRoiPct": 53.474088942231226,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 3,
-          "label": "TP3",
-          "price": 0.04284198709278083,
-          "priceFormatted": "0.04284",
-          "expectedRoiPct": 71.29878525630845,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 4,
-          "label": "TP4",
-          "price": 0.04230748386597604,
-          "priceFormatted": "0.04231",
-          "expectedRoiPct": 89.12348157038545,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 5,
-          "label": "TP5",
-          "price": 0.041772980639171245,
-          "priceFormatted": "0.04177",
-          "expectedRoiPct": 106.94817788446267,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 6,
-          "label": "TP6",
-          "price": 0.04097122579896406,
-          "priceFormatted": "0.04097",
-          "expectedRoiPct": 133.6852223555782,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 7,
-          "label": "TP7",
-          "price": 0.04016947095875687,
-          "priceFormatted": "0.04017",
-          "expectedRoiPct": 160.4222668266939,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 8,
-          "label": "TP8",
-          "price": 0.03910046450514729,
-          "priceFormatted": "0.03910",
-          "expectedRoiPct": 196.07165945484815,
-          "hit": false,
-          "hitAtMs": null
-        }
-      ],
-      "margin": 50,
-      "marginLabel": "$50.00 (Risk $17.82 / 2.4%)",
-      "positionSizeUsd": 750,
-      "positionSizeLabel": "$750.00 (2.4% SL)",
-      "riskReward": "1:2.00",
-      "score": 91,
-      "analysisSentiment": "Bearish",
-      "reasonBreakdown": "1H/4H Confluence (4/5) | Below 1H EMA50 & EMA200 | RSI 40.1 Momentum | Vol Spike 6.37x",
-      "timeframe": "1H",
-      "exchange": "Binance / Bybit / OKX",
-      "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797488686412,
-      "highestPriceSinceSignal": 0.04558,
-      "lowestPriceSinceSignal": 0.04387,
-      "highestTpHit": 1,
-      "stoppedOut": false,
-      "stoppedOutAtMs": null,
-      "status": "TP1 HIT ✅",
-      "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
     },
@@ -470,122 +362,14 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797409420703,
-      "lastCheckedAtMs": 1797488686412,
-      "highestPriceSinceSignal": 437,
+      "lastCheckedAtMs": 1797514640812,
+      "highestPriceSinceSignal": 438.2,
       "lowestPriceSinceSignal": 416.11,
       "highestTpHit": 2,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
       "status": "TP2 HIT ✅",
       "entryTelegramSent": true,
-      "slTelegramSent": false,
-      "slFcmSent": false
-    },
-    {
-      "id": "acsb-ethusdt-1797402803766",
-      "symbol": "ETHUSDT",
-      "pair": "ETH/USDT",
-      "direction": "SHORT",
-      "leverageNum": 20,
-      "leverageLabel": "Cross 20x",
-      "entryPrice": 1393.8,
-      "entryRange": "1,391.01 - 1,396.59",
-      "stopLossPrice": 1423.855397008647,
-      "stopLossFormatted": "1,423.86",
-      "stopLossDetail": "(-2.2% | -43.1% ROI)",
-      "targets": [
-        {
-          "level": 1,
-          "label": "TP1",
-          "price": 1371.2584522435145,
-          "priceFormatted": "1,371.26",
-          "expectedRoiPct": 32.34545523961177,
-          "hit": true,
-          "hitAtMs": 1797412679999
-        },
-        {
-          "level": 2,
-          "label": "TP2",
-          "price": 1348.7169044870293,
-          "priceFormatted": "1,348.72",
-          "expectedRoiPct": 64.69091047922322,
-          "hit": true,
-          "hitAtMs": 1797430919999
-        },
-        {
-          "level": 3,
-          "label": "TP3",
-          "price": 1333.6892059827057,
-          "priceFormatted": "1,333.69",
-          "expectedRoiPct": 86.25454730563095,
-          "hit": true,
-          "hitAtMs": 1797431339999
-        },
-        {
-          "level": 4,
-          "label": "TP4",
-          "price": 1318.6615074783822,
-          "priceFormatted": "1,318.66",
-          "expectedRoiPct": 107.8181841320387,
-          "hit": true,
-          "hitAtMs": 1797434759999
-        },
-        {
-          "level": 5,
-          "label": "TP5",
-          "price": 1303.6338089740586,
-          "priceFormatted": "1,303.63",
-          "expectedRoiPct": 129.38182095844644,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 6,
-          "label": "TP6",
-          "price": 1281.0922612175732,
-          "priceFormatted": "1,281.09",
-          "expectedRoiPct": 161.7272761980582,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 7,
-          "label": "TP7",
-          "price": 1258.5507134610878,
-          "priceFormatted": "1,258.55",
-          "expectedRoiPct": 194.07273143767,
-          "hit": false,
-          "hitAtMs": null
-        },
-        {
-          "level": 8,
-          "label": "TP8",
-          "price": 1228.4953164524406,
-          "priceFormatted": "1,228.50",
-          "expectedRoiPct": 237.20000509048543,
-          "hit": false,
-          "hitAtMs": null
-        }
-      ],
-      "margin": 50,
-      "marginLabel": "$50.00 (Risk $21.56 / 2.2%)",
-      "positionSizeUsd": 1000,
-      "positionSizeLabel": "$1,000.00 (2.2% SL)",
-      "riskReward": "1:2.00",
-      "score": 87,
-      "analysisSentiment": "Bearish",
-      "reasonBreakdown": "1H/4H Confluence (4/5) | Below 1H EMA50 & EMA200 | RSI 46.6 Momentum | Vol Spike 1.57x",
-      "timeframe": "1H",
-      "exchange": "Binance / Bybit / OKX",
-      "createdAtMs": 1797402803766,
-      "lastCheckedAtMs": 1797488686412,
-      "highestPriceSinceSignal": 1407.66,
-      "lowestPriceSinceSignal": 1304.55,
-      "highestTpHit": 4,
-      "stoppedOut": false,
-      "stoppedOutAtMs": null,
-      "status": "TP4 HIT ✅",
-      "entryTelegramSent": false,
       "slTelegramSent": false,
       "slFcmSent": false
     },
@@ -686,7 +470,7 @@
       "timeframe": "15m",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797488686412,
+      "lastCheckedAtMs": 1797514640812,
       "highestPriceSinceSignal": 42.48,
       "lowestPriceSinceSignal": 38.59,
       "highestTpHit": 6,
@@ -698,6 +482,222 @@
     }
   ],
   "closedSignals": [
+    {
+      "id": "acsb-hbarusdt-1797402803766",
+      "symbol": "HBARUSDT",
+      "pair": "HBAR/USDT",
+      "direction": "SHORT",
+      "leverageNum": 15,
+      "leverageLabel": "Cross 15x",
+      "entryPrice": 0.04498,
+      "entryRange": "0.04489 - 0.04507",
+      "stopLossPrice": 0.046049006453609584,
+      "stopLossFormatted": "0.04605",
+      "stopLossDetail": "(-2.4% | -35.6% ROI)",
+      "targets": [
+        {
+          "level": 1,
+          "label": "TP1",
+          "price": 0.04417824515979281,
+          "priceFormatted": "0.04418",
+          "expectedRoiPct": 26.737044471115727,
+          "hit": true,
+          "hitAtMs": 1797435719999
+        },
+        {
+          "level": 2,
+          "label": "TP2",
+          "price": 0.043376490319585626,
+          "priceFormatted": "0.04338",
+          "expectedRoiPct": 53.474088942231226,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 3,
+          "label": "TP3",
+          "price": 0.04284198709278083,
+          "priceFormatted": "0.04284",
+          "expectedRoiPct": 71.29878525630845,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 4,
+          "label": "TP4",
+          "price": 0.04230748386597604,
+          "priceFormatted": "0.04231",
+          "expectedRoiPct": 89.12348157038545,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 5,
+          "label": "TP5",
+          "price": 0.041772980639171245,
+          "priceFormatted": "0.04177",
+          "expectedRoiPct": 106.94817788446267,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 6,
+          "label": "TP6",
+          "price": 0.04097122579896406,
+          "priceFormatted": "0.04097",
+          "expectedRoiPct": 133.6852223555782,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 7,
+          "label": "TP7",
+          "price": 0.04016947095875687,
+          "priceFormatted": "0.04017",
+          "expectedRoiPct": 160.4222668266939,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 8,
+          "label": "TP8",
+          "price": 0.03910046450514729,
+          "priceFormatted": "0.03910",
+          "expectedRoiPct": 196.07165945484815,
+          "hit": false,
+          "hitAtMs": null
+        }
+      ],
+      "margin": 50,
+      "marginLabel": "$50.00 (Risk $17.82 / 2.4%)",
+      "positionSizeUsd": 750,
+      "positionSizeLabel": "$750.00 (2.4% SL)",
+      "riskReward": "1:2.00",
+      "score": 91,
+      "analysisSentiment": "Bearish",
+      "reasonBreakdown": "1H/4H Confluence (4/5) | Below 1H EMA50 & EMA200 | RSI 40.1 Momentum | Vol Spike 6.37x",
+      "timeframe": "1H",
+      "exchange": "Binance / Bybit / OKX",
+      "createdAtMs": 1797402803766,
+      "lastCheckedAtMs": 1797514640812,
+      "highestPriceSinceSignal": 0.04608,
+      "lowestPriceSinceSignal": 0.04387,
+      "highestTpHit": 1,
+      "stoppedOut": true,
+      "stoppedOutAtMs": 1797503519999,
+      "status": "STOPPED OUT",
+      "entryTelegramSent": false,
+      "slTelegramSent": true,
+      "slFcmSent": true
+    },
+    {
+      "id": "acsb-ethusdt-1797402803766",
+      "symbol": "ETHUSDT",
+      "pair": "ETH/USDT",
+      "direction": "SHORT",
+      "leverageNum": 20,
+      "leverageLabel": "Cross 20x",
+      "entryPrice": 1393.8,
+      "entryRange": "1,391.01 - 1,396.59",
+      "stopLossPrice": 1423.855397008647,
+      "stopLossFormatted": "1,423.86",
+      "stopLossDetail": "(-2.2% | -43.1% ROI)",
+      "targets": [
+        {
+          "level": 1,
+          "label": "TP1",
+          "price": 1371.2584522435145,
+          "priceFormatted": "1,371.26",
+          "expectedRoiPct": 32.34545523961177,
+          "hit": true,
+          "hitAtMs": 1797412679999
+        },
+        {
+          "level": 2,
+          "label": "TP2",
+          "price": 1348.7169044870293,
+          "priceFormatted": "1,348.72",
+          "expectedRoiPct": 64.69091047922322,
+          "hit": true,
+          "hitAtMs": 1797430919999
+        },
+        {
+          "level": 3,
+          "label": "TP3",
+          "price": 1333.6892059827057,
+          "priceFormatted": "1,333.69",
+          "expectedRoiPct": 86.25454730563095,
+          "hit": true,
+          "hitAtMs": 1797431339999
+        },
+        {
+          "level": 4,
+          "label": "TP4",
+          "price": 1318.6615074783822,
+          "priceFormatted": "1,318.66",
+          "expectedRoiPct": 107.8181841320387,
+          "hit": true,
+          "hitAtMs": 1797434759999
+        },
+        {
+          "level": 5,
+          "label": "TP5",
+          "price": 1303.6338089740586,
+          "priceFormatted": "1,303.63",
+          "expectedRoiPct": 129.38182095844644,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 6,
+          "label": "TP6",
+          "price": 1281.0922612175732,
+          "priceFormatted": "1,281.09",
+          "expectedRoiPct": 161.7272761980582,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 7,
+          "label": "TP7",
+          "price": 1258.5507134610878,
+          "priceFormatted": "1,258.55",
+          "expectedRoiPct": 194.07273143767,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 8,
+          "label": "TP8",
+          "price": 1228.4953164524406,
+          "priceFormatted": "1,228.50",
+          "expectedRoiPct": 237.20000509048543,
+          "hit": false,
+          "hitAtMs": null
+        }
+      ],
+      "margin": 50,
+      "marginLabel": "$50.00 (Risk $21.56 / 2.2%)",
+      "positionSizeUsd": 1000,
+      "positionSizeLabel": "$1,000.00 (2.2% SL)",
+      "riskReward": "1:2.00",
+      "score": 87,
+      "analysisSentiment": "Bearish",
+      "reasonBreakdown": "1H/4H Confluence (4/5) | Below 1H EMA50 & EMA200 | RSI 46.6 Momentum | Vol Spike 1.57x",
+      "timeframe": "1H",
+      "exchange": "Binance / Bybit / OKX",
+      "createdAtMs": 1797402803766,
+      "lastCheckedAtMs": 1797514640812,
+      "highestPriceSinceSignal": 1426.14,
+      "lowestPriceSinceSignal": 1304.55,
+      "highestTpHit": 4,
+      "stoppedOut": true,
+      "stoppedOutAtMs": 1797503519999,
+      "status": "STOPPED OUT",
+      "entryTelegramSent": false,
+      "slTelegramSent": true,
+      "slFcmSent": true
+    },
     {
       "id": "acsb-aptusdt-1797402803766",
       "symbol": "APTUSDT",
