@@ -124,7 +124,11 @@ export interface Quant65Input {
   spotPrice?: number | null;
   perpPrice?: number | null;
   historicalWinRates?: Record<string, number>;
+  vetoModes?: Record<string, 'HARD_VETO' | 'SOFT_WARNING'>;
+  weightMultipliers?: Record<string, number>;
 }
+
+export type QuantAuditCategory = 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML';
 
 export interface QuantIndicator65Output {
   id: QuantIndicator65Id;
@@ -136,6 +140,8 @@ export interface QuantIndicator65Output {
   rawValue: number | null;
   confidencePct: number | null;
   dynamicWeight: number;
+  weightMultiplier?: number;
+  vetoMode?: 'HARD_VETO' | 'SOFT_WARNING';
   note: string;
   meta?: Record<string, unknown>;
 }
@@ -166,6 +172,8 @@ export interface Quant65EvaluationResult {
   clusterScores: Record<QuantClusterName, number>;
   unmitigatedOrderBlocks: QuantZoneBox[];
   unmitigatedFvgs: QuantZoneBox[];
+  vetoReasons?: string[];
+  softWarnings?: string[];
   indicators: QuantIndicator65Output[];
 }
 
@@ -174,16 +182,31 @@ export interface QuantPostMortemAuditInput extends Quant65Input {
   entryPrice: number;
   stopLossPrice: number;
   tp1Price?: number;
-  outcome: 'SL' | 'TP1' | 'TP2';
+  outcome: 'SL' | 'TP1' | 'TP2' | string;
   entryTimestamp: number;
   hitTimestamp: number;
+}
+
+export interface QuantAuditIndicatorItem {
+  indicatorId: QuantIndicator65Id | string;
+  name: string;
+  cluster: QuantClusterName | string;
+  category: QuantAuditCategory;
+  failureMode?: 'FALSE_CONFIRMATION' | 'FALSE_VETO' | 'FALSE_OPPOSITION';
+  entryScore: number;
+  hitScore: number;
+  entrySignal: QuantSignalDirection | string;
+  hitSignal: QuantSignalDirection | string;
+  deltaScore: number;
+  explanation: string;
+  note: string;
 }
 
 export interface QuantPostMortemResult {
   symbol: string;
   timeframe: string;
   direction: 'LONG' | 'SHORT';
-  outcome: 'SL' | 'TP1' | 'TP2';
+  outcome: 'SL' | 'TP1' | 'TP2' | string;
   entrySliceBars: number;
   hitSliceBars: number;
   entryTimestampUsed: number;
@@ -201,6 +224,8 @@ export interface QuantPostMortemResult {
     flippedAtHit: boolean;
     noteAtEntry: string;
   }>;
+  failedIndicators: QuantAuditIndicatorItem[];
+  succeededIndicators: QuantAuditIndicatorItem[];
   flippedAtHit: Array<{
     indicatorId: QuantIndicator65Id;
     name: string;
@@ -2470,6 +2495,17 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     )
   );
 
+  // Apply self-learning weight multipliers & veto modes
+  const vetoMap = input.vetoModes || {};
+  const multMap = input.weightMultipliers || {};
+  for (const ind of indicators) {
+    const rawMult = multMap[ind.id];
+    const mult = typeof rawMult === 'number' && Number.isFinite(rawMult) ? Math.max(0.45, Math.min(1.45, rawMult)) : 1.0;
+    ind.dynamicWeight = Number((ind.dynamicWeight * mult).toFixed(4));
+    ind.weightMultiplier = Number(mult.toFixed(2));
+    ind.vetoMode = vetoMap[ind.id] === 'SOFT_WARNING' ? 'SOFT_WARNING' : 'HARD_VETO';
+  }
+
   // Cluster & Master Confluence Aggregation
   const clusters: QuantClusterName[] = [
     'Trend & Moving Averages',
@@ -2495,13 +2531,45 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
   }
 
   let masterScore = totalW > 0 ? Math.round((weightedSum / totalW) * 100) : 0;
+  const vetoReasons: string[] = [];
+  const softWarnings: string[] = [];
+
+  if (chop14 > 61.8) {
+    const msg = `CHOP(14)=${chop14.toFixed(1)} > 61.8 (Ranging)`;
+    if (vetoMap['smc_chop_14'] === 'SOFT_WARNING') {
+      softWarnings.push(`[Soft-Warning] ${msg}`);
+    } else {
+      vetoReasons.push(msg);
+    }
+  }
+
   const dumpInd = indicators.find((x) => x.id === 'ml_btc_dump_guard');
-  if (dumpInd?.meta?.veto && masterScore > 0) masterScore = Math.min(masterScore, 40);
-  if (overextendedAntiChase && masterScore > 0) masterScore = Math.min(masterScore, 45);
+  if (dumpInd?.meta?.veto) {
+    if (vetoMap['ml_btc_dump_guard'] === 'SOFT_WARNING') {
+      softWarnings.push('[Soft-Warning] BTC Dump Guard caution');
+    } else {
+      vetoReasons.push('BTC Dump Guard Veto Active');
+      if (masterScore > 0) masterScore = Math.min(masterScore, 40);
+    }
+  }
+
+  if (overextendedAntiChase) {
+    if (vetoMap['vol_mean_rev_z'] === 'SOFT_WARNING') {
+      softWarnings.push(`[Soft-Warning] Overextended Z=+${zPrice20.toFixed(2)}σ`);
+    } else {
+      vetoReasons.push(`Overextended Anti-Chase (Z=+${zPrice20.toFixed(2)}σ)`);
+      if (masterScore > 0) masterScore = Math.min(masterScore, 45);
+    }
+  }
+
   masterScore = Math.max(-100, Math.min(100, masterScore));
 
   const action: Quant65EvaluationResult['action'] =
-    masterScore >= 75 ? 'STRONG BUY' : masterScore <= -75 ? 'STRONG SELL' : 'NEUTRAL / NO-TRADE';
+    masterScore >= 75 && vetoReasons.length === 0
+      ? 'STRONG BUY'
+      : masterScore <= -75 && vetoReasons.length === 0
+      ? 'STRONG SELL'
+      : 'NEUTRAL / NO-TRADE';
 
   return {
     symbol: input.symbol.toUpperCase(),
@@ -2522,6 +2590,8 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     clusterScores,
     unmitigatedOrderBlocks: unmitigatedObs.slice(-4),
     unmitigatedFvgs: unmitigatedFvgs.slice(-4),
+    vetoReasons,
+    softWarnings,
     indicators
   };
 }
@@ -2529,6 +2599,257 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
 // ---------------------------------------------------------------------------
 // Strict Sliced Post-Mortem (Entry vs Hit SL/TP)
 // ---------------------------------------------------------------------------
+
+export function mapClusterToCategory(clusterName: string): QuantAuditCategory {
+  const c = (clusterName || '').toLowerCase();
+  if (c.includes('trend')) return 'Trend';
+  if (c.includes('oscillator') || c.includes('volatility')) return 'Oscillators';
+  if (c.includes('volume') || c.includes('vpvr') || c.includes('orderflow')) return 'Orderflow/VPVR';
+  if (c.includes('smc') || c.includes('price action')) return 'SMC';
+  return 'Quant/ML';
+}
+
+export function buildIndicatorAuditExplanation(params: {
+  indicatorId: string;
+  name: string;
+  direction: 'LONG' | 'SHORT';
+  outcomeIsTp: boolean;
+  isFailed: boolean;
+  eScore: number;
+  hScore: number;
+  eSignal: string;
+  hSignal: string;
+  eNote: string;
+  regime: string;
+  chop14: number;
+  hurstH: number;
+}): string {
+  const {
+    indicatorId: indId,
+    direction,
+    outcomeIsTp,
+    isFailed,
+    eScore,
+    hScore,
+    eSignal,
+    hSignal,
+    eNote,
+    regime,
+    chop14,
+    hurstH
+  } = params;
+  const fmt = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}σ`;
+  const scoreStr = `${fmt(eScore)} → ${fmt(hScore)}`;
+
+  if (isFailed) {
+    if (outcomeIsTp) {
+      if (['ml_btc_dump_guard', 'smc_chop_14', 'vol_mean_rev_z', 'ml_funding_skew', 'ml_oi_regime'].includes(indId)) {
+        return `False Veto Alert: Printed ${eSignal} (${eNote}) against a profitable ${direction} move. Veto threshold was overly restrictive in ${regime} (CHOP=${chop14.toFixed(1)}).`;
+      }
+      if (indId.startsWith('tr_')) {
+        return `Lagging Trend Mismatch: Remained ${eSignal} (${scoreStr}) at Entry because lagging MAs had not flipped prior to the ${direction} expansion (${eNote}).`;
+      }
+      if (indId.startsWith('osc_') || indId.startsWith('vol_')) {
+        return `Premature Counter-Signal: Flagged ${eSignal} (${scoreStr}) calling exhaustion too early during sustained ${direction} trend continuation (${eNote}).`;
+      }
+      if (indId.startsWith('of_')) {
+        return `Orderflow False Warning: Read ${eSignal} (${scoreStr}) on temporary absorption despite genuine ${direction} demand (${eNote}).`;
+      }
+      return `False Opposition at Entry: Scored ${fmt(eScore)} (${eSignal}) opposing the winning ${direction} trade (${eNote}).`;
+    } else {
+      if (indId.startsWith('tr_')) {
+        return `Bull/Bear Trap Confirmation: Issued ${eSignal} (${scoreStr}) inside ${regime} (H=${hurstH.toFixed(2)}, CHOP=${chop14.toFixed(1)}), failing to detect HTF rejection (${eNote}).`;
+      }
+      if (indId.startsWith('osc_') || indId.startsWith('vol_')) {
+        return `Momentum Exhaustion Miss: Confirmed ${direction} entry at ${fmt(eScore)} (${eNote}), then decayed to ${fmt(hScore)} (${hSignal}) into SL sweep.`;
+      }
+      if (indId.startsWith('of_')) {
+        return `Orderflow Fakeout: Entry volume/VWAP impulse (${eNote}) lacked sustained follow-through (${scoreStr}), reversing into liquidity stops.`;
+      }
+      if (indId.startsWith('smc_')) {
+        return `Invalidated Structure Confirmation: ${eSignal} setup (${eNote}) was swept/mitigated as opposing pressure pushed score to ${fmt(hScore)}.`;
+      }
+      return `False ML/Quant Conviction: Projected ${eSignal} (${scoreStr}) despite fragile regime stability (CHOP=${chop14.toFixed(1)}, H=${hurstH.toFixed(2)}; ${eNote}).`;
+    }
+  }
+
+  if (outcomeIsTp) {
+    if (indId.startsWith('tr_')) {
+      return `Sustained Trend Capture: Aligned cleanly with ${direction} (${scoreStr}) inside ${regime} (H=${hurstH.toFixed(2)}), riding expansion smoothly (${eNote}).`;
+    }
+    if (indId.startsWith('osc_') || indId.startsWith('vol_')) {
+      return `Optimal Momentum Timing: Confirmed ${direction} acceleration cleanly at ${fmt(eScore)} without overextension (${eNote}).`;
+    }
+    if (indId.startsWith('of_')) {
+      return `Institutional Flow Confirmation: Verified genuine ${direction} participation (${scoreStr}; ${eNote}) backing price expansion to Target.`;
+    }
+    if (indId.startsWith('smc_')) {
+      return `High-Probability Structure Edge: Captured valid ${direction} liquidity displacement (${eNote}) that held cleanly toward Take-Profit.`;
+    }
+    return `Accurate Quant Regime Edge: Model captured positive ${direction} expectancy (${scoreStr}) with high regime fit (${eNote}).`;
+  }
+
+  if (eSignal !== hSignal && hSignal !== 'NEUTRAL') {
+    return `Early Reversal Defense: Flipped from ${eSignal} to ${hSignal} (${scoreStr}) and warned of adverse momentum shift before SL hit (${eNote}).`;
+  }
+  return `Accurate Veto / Warning: Refused confirming losing ${direction} (${eSignal}, ${scoreStr}) in ${regime} (CHOP=${chop14.toFixed(1)}; ${eNote}).`;
+}
+
+export function buildAuditBreakdownFromResults(params: {
+  direction: 'LONG' | 'SHORT';
+  outcome: string;
+  entryAudit: Quant65EvaluationResult;
+  hitAudit: Quant65EvaluationResult;
+}): {
+  failedIndicators: QuantAuditIndicatorItem[];
+  succeededIndicators: QuantAuditIndicatorItem[];
+} {
+  const { direction, outcome, entryAudit, hitAudit } = params;
+  const hitMap = new Map(hitAudit.indicators.map((x) => [x.id, x]));
+  const tradeSign = direction === 'LONG' ? 1 : -1;
+  const outcomeIsTp = String(outcome || 'SL').toUpperCase().startsWith('TP');
+  const failedIndicators: QuantAuditIndicatorItem[] = [];
+  const succeededIndicators: QuantAuditIndicatorItem[] = [];
+
+  for (const eInd of entryAudit.indicators) {
+    const hInd = hitMap.get(eInd.id);
+    if (eInd.status !== 'ACTIVE' || !hInd) continue;
+    const eScore = Number(eInd.score ?? 0);
+    const hScore = Number(hInd.score ?? 0);
+    const alignedAtEntry = eScore * tradeSign;
+    const category = mapClusterToCategory(eInd.cluster);
+    const isVetoFlag = Boolean(
+      eInd.meta?.veto ||
+        eInd.meta?.overextendedAntiChase ||
+        eInd.meta?.overextended ||
+        (eInd.id === 'smc_chop_14' && entryAudit.chop14 > 61.8)
+    );
+
+    if (outcomeIsTp) {
+      if (alignedAtEntry < -0.1 || isVetoFlag) {
+        failedIndicators.push({
+          indicatorId: eInd.id,
+          name: eInd.name,
+          cluster: eInd.cluster,
+          category,
+          failureMode: isVetoFlag ? 'FALSE_VETO' : 'FALSE_OPPOSITION',
+          entryScore: Number(eScore.toFixed(4)),
+          hitScore: Number(hScore.toFixed(4)),
+          entrySignal: eInd.signal,
+          hitSignal: hInd.signal,
+          deltaScore: Number((hScore - eScore).toFixed(4)),
+          explanation: buildIndicatorAuditExplanation({
+            indicatorId: eInd.id,
+            name: eInd.name,
+            direction,
+            outcomeIsTp: true,
+            isFailed: true,
+            eScore,
+            hScore,
+            eSignal: eInd.signal,
+            hSignal: hInd.signal,
+            eNote: eInd.note,
+            regime: entryAudit.regime,
+            chop14: entryAudit.chop14,
+            hurstH: entryAudit.hurstH
+          }),
+          note: eInd.note
+        });
+      } else if (alignedAtEntry >= 0.1) {
+        succeededIndicators.push({
+          indicatorId: eInd.id,
+          name: eInd.name,
+          cluster: eInd.cluster,
+          category,
+          entryScore: Number(eScore.toFixed(4)),
+          hitScore: Number(hScore.toFixed(4)),
+          entrySignal: eInd.signal,
+          hitSignal: hInd.signal,
+          deltaScore: Number((hScore - eScore).toFixed(4)),
+          explanation: buildIndicatorAuditExplanation({
+            indicatorId: eInd.id,
+            name: eInd.name,
+            direction,
+            outcomeIsTp: true,
+            isFailed: false,
+            eScore,
+            hScore,
+            eSignal: eInd.signal,
+            hSignal: hInd.signal,
+            eNote: eInd.note,
+            regime: entryAudit.regime,
+            chop14: entryAudit.chop14,
+            hurstH: entryAudit.hurstH
+          }),
+          note: eInd.note
+        });
+      }
+    } else {
+      if (alignedAtEntry > 0.1) {
+        failedIndicators.push({
+          indicatorId: eInd.id,
+          name: eInd.name,
+          cluster: eInd.cluster,
+          category,
+          failureMode: 'FALSE_CONFIRMATION',
+          entryScore: Number(eScore.toFixed(4)),
+          hitScore: Number(hScore.toFixed(4)),
+          entrySignal: eInd.signal,
+          hitSignal: hInd.signal,
+          deltaScore: Number((hScore - eScore).toFixed(4)),
+          explanation: buildIndicatorAuditExplanation({
+            indicatorId: eInd.id,
+            name: eInd.name,
+            direction,
+            outcomeIsTp: false,
+            isFailed: true,
+            eScore,
+            hScore,
+            eSignal: eInd.signal,
+            hSignal: hInd.signal,
+            eNote: eInd.note,
+            regime: entryAudit.regime,
+            chop14: entryAudit.chop14,
+            hurstH: entryAudit.hurstH
+          }),
+          note: eInd.note
+        });
+      } else if (alignedAtEntry <= -0.1 || (eInd.signal !== hInd.signal && hScore * tradeSign <= -0.15) || isVetoFlag) {
+        succeededIndicators.push({
+          indicatorId: eInd.id,
+          name: eInd.name,
+          cluster: eInd.cluster,
+          category,
+          entryScore: Number(eScore.toFixed(4)),
+          hitScore: Number(hScore.toFixed(4)),
+          entrySignal: eInd.signal,
+          hitSignal: hInd.signal,
+          deltaScore: Number((hScore - eScore).toFixed(4)),
+          explanation: buildIndicatorAuditExplanation({
+            indicatorId: eInd.id,
+            name: eInd.name,
+            direction,
+            outcomeIsTp: false,
+            isFailed: false,
+            eScore,
+            hScore,
+            eSignal: eInd.signal,
+            hSignal: hInd.signal,
+            eNote: eInd.note,
+            regime: entryAudit.regime,
+            chop14: entryAudit.chop14,
+            hurstH: entryAudit.hurstH
+          }),
+          note: eInd.note
+        });
+      }
+    }
+  }
+
+  failedIndicators.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
+  succeededIndicators.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
+  return { failedIndicators, succeededIndicators };
+}
 
 export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMortemResult {
   const bars = [...input.candlesPrimary].sort((a, b) => a.openTime - b.openTime);
@@ -2562,7 +2883,9 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
     fundingRatesPct: input.fundingRatesPct,
     spotPrice: null,
     perpPrice: null,
-    historicalWinRates: input.historicalWinRates
+    historicalWinRates: input.historicalWinRates,
+    vetoModes: input.vetoModes,
+    weightMultipliers: input.weightMultipliers
   });
 
   const hitAudit = evaluateAll65({
@@ -2579,7 +2902,9 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
     fundingRatesPct: input.fundingRatesPct,
     spotPrice: input.spotPrice,
     perpPrice: input.perpPrice,
-    historicalWinRates: input.historicalWinRates
+    historicalWinRates: input.historicalWinRates,
+    vetoModes: input.vetoModes,
+    weightMultipliers: input.weightMultipliers
   });
 
   const hitMap = new Map(hitAudit.indicators.map((x) => [x.id, x]));
@@ -2623,6 +2948,12 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
   }
 
   misleadingAtEntry.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
+  const { failedIndicators, succeededIndicators } = buildAuditBreakdownFromResults({
+    direction: input.direction,
+    outcome: input.outcome,
+    entryAudit,
+    hitAudit
+  });
 
   return {
     symbol: input.symbol.toUpperCase(),
@@ -2636,6 +2967,8 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
     entryAudit,
     hitAudit,
     misleadingAtEntry: misleadingAtEntry.slice(0, 10),
+    failedIndicators,
+    succeededIndicators,
     flippedAtHit,
     unmitigatedOrderBlocksAtHit: hitAudit.unmitigatedOrderBlocks,
     unmitigatedFvgsAtHit: hitAudit.unmitigatedFvgs

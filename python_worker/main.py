@@ -166,6 +166,8 @@ class MarketEvaluationPayload(BaseModel):
     spot_price: Optional[float] = None
     perp_price: Optional[float] = None
     historical_win_rates: Optional[Dict[str, float]] = Field(default_factory=dict)
+    veto_modes: Optional[Dict[str, str]] = Field(default_factory=dict)
+    weight_multipliers: Optional[Dict[str, float]] = Field(default_factory=dict)
 
     @field_validator("spot_price", "perp_price", mode="before")
     @classmethod
@@ -181,6 +183,7 @@ class PostMortemPayload(BaseModel):
     entry_price: Optional[float] = 0.0
     stop_loss_price: Optional[float] = 0.0
     tp1_price: Optional[float] = None
+    exit_price: Optional[float] = None
     outcome: Optional[str] = "SL"
     entry_timestamp: Optional[float] = 0
     hit_timestamp: Optional[float] = 0
@@ -196,13 +199,15 @@ class PostMortemPayload(BaseModel):
     spot_price: Optional[float] = None
     perp_price: Optional[float] = None
     historical_win_rates: Optional[Dict[str, float]] = Field(default_factory=dict)
+    veto_modes: Optional[Dict[str, str]] = Field(default_factory=dict)
+    weight_multipliers: Optional[Dict[str, float]] = Field(default_factory=dict)
 
     @field_validator("entry_price", "stop_loss_price", "entry_timestamp", "hit_timestamp", mode="before")
     @classmethod
     def _v_pm_num(cls, v: Any) -> float:
         return safe_float(v, 0.0)
 
-    @field_validator("tp1_price", "spot_price", "perp_price", mode="before")
+    @field_validator("tp1_price", "exit_price", "spot_price", "perp_price", mode="before")
     @classmethod
     def _v_pm_opt(cls, v: Any) -> Optional[float]:
         return safe_opt_float(v)
@@ -1628,6 +1633,8 @@ def evaluate_all_65(
     spot_price: Optional[float],
     perp_price: Optional[float],
     historical_win_rates: Dict[str, float],
+    veto_modes: Optional[Dict[str, str]] = None,
+    weight_multipliers: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
     df = sanitize_candles_df(candles_primary)
@@ -1643,6 +1650,9 @@ def evaluate_all_65(
     df_btc = sanitize_candles_df(btc_candles_primary)
     if df_btc is not None and len(df_btc) < 25:
         df_btc = None
+
+    veto_map = veto_modes or {}
+    mult_map = weight_multipliers or {}
 
     def get_wr(ind_id: str) -> float:
         return safe_float(historical_win_rates.get(ind_id, 0.55), 0.55)
@@ -1664,6 +1674,13 @@ def evaluate_all_65(
     )
 
     all_65 = c1 + c2 + c3 + c4 + c5
+    for item in all_65:
+        ind_id = item["id"]
+        learned_mult = float(np.clip(safe_float(mult_map.get(ind_id, 1.0), 1.0), 0.45, 1.45))
+        item["dynamicWeight"] = round(safe_float(item.get("dynamicWeight"), 0.5) * learned_mult, 4)
+        item["weightMultiplier"] = round(learned_mult, 2)
+        item["vetoMode"] = veto_map.get(ind_id, "HARD_VETO")
+
     active = [x for x in all_65 if x["status"] == "ACTIVE" and x["score"] is not None]
     unavailable = [x["id"] for x in all_65 if x["status"] != "ACTIVE"]
 
@@ -1673,11 +1690,19 @@ def evaluate_all_65(
     confidence_pct = round(min(100.0, abs(safe_float(weighted_score, 0.0))), 2)
 
     veto_reasons: List[str] = []
+    soft_warnings: List[str] = []
     if chop14 > 61.8:
-        veto_reasons.append(f"CHOP(14)={chop14:.1f} > 61.8 (Ranging)")
+        msg = f"CHOP(14)={chop14:.1f} > 61.8 (Ranging)"
+        if veto_map.get("smc_chop_14", "HARD_VETO") == "SOFT_WARNING":
+            soft_warnings.append(f"[Soft-Warning] {msg}")
+        else:
+            veto_reasons.append(msg)
     btc_veto_item = next((x for x in all_65 if x["id"] == "ml_btc_dump_guard"), None)
     if btc_veto_item and btc_veto_item.get("meta", {}).get("veto"):
-        veto_reasons.append("BTC Dump Guard Veto Active")
+        if veto_map.get("ml_btc_dump_guard", "HARD_VETO") == "SOFT_WARNING":
+            soft_warnings.append("[Soft-Warning] BTC Dump Guard caution")
+        else:
+            veto_reasons.append("BTC Dump Guard Veto Active")
 
     action = "STRONG BUY" if master_score >= 65 and not veto_reasons else "STRONG SELL" if master_score <= -65 and not veto_reasons else "NO TRADE / NEUTRAL"
 
@@ -1698,6 +1723,7 @@ def evaluate_all_65(
         "confidencePct": confidence_pct,
         "action": action,
         "vetoReasons": veto_reasons,
+        "softWarnings": soft_warnings,
         "regime": {
             "hmmState": hmm_state,
             "hurstH": round(hurst_h, 4),
@@ -1719,6 +1745,74 @@ def evaluate_all_65(
         "fvgZones": fvg_zones,
         "indicators": all_65,
     })
+
+
+def map_cluster_category(cluster_name: str) -> str:
+    c = (cluster_name or "").lower()
+    if "trend" in c:
+        return "Trend"
+    if "oscillator" in c or "volatility" in c:
+        return "Oscillators"
+    if "volume" in c or "vpvr" in c or "orderflow" in c:
+        return "Orderflow/VPVR"
+    if "smc" in c or "price action" in c:
+        return "SMC"
+    return "Quant/ML"
+
+
+def build_indicator_audit_explanation(
+    ind_id: str,
+    name: str,
+    cluster: str,
+    direction: str,
+    outcome_is_tp: bool,
+    is_failed: bool,
+    e_score: float,
+    h_score: float,
+    e_signal: str,
+    h_signal: str,
+    e_note: str,
+    regime: str,
+    chop14: float,
+    hurst_h: float,
+) -> str:
+    score_str = f"{e_score:+.2f}σ → {h_score:+.2f}σ"
+    if is_failed:
+        if outcome_is_tp:
+            if ind_id in ("ml_btc_dump_guard", "smc_chop_14", "vol_mean_rev_z", "ml_funding_skew", "ml_oi_regime"):
+                return f"False Veto Alert: Printed {e_signal} ({e_note}) against a profitable {direction} move. Veto threshold was too sensitive in {regime} (CHOP={chop14:.1f})."
+            if ind_id.startswith("tr_"):
+                return f"Lagging Trend Mismatch: Remained {e_signal} ({score_str}) at Entry because lagging MAs had not flipped yet before the {direction} expansion ({e_note})."
+            if ind_id.startswith("osc_") or ind_id.startswith("vol_"):
+                return f"Premature Counter-Signal: Flagged {e_signal} ({score_str}) calling exhaustion too early during a strong {direction} trend continuation ({e_note})."
+            if ind_id.startswith("of_"):
+                return f"Orderflow False Warning: Read {e_signal} ({score_str}) on temporary absorption/pullback despite underlying {direction} demand ({e_note})."
+            return f"False Opposition at Entry: Scored {e_score:+.2f}σ ({e_signal}) opposing the winning {direction} setup ({e_note})."
+        else:
+            if ind_id.startswith("tr_"):
+                return f"Bull/Bear Trap Confirmation: Issued {e_signal} ({score_str}) in {regime} (H={hurst_h:.2f}, CHOP={chop14:.1f}), failing to protect against HTF rejection ({e_note})."
+            if ind_id.startswith("osc_") or ind_id.startswith("vol_"):
+                return f"Momentum Exhaustion Miss: Confirmed {direction} entry at {e_score:+.2f}σ ({e_note}), then degraded to {h_score:+.2f}σ ({h_signal}) into SL."
+            if ind_id.startswith("of_"):
+                return f"Orderflow Fakeout: Short-term volume/VWAP spike ({e_note}) lacked sustained follow-through ({score_str}), fading straight into liquidity stops."
+            if ind_id.startswith("smc_"):
+                return f"Invalidated Structure Confirmation: {e_signal} setup ({e_note}) was swept/mitigated as stop-hunt pressure pushed score to {h_score:+.2f}σ."
+            return f"False ML/Quant Conviction: Projected {e_signal} ({score_str}) despite unstable regime metrics (CHOP={chop14:.1f}, H={hurst_h:.2f}; {e_note})."
+    else:
+        if outcome_is_tp:
+            if ind_id.startswith("tr_"):
+                return f"Sustained Trend Capture: Aligned cleanly with {direction} ({score_str}) inside {regime} (H={hurst_h:.2f}), riding expansion cleanly ({e_note})."
+            if ind_id.startswith("osc_") or ind_id.startswith("vol_"):
+                return f"Optimal Momentum Entry: Timed {direction} acceleration cleanly at {e_score:+.2f}σ without overextension ({e_note})."
+            if ind_id.startswith("of_"):
+                return f"Institutional Flow Confirmation: Verified genuine {direction} participation ({score_str}; {e_note}) backing price expansion."
+            if ind_id.startswith("smc_"):
+                return f"High-Probability Liquidity/Structure Edge: Confirmed {direction} displacement ({e_note}) that held cleanly toward Take-Profit."
+            return f"Accurate Quant Regime Edge: Model captured positive {direction} expectancy ({score_str}) with strong regime fit ({e_note})."
+        else:
+            if e_signal != h_signal and h_signal != "NEUTRAL":
+                return f"Early Reversal Defense: Flipped from {e_signal} to {h_signal} ({score_str}) and flagged the adverse shift before SL sweep ({e_note})."
+            return f"Accurate Veto / Warning: Refused confirming {direction} ({e_signal}, {score_str}) inside {regime} (CHOP={chop14:.1f}), warning of losing setup ({e_note})."
 
 
 # ---------------------------------------------------------------------------
@@ -1777,6 +1871,8 @@ def evaluate_endpoint(payload: MarketEvaluationPayload) -> JSONResponse:
             spot_price=payload.spot_price,
             perp_price=payload.perp_price,
             historical_win_rates=payload.historical_win_rates or {},
+            veto_modes=payload.veto_modes or {},
+            weight_multipliers=payload.weight_multipliers or {},
         )
         return JSONResponse(status_code=200, content=sanitize_json_value(result))
     except HTTPException:
@@ -1827,6 +1923,8 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
         oi_clean = [x for x in (safe_opt_float(v) for v in (payload.open_interest_history or [])) if x is not None]
         fund_clean = [x for x in (safe_opt_float(v) for v in (payload.funding_rates_pct or [])) if x is not None]
         hist_wr = payload.historical_win_rates or {}
+        veto_modes = payload.veto_modes or {}
+        weight_multipliers = payload.weight_multipliers or {}
         sym = (payload.symbol or "BTCUSDT").upper()
         tf = payload.timeframe or "15m"
 
@@ -1844,6 +1942,8 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
             spot_price=payload.spot_price,
             perp_price=payload.perp_price,
             historical_win_rates=hist_wr,
+            veto_modes=veto_modes,
+            weight_multipliers=weight_multipliers,
         )
 
         hit_eval = evaluate_all_65(
@@ -1860,14 +1960,24 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
             spot_price=payload.spot_price,
             perp_price=payload.perp_price,
             historical_win_rates=hist_wr,
+            veto_modes=veto_modes,
+            weight_multipliers=weight_multipliers,
         )
 
         dir_norm = (payload.direction or "LONG").upper()
         trade_sign = -1.0 if dir_norm == "SHORT" else 1.0
+        outcome_norm = (payload.outcome or "SL").upper()
+        outcome_is_tp = outcome_norm.startswith("TP")
+        entry_regime = str(entry_eval["regime"].get("hmmState", "CHOP"))
+        chop_entry = safe_float(entry_eval["regime"].get("chop14"), 50.0)
+        hurst_entry = safe_float(entry_eval["regime"].get("hurstH"), 0.5)
+
         entry_map = {x["id"]: x for x in entry_eval["indicators"]}
         hit_map = {x["id"]: x for x in hit_eval["indicators"]}
 
         misleading: List[Dict[str, Any]] = []
+        failed_indicators: List[Dict[str, Any]] = []
+        succeeded_indicators: List[Dict[str, Any]] = []
         flipped_at_hit: List[Dict[str, Any]] = []
 
         for ind_id, e_ind in entry_map.items():
@@ -1876,32 +1986,111 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
                 continue
             e_score = safe_float(e_ind.get("score"), 0.0)
             h_score = safe_float(h_ind.get("score"), 0.0)
-            if e_score * trade_sign > 0.15:
-                misleading.append({
-                    "indicatorId": ind_id,
-                    "name": e_ind["name"],
-                    "cluster": e_ind["cluster"],
-                    "entryScore": e_score,
-                    "hitScore": h_score,
-                    "entrySignal": e_ind["signal"],
-                    "hitSignal": h_ind["signal"],
-                    "deltaScore": round(h_score - e_score, 4),
-                    "note": e_ind["note"],
-                })
-            if (e_score * trade_sign > 0 and h_score * trade_sign < 0) or (e_ind["signal"] != h_ind["signal"]):
+            e_signal = str(e_ind.get("signal", "NEUTRAL"))
+            h_signal = str(h_ind.get("signal", "NEUTRAL"))
+            aligned_at_entry = e_score * trade_sign
+            category = map_cluster_category(str(e_ind.get("cluster", "")))
+
+            if (aligned_at_entry > 0 and h_score * trade_sign < 0) or (e_signal != h_signal and h_signal != "NEUTRAL"):
                 flipped_at_hit.append({
                     "indicatorId": ind_id,
                     "name": e_ind["name"],
-                    "entrySignal": e_ind["signal"],
-                    "hitSignal": h_ind["signal"],
+                    "entrySignal": e_signal,
+                    "hitSignal": h_signal,
                     "deltaScore": round(h_score - e_score, 4),
                 })
 
+            is_veto_flag = bool(e_ind.get("meta", {}).get("veto") or e_ind.get("meta", {}).get("overextended") or (ind_id == "smc_chop_14" and chop_entry > 61.8))
+
+            if outcome_is_tp:
+                # Winning trade audit: Failed = False Veto / Opposed Winning Trade; Succeeded = Confirmed Winning Trade
+                if aligned_at_entry < -0.10 or is_veto_flag:
+                    failed_indicators.append({
+                        "indicatorId": ind_id,
+                        "name": e_ind["name"],
+                        "cluster": e_ind["cluster"],
+                        "category": category,
+                        "failureMode": "FALSE_VETO" if is_veto_flag else "FALSE_OPPOSITION",
+                        "entryScore": round(e_score, 4),
+                        "hitScore": round(h_score, 4),
+                        "entrySignal": e_signal,
+                        "hitSignal": h_signal,
+                        "deltaScore": round(h_score - e_score, 4),
+                        "explanation": build_indicator_audit_explanation(
+                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, True, True,
+                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
+                            entry_regime, chop_entry, hurst_entry,
+                        ),
+                        "note": e_ind["note"],
+                    })
+                elif aligned_at_entry >= 0.10:
+                    succeeded_indicators.append({
+                        "indicatorId": ind_id,
+                        "name": e_ind["name"],
+                        "cluster": e_ind["cluster"],
+                        "category": category,
+                        "entryScore": round(e_score, 4),
+                        "hitScore": round(h_score, 4),
+                        "entrySignal": e_signal,
+                        "hitSignal": h_signal,
+                        "deltaScore": round(h_score - e_score, 4),
+                        "explanation": build_indicator_audit_explanation(
+                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, True, False,
+                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
+                            entry_regime, chop_entry, hurst_entry,
+                        ),
+                        "note": e_ind["note"],
+                    })
+            else:
+                # Losing trade audit: Failed = Confirmed Losing Entry; Succeeded = Warned/Opposed/Flipped early
+                if aligned_at_entry > 0.10:
+                    item_failed = {
+                        "indicatorId": ind_id,
+                        "name": e_ind["name"],
+                        "cluster": e_ind["cluster"],
+                        "category": category,
+                        "failureMode": "FALSE_CONFIRMATION",
+                        "entryScore": round(e_score, 4),
+                        "hitScore": round(h_score, 4),
+                        "entrySignal": e_signal,
+                        "hitSignal": h_signal,
+                        "deltaScore": round(h_score - e_score, 4),
+                        "explanation": build_indicator_audit_explanation(
+                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, False, True,
+                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
+                            entry_regime, chop_entry, hurst_entry,
+                        ),
+                        "note": e_ind["note"],
+                    }
+                    failed_indicators.append(item_failed)
+                    misleading.append(item_failed)
+                elif aligned_at_entry <= -0.10 or (e_signal != h_signal and h_score * trade_sign <= -0.15) or is_veto_flag:
+                    succeeded_indicators.append({
+                        "indicatorId": ind_id,
+                        "name": e_ind["name"],
+                        "cluster": e_ind["cluster"],
+                        "category": category,
+                        "entryScore": round(e_score, 4),
+                        "hitScore": round(h_score, 4),
+                        "entrySignal": e_signal,
+                        "hitSignal": h_signal,
+                        "deltaScore": round(h_score - e_score, 4),
+                        "explanation": build_indicator_audit_explanation(
+                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, False, False,
+                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
+                            entry_regime, chop_entry, hurst_entry,
+                        ),
+                        "note": e_ind["note"],
+                    })
+
         misleading.sort(key=lambda x: x["entryScore"] * trade_sign, reverse=True)
+        failed_indicators.sort(key=lambda x: abs(x["entryScore"]), reverse=True)
+        succeeded_indicators.sort(key=lambda x: abs(x["entryScore"]), reverse=True)
+
         out = {
             "symbol": sym,
             "direction": dir_norm,
-            "outcome": (payload.outcome or "SL").upper(),
+            "outcome": outcome_norm,
             "entryTimestamp": int(safe_float(entry_bars[-1].openTime, 0.0)),
             "hitTimestamp": int(safe_float(hit_bars[-1].openTime, 0.0)),
             "entryCandlesCount": len(entry_bars),
@@ -1912,8 +2101,10 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
             "hitRegime": hit_eval["regime"],
             "orderBlocksAtHit": hit_eval["orderBlocks"],
             "fvgZonesAtHit": hit_eval["fvgZones"],
-            "misleadingIndicators": misleading[:8],
-            "flippedAtHit": flipped_at_hit[:12],
+            "misleadingIndicators": misleading[:12],
+            "failedIndicators": failed_indicators,
+            "succeededIndicators": succeeded_indicators,
+            "flippedAtHit": flipped_at_hit[:16],
             "entryAudit": entry_eval,
             "hitAudit": hit_eval,
         }

@@ -13,9 +13,21 @@ import {
   toDashboardCardJson
 } from './src/engine/unifiedConfluence';
 import { runMultiAgentPipeline, type CoreIndicatorId } from './src/engine/multiAgentEngine';
-import { evaluateAll65, postMortemAll65, type Quant65EvaluationResult } from './src/engine/quant65Engine';
+import {
+  evaluateAll65,
+  postMortemAll65,
+  buildAuditBreakdownFromResults,
+  type Quant65EvaluationResult,
+  type QuantAuditIndicatorItem
+} from './src/engine/quant65Engine';
 import { fetchInstitutionalPublicFeeds } from './worker/publicFeeds';
-import { ConfluenceStateStore } from './worker/stateStore';
+import {
+  ConfluenceStateStore,
+  recordTradeCalibration,
+  getCalibrationMaps,
+  type LearnedCalibrationBadge
+} from './worker/stateStore';
+import { acsbScannerService } from './worker/scannerService';
 
 dotenv.config();
 
@@ -288,6 +300,8 @@ function normalizePythonEvaluateResult(raw: any, fallbackClose = 0): Quant65Eval
       : Array.isArray(raw?.unmitigatedFvgs)
       ? raw.unmitigatedFvgs
       : [],
+    vetoReasons: Array.isArray(raw?.vetoReasons) ? raw.vetoReasons : [],
+    softWarnings: Array.isArray(raw?.softWarnings) ? raw.softWarnings : [],
     indicators
   };
 }
@@ -1895,17 +1909,28 @@ $${live.fmt(tp3Price)}
   const portfolioStateStore = new ConfluenceStateStore();
   const portfolioSettingsPath = path.resolve(__dirname, 'data', 'portfolio-settings.json');
 
-  // Automated SL Post-Mortem Analysis: Real historical candles, EP/SL candle markers, SMC OB/FVG zones, Misleading Indicators & 1-Click Fixes
-  app.post('/api/portfolio/sl-post-mortem', async (req, res) => {
+  // Automated TP / SL Post-Mortem & Self-Learning Calibration Analysis
+  const handlePortfolioPostMortemRequest = async (req: express.Request, res: express.Response) => {
     try {
       const symbol = String(req.body?.symbol || 'BTCUSDT')
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, '');
       const direction: 'LONG' | 'SHORT' = req.body?.direction === 'SHORT' ? 'SHORT' : 'LONG';
+      const outcomeRaw = String(req.body?.outcome || 'SL').toUpperCase().trim();
+      const outcome = outcomeRaw || 'SL';
+      const outcomeIsTp = outcome.startsWith('TP');
+      const signalId = String(
+        req.body?.signalId || `${symbol}_${direction}_${outcome}_${req.body?.createdAtMs || Date.now()}`
+      );
       const entryPrice = Number(req.body?.entryPrice || 0);
       const stopLossPrice = Number(req.body?.stopLossPrice || req.body?.slPrice || 0);
+      const tpHitPriceInput = Number(req.body?.tpHitPrice || req.body?.tp1Price || 0);
+      const exitPriceInput = Number(req.body?.exitPrice || 0);
+      const leverageNum = Math.max(1, Number(req.body?.leverageNum || 1));
       const createdAtMs = Number(req.body?.createdAtMs || req.body?.entryTimestamp || 0);
-      const stoppedOutAtMs = Number(req.body?.stoppedOutAtMs || req.body?.slHitTimestamp || 0);
+      const hitAtMsInput = Number(
+        req.body?.hitAtMs || req.body?.stoppedOutAtMs || req.body?.slHitTimestamp || req.body?.hitTimestamp || 0
+      );
       const tfRaw = String(req.body?.timeframe || '15m').toLowerCase();
       const interval = ['1m', '5m', '15m', '1h', '4h'].includes(tfRaw) ? tfRaw : '15m';
 
@@ -1922,9 +1947,10 @@ $${live.fmt(tp3Price)}
         return res.status(502).json({ error: 'API Connection Error' });
       }
 
+      const calMaps = getCalibrationMaps(persistedState);
       const minWarmupIdx = Math.min(80, Math.max(45, Math.floor(bars.length / 3)));
 
-      // Locate closest EP candle and SL candle in fetched bars (handles both live timestamps & shifted clock)
+      // Locate closest EP candle and Hit candle (SL or TP) in real fetched historical bars
       let epIdx = Math.max(minWarmupIdx, bars.length - 28);
       if (createdAtMs > 0 && createdAtMs >= bars[minWarmupIdx].openTime && createdAtMs <= bars[bars.length - 2].openTime) {
         let bestDiff = Infinity;
@@ -1947,28 +1973,78 @@ $${live.fmt(tp3Price)}
         }
       }
 
-      let slIdx = Math.min(bars.length - 1, epIdx + 8);
-      if (stoppedOutAtMs > 0 && stoppedOutAtMs >= bars[epIdx].openTime && stoppedOutAtMs <= bars[bars.length - 1].openTime) {
+      const targetRefPrice = outcomeIsTp
+        ? (tpHitPriceInput || exitPriceInput)
+        : (stopLossPrice || exitPriceInput);
+
+      let hitIdx = Math.min(bars.length - 1, epIdx + 8);
+      if (hitAtMsInput > 0 && hitAtMsInput >= bars[epIdx].openTime && hitAtMsInput <= bars[bars.length - 1].openTime) {
         let bestDiff = Infinity;
         for (let idx = epIdx + 1; idx < bars.length; idx++) {
-          const diff = Math.abs(bars[idx].openTime - stoppedOutAtMs);
+          const diff = Math.abs(bars[idx].openTime - hitAtMsInput);
           if (diff < bestDiff) {
             bestDiff = diff;
-            slIdx = idx;
+            hitIdx = idx;
           }
         }
-      } else if (stopLossPrice > 0) {
+      } else if (targetRefPrice > 0) {
         for (let idx = epIdx + 1; idx < bars.length; idx++) {
-          const hit = direction === 'LONG' ? bars[idx].low <= stopLossPrice : bars[idx].high >= stopLossPrice;
-          if (hit) {
-            slIdx = idx;
+          const touched = outcomeIsTp
+            ? direction === 'LONG'
+              ? bars[idx].high >= targetRefPrice
+              : bars[idx].low <= targetRefPrice
+            : direction === 'LONG'
+            ? bars[idx].low <= targetRefPrice
+            : bars[idx].high >= targetRefPrice;
+          if (touched) {
+            hitIdx = idx;
             break;
           }
         }
       }
+      if (hitIdx <= epIdx && epIdx < bars.length - 1) {
+        hitIdx = Math.min(bars.length - 1, epIdx + 1);
+      }
 
       const entryTsUsed = bars[epIdx].openTime;
-      const hitTsUsed = bars[slIdx].openTime;
+      const hitTsUsed = bars[hitIdx].openTime;
+      const tradeWindowBars = bars.slice(epIdx, hitIdx + 1);
+
+      // Compute Exact Quantitative Trade Metrics: Exit Price, MAE %, Time-to-Hit, True R-Multiple
+      const exitUsed = outcomeIsTp
+        ? (tpHitPriceInput > 0 ? tpHitPriceInput : exitPriceInput > 0 ? exitPriceInput : bars[hitIdx].close)
+        : (stopLossPrice > 0 ? stopLossPrice : exitPriceInput > 0 ? exitPriceInput : bars[hitIdx].close);
+
+      const timeToHitMs =
+        hitAtMsInput > 0 && createdAtMs > 0 && hitAtMsInput > createdAtMs
+          ? hitAtMsInput - createdAtMs
+          : Math.max(0, hitTsUsed - entryTsUsed);
+
+      let maePct = 0;
+      if (entryPrice > 0 && tradeWindowBars.length > 0) {
+        if (direction === 'LONG') {
+          const lowestLow = Math.min(...tradeWindowBars.map((b) => b.low));
+          const candleMae = Math.max(0, ((entryPrice - lowestLow) / entryPrice) * 100);
+          const slFloorMae =
+            !outcomeIsTp && stopLossPrice > 0 ? Math.max(0, ((entryPrice - stopLossPrice) / entryPrice) * 100) : 0;
+          maePct = Number(Math.max(candleMae, slFloorMae).toFixed(2));
+        } else {
+          const highestHigh = Math.max(...tradeWindowBars.map((b) => b.high));
+          const candleMae = Math.max(0, ((highestHigh - entryPrice) / entryPrice) * 100);
+          const slFloorMae =
+            !outcomeIsTp && stopLossPrice > 0 ? Math.max(0, ((stopLossPrice - entryPrice) / entryPrice) * 100) : 0;
+          maePct = Number(Math.max(candleMae, slFloorMae).toFixed(2));
+        }
+      }
+      const leveragedMaePct = Number((maePct * leverageNum).toFixed(2));
+
+      const riskDistance = entryPrice > 0 && stopLossPrice > 0 ? Math.abs(entryPrice - stopLossPrice) : Math.max(entryPrice * 0.01, 1e-9);
+      const trueRMultiple =
+        entryPrice > 0 && riskDistance > 0
+          ? Number((((direction === 'LONG' ? exitUsed - entryPrice : entryPrice - exitUsed)) / riskDistance).toFixed(2))
+          : outcomeIsTp
+          ? 1.5
+          : -1.0;
 
       // Evaluate 4-Agent gatekeeper on entry slice
       const entrySlice = bars.slice(0, epIdx + 1);
@@ -1990,7 +2066,9 @@ $${live.fmt(tp3Price)}
           direction,
           entry_price: entryPrice,
           stop_loss_price: stopLossPrice,
-          outcome: 'SL',
+          tp1_price: tpHitPriceInput || null,
+          exit_price: exitUsed || null,
+          outcome,
           entry_timestamp: entryTsUsed,
           hit_timestamp: hitTsUsed,
           timeframe: interval,
@@ -2003,7 +2081,10 @@ $${live.fmt(tp3Price)}
           open_interest_history: publicFeeds.openInterest?.history || [],
           funding_rates_pct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
           spot_price: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-          perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null
+          perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null,
+          historical_win_rates: calMaps.historicalWinRates,
+          veto_modes: calMaps.vetoModes,
+          weight_multipliers: calMaps.weightMultipliers
         },
         PYTHON_FASTAPI_TIMEOUT_MS
       );
@@ -2018,7 +2099,8 @@ $${live.fmt(tp3Price)}
             direction,
             entryPrice,
             stopLossPrice,
-            outcome: 'SL',
+            tp1Price: tpHitPriceInput || undefined,
+            outcome,
             entryTimestamp: entryTsUsed,
             hitTimestamp: hitTsUsed,
             candlesPrimary: bars,
@@ -2030,14 +2112,17 @@ $${live.fmt(tp3Price)}
             openInterestHistory: publicFeeds.openInterest?.history || [],
             fundingRatesPct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
             spotPrice: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-            perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null
+            perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null,
+            historicalWinRates: calMaps.historicalWinRates,
+            vetoModes: calMaps.vetoModes,
+            weightMultipliers: calMaps.weightMultipliers
           });
 
       const normalizedEntryAudit = usingPythonPm
         ? normalizePythonEvaluateResult(pyPostMortem.entryAudit, entryPrice)
         : tsPostMortem!.entryAudit;
       const normalizedHitAudit = usingPythonPm
-        ? normalizePythonEvaluateResult(pyPostMortem.hitAudit, stopLossPrice)
+        ? normalizePythonEvaluateResult(pyPostMortem.hitAudit, exitUsed || stopLossPrice)
         : tsPostMortem!.hitAudit;
       const flippedAtHit = usingPythonPm
         ? (pyPostMortem.flippedAtHit || [])
@@ -2046,7 +2131,7 @@ $${live.fmt(tp3Price)}
         ? Number(pyPostMortem.entryCandlesCount ?? epIdx + 1)
         : tsPostMortem!.entrySliceBars;
       const hitSliceBars = usingPythonPm
-        ? Number(pyPostMortem.hitCandlesCount ?? slIdx + 1)
+        ? Number(pyPostMortem.hitCandlesCount ?? hitIdx + 1)
         : tsPostMortem!.hitSliceBars;
       const orderBlocks = usingPythonPm
         ? (pyPostMortem.orderBlocksAtHit || normalizedHitAudit.unmitigatedOrderBlocks || [])
@@ -2055,70 +2140,80 @@ $${live.fmt(tp3Price)}
         ? (pyPostMortem.fvgZonesAtHit || normalizedHitAudit.unmitigatedFvgs || [])
         : tsPostMortem!.unmitigatedFvgsAtHit;
 
-      // Identify exact Misleading Indicators from the 65-indicator entry slice
-      const tradeSign = direction === 'LONG' ? 1 : -1;
-      const entry65List = normalizedEntryAudit.indicators as Array<{
-        id: string;
-        name: string;
-        cluster: string;
-        signal: string;
-        status: string;
-        score: number | null;
-        note: string;
-      }>;
-      const scored65 = entry65List
-        .filter((ind) => ind.status === 'ACTIVE' && ind.score !== null)
-        .map((ind) => ({
-          ind,
-          alignmentWithLosingSide: (ind.score ?? 0) * tradeSign
-        }))
-        .sort((a, b) => b.alignmentWithLosingSide - a.alignmentWithLosingSide);
+      // Ensure failedIndicators & succeededIndicators are always populated reliably (from Render if deployed, else parity TS breakdown)
+      let rawFailed: QuantAuditIndicatorItem[] = [];
+      let rawSucceeded: QuantAuditIndicatorItem[] = [];
+      if (
+        usingPythonPm &&
+        Array.isArray(pyPostMortem.failedIndicators) &&
+        Array.isArray(pyPostMortem.succeededIndicators) &&
+        (pyPostMortem.failedIndicators.length > 0 || pyPostMortem.succeededIndicators.length > 0)
+      ) {
+        rawFailed = pyPostMortem.failedIndicators;
+        rawSucceeded = pyPostMortem.succeededIndicators;
+      } else if (!usingPythonPm && tsPostMortem) {
+        rawFailed = tsPostMortem.failedIndicators;
+        rawSucceeded = tsPostMortem.succeededIndicators;
+      } else {
+        const computedBreakdown = buildAuditBreakdownFromResults({
+          direction,
+          outcome,
+          entryAudit: normalizedEntryAudit,
+          hitAudit: normalizedHitAudit
+        });
+        rawFailed = computedBreakdown.failedIndicators;
+        rawSucceeded = computedBreakdown.succeededIndicators;
+      }
 
-      const misleadingCandidates = scored65.filter((x) => x.alignmentWithLosingSide > 0.15).slice(0, 5);
-      const finalMisleading = (misleadingCandidates.length > 0 ? misleadingCandidates : scored65.slice(0, 3)).map(
-        ({ ind }) => {
-          const zVal = ind.score ?? 0;
-          const currentVote = Number(persistedState.voteWeights?.[ind.id as CoreIndicatorId] || 3);
-          const recommendedVote = Math.max(1, currentVote - 1);
-          const alreadyApplied = Boolean(persistedState.appliedFixes?.[ind.id]);
+      // Run Self-Learning Auto-Calibration (idempotent per signalId) and persist updated weights & veto rules
+      const calibrationResult = recordTradeCalibration(persistedState, {
+        signalId,
+        outcome,
+        regimeFit: normalizedEntryAudit.regimeFit,
+        failedIndicators: rawFailed,
+        succeededIndicators: rawSucceeded
+      });
+      await portfolioStateStore.saveState(persistedState);
 
-          let reason = `Entered ${direction} with ${zVal >= 0 ? '+' : ''}${zVal.toFixed(2)}σ reading (${ind.note}) before SL sweep.`;
-          let suggestion = `Reduce ${ind.name} Vote Weight (${currentVote}x → ${recommendedVote}x) & lock 4H HTF alignment.`;
-          let minVol = 1.75;
-
-          if (ind.id === 'tr_ema_ribbon' || ind.id === 'tr_supertrend' || ind.id === 'tr_chandelier_exit') {
-            reason = `Printed ${zVal >= 0 ? '+' : ''}${zVal.toFixed(2)}σ trend bias despite opposing ${multiAgentAtEntry.agent2Gatekeeper.mtf4hBias} 4H OB supply/demand.`;
-            suggestion = `Drop Vote Weight ${currentVote}x → ${recommendedVote}x and enforce strict 4H higher-timeframe trend lock.`;
-            minVol = 1.65;
-          } else if (ind.id === 'osc_ttm_squeeze' || ind.id === 'vol_mean_rev_z') {
-            reason = `Triggered extended/squeeze entry (${zVal >= 0 ? '+' : ''}${zVal.toFixed(2)}σ: ${ind.note}).`;
-            suggestion = `Raise Volume Spike floor to 1.85x & reduce Vote Weight ${currentVote}x → ${recommendedVote}x.`;
-            minVol = 1.85;
-          } else if (ind.id === 'of_cvd' || ind.id === 'of_delta_slope' || ind.id === 'of_footprint_300') {
-            reason = `Orderflow impulse (${zVal >= 0 ? '+' : ''}${zVal.toFixed(2)}σ) faded quickly into stop-run liquidity.`;
-            suggestion = `Require 1.80x sustained taker delta surge & lower Vote Weight ${currentVote}x → ${recommendedVote}x.`;
-            minVol = 1.8;
-          } else if (ind.id === 'osc_macd' || ind.id === 'osc_rsi_14') {
-            reason = `Oscillator inflection (${zVal >= 0 ? '+' : ''}${zVal.toFixed(2)}σ) fired inside ${normalizedEntryAudit.regime} regime.`;
-            suggestion = `Tighten momentum threshold & drop Vote Weight ${currentVote}x → ${recommendedVote}x during noisy regimes.`;
-            minVol = 1.6;
+      const enrichAuditItem = (item: QuantAuditIndicatorItem, idxKind: 'failed' | 'succeeded') => {
+        const currentVote = Number(persistedState.voteWeights?.[item.indicatorId as CoreIndicatorId] || 3);
+        const recommendedVote = idxKind === 'failed' ? Math.max(1, currentVote - 1) : Math.min(5, currentVote + 1);
+        const badge: LearnedCalibrationBadge | undefined = calibrationResult.perIndicator[item.indicatorId];
+        return {
+          ...item,
+          currentVoteWeight: currentVote,
+          recommendedVoteWeight: recommendedVote,
+          alreadyApplied: Boolean(persistedState.appliedFixes?.[item.indicatorId]),
+          learnedCalibration: badge || {
+            indicatorId: item.indicatorId,
+            rollingWinRatePct: 50,
+            falseVetoRatePct: 0,
+            weightBefore: 1.0,
+            weightAfter: 1.0,
+            vetoMode: 'HARD_VETO' as const,
+            adjustmentLabel: 'Baseline: 1.00x',
+            samples: 1
           }
+        };
+      };
 
-          return {
-            indicatorId: ind.id,
-            name: ind.name,
-            cluster: ind.cluster,
-            zScoreAtEntry: zVal,
-            signalAtEntry: ind.signal,
-            currentVoteWeight: currentVote,
-            recommendedVoteWeight: recommendedVote,
-            recommendedMinVolume: minVol,
-            reason,
-            suggestion,
-            alreadyApplied
-          };
-        }
-      );
+      const failedIndicators = rawFailed.map((x) => enrichAuditItem(x, 'failed'));
+      const succeededIndicators = rawSucceeded.map((x) => enrichAuditItem(x, 'succeeded'));
+
+      // Legacy summary list for compact backwards-compatible inspection
+      const finalMisleading = failedIndicators.slice(0, 8).map((item) => ({
+        indicatorId: item.indicatorId,
+        name: item.name,
+        cluster: item.cluster,
+        zScoreAtEntry: item.entryScore,
+        signalAtEntry: item.entrySignal,
+        currentVoteWeight: item.currentVoteWeight,
+        recommendedVoteWeight: item.recommendedVoteWeight,
+        recommendedMinVolume: item.category === 'Orderflow/VPVR' ? 1.8 : 1.65,
+        reason: item.explanation,
+        suggestion: item.learnedCalibration.adjustmentLabel,
+        alreadyApplied: item.alreadyApplied
+      }));
 
       // Summary Root Cause Tag
       const htfConflict =
@@ -2128,7 +2223,9 @@ $${live.fmt(tp3Price)}
         (direction === 'LONG' && multiAgentAtEntry.agent2Gatekeeper.oiMatrix.regime === 'SHORT_SQUEEZE_TRAP') ||
         Math.abs(multiAgentAtEntry.agent2Gatekeeper.fundingTrap.zScore) > 1.8;
 
-      const primaryRootCause = squeezeTrap
+      const primaryRootCause = outcomeIsTp
+        ? `${outcome} Target Expansion (${multiAgentAtEntry.agent1Regime.regime} Edge · +${Math.abs(trueRMultiple).toFixed(2)}R)`
+        : squeezeTrap
         ? 'Funding / OI Squeeze Trap'
         : htfConflict
         ? `Counter-Trend 4H OB Rejection (${multiAgentAtEntry.agent2Gatekeeper.mtf4hBias})`
@@ -2139,8 +2236,13 @@ $${live.fmt(tp3Price)}
 
       // Agent 3 LLM Post-Mortem Synthesis (Google Gemini Free Tier -> Groq Llama 3.3 -> Deterministic Quant)
       let llmProvider = 'deterministic-quant';
-      let agent3Summary = `${primaryRootCause}. Entry Score ${normalizedEntryAudit.masterScore} → SL Hit Score ${normalizedHitAudit.masterScore} (${flippedAtHit.length} indicators flipped). Hurst H=${multiAgentAtEntry.agent1Regime.hurstH.toFixed(3)}, CHOP(14)=${multiAgentAtEntry.agent1Regime.chop14.toFixed(1)}.`;
-      const agent3Prompt = `Institutional crypto SL post-mortem for ${symbol} ${direction} (EP ${entryPrice}, SL ${stopLossPrice}). Primary tag: ${primaryRootCause}. Entry Score: ${normalizedEntryAudit.masterScore} (${normalizedEntryAudit.regime}) vs SL Hit Score: ${normalizedHitAudit.masterScore} (${normalizedHitAudit.regime}). Flipped indicators at SL: ${flippedAtHit.slice(0, 4).map((f: any) => `${f.name} (${f.entrySignal}->${f.hitSignal})`).join(', ')}. Misleading Z-scores at entry: ${finalMisleading.map((m) => `${m.name}: ${m.zScoreAtEntry.toFixed(2)}σ`).join(', ')}. Write a concise 2-sentence root-cause diagnosis & filter recommendation.`;
+      let agent3Summary = outcomeIsTp
+        ? `${primaryRootCause}. ${succeededIndicators.length} indicators confirmed the winning move while ${failedIndicators.length} lagging/veto signals opposed. Entry Score ${normalizedEntryAudit.masterScore} → Hit Score ${normalizedHitAudit.masterScore}.`
+        : `${primaryRootCause}. Entry Score ${normalizedEntryAudit.masterScore} → SL Hit Score ${normalizedHitAudit.masterScore} (${flippedAtHit.length} indicators flipped). ${failedIndicators.length} indicators misfired; ${succeededIndicators.length} warned correctly.`;
+
+      const agent3Prompt = outcomeIsTp
+        ? `Institutional crypto WINNING trade audit for ${symbol} ${direction} (${outcome} hit, EP ${entryPrice}, Exit ${exitUsed}, True R ${trueRMultiple}R). ${succeededIndicators.length} indicators succeeded, ${failedIndicators.length} gave false opposition/veto (Top false veto/lag: ${failedIndicators.slice(0, 4).map((f) => `${f.name}:${f.entryScore.toFixed(2)}`).join(', ')}). Entry Score: ${normalizedEntryAudit.masterScore} (${normalizedEntryAudit.regime}). Write a crisp 2-sentence quant takeaway on why the edge worked and which veto/filter needed relaxation.`
+        : `Institutional crypto SL post-mortem for ${symbol} ${direction} (EP ${entryPrice}, SL ${stopLossPrice}, True R ${trueRMultiple}R). Primary tag: ${primaryRootCause}. Entry Score: ${normalizedEntryAudit.masterScore} (${normalizedEntryAudit.regime}) vs SL Hit Score: ${normalizedHitAudit.masterScore} (${normalizedHitAudit.regime}). Flipped indicators at SL: ${flippedAtHit.slice(0, 4).map((f: any) => `${f.name} (${f.entrySignal}->${f.hitSignal})`).join(', ')}. Misleading confirmations: ${failedIndicators.slice(0, 4).map((m) => `${m.name}: ${m.entryScore.toFixed(2)}σ`).join(', ')}. Write a concise 2-sentence root-cause diagnosis & filter recommendation.`;
 
       if (ai) {
         try {
@@ -2195,9 +2297,19 @@ $${live.fmt(tp3Price)}
       }
 
       res.json({
+        signalId,
         symbol,
         interval,
         direction,
+        outcome,
+        entryPrice,
+        stopLossPrice,
+        tpHitPrice: outcomeIsTp ? exitUsed : tpHitPriceInput || null,
+        exitPrice: exitUsed,
+        timeToHitMs,
+        maePct,
+        leveragedMaePct,
+        trueRMultiple,
         primaryRootCause,
         agent3Summary,
         llmProvider,
@@ -2209,7 +2321,8 @@ $${live.fmt(tp3Price)}
         mtf1hBias: multiAgentAtEntry.agent2Gatekeeper.mtf1hBias,
         mtf4hBias: multiAgentAtEntry.agent2Gatekeeper.mtf4hBias,
         epTimeSec: Math.floor(bars[epIdx].openTime / 1000),
-        slTimeSec: Math.floor(bars[slIdx].openTime / 1000),
+        slTimeSec: Math.floor(bars[hitIdx].openTime / 1000),
+        hitTimeSec: Math.floor(bars[hitIdx].openTime / 1000),
         candles: bars.slice(Math.max(0, epIdx - 60)).map((b) => ({
           time: Math.floor(b.openTime / 1000),
           open: b.open,
@@ -2220,7 +2333,16 @@ $${live.fmt(tp3Price)}
         })),
         orderBlocks: orderBlocks.slice(-4),
         fvgZones: fvgZones.slice(-4),
+        failedIndicators,
+        succeededIndicators,
         misleadingIndicators: finalMisleading,
+        calibrationSummary: {
+          auditedTradesTotal: (persistedState.calibrationAuditedIds || []).length,
+          adjustedCount: calibrationResult.adjustedCount,
+          boostedCount: calibrationResult.boostedCount,
+          downgradedVetoCount: calibrationResult.downgradedVetoCount,
+          alreadyAudited: calibrationResult.alreadyAudited
+        },
         engineSource: usingPythonPm ? 'PYTHON_FASTAPI_RENDER' : 'TS_EMERGENCY_BACKUP',
         entryVsHitAudit: {
           entryMasterScore: normalizedEntryAudit.masterScore,
@@ -2238,7 +2360,10 @@ $${live.fmt(tp3Price)}
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'API Connection Error' });
     }
-  });
+  };
+
+  app.post('/api/portfolio/sl-post-mortem', handlePortfolioPostMortemRequest);
+  app.post('/api/portfolio/post-mortem', handlePortfolioPostMortemRequest);
 
   // Hybrid Python FastAPI + Node.js 65-Indicator Quant Telemetry Endpoint
   app.get('/api/hybrid/telemetry', async (req, res) => {
@@ -2257,6 +2382,8 @@ $${live.fmt(tp3Price)}
         portfolioStateStore.loadState()
       ]);
 
+      const calMaps = getCalibrationMaps(persistedState);
+
       let pythonRawEval: any = null;
       if (barsPrimary.length >= 25) {
         pythonRawEval = await postPythonFastApi(
@@ -2274,7 +2401,10 @@ $${live.fmt(tp3Price)}
             open_interest_history: publicFeeds.openInterest?.history || [],
             funding_rates_pct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
             spot_price: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-            perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null
+            perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null,
+            historical_win_rates: calMaps.historicalWinRates,
+            veto_modes: calMaps.vetoModes,
+            weight_multipliers: calMaps.weightMultipliers
           },
           PYTHON_FASTAPI_TIMEOUT_MS
         );
@@ -2300,7 +2430,10 @@ $${live.fmt(tp3Price)}
             openInterestHistory: publicFeeds.openInterest?.history || [],
             fundingRatesPct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
             spotPrice: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-            perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null
+            perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null,
+            historicalWinRates: calMaps.historicalWinRates,
+            vetoModes: calMaps.vetoModes,
+            weightMultipliers: calMaps.weightMultipliers
           })
         : null;
 
@@ -2322,12 +2455,41 @@ $${live.fmt(tp3Price)}
         hybridMode: pythonOnline ? 'PYTHON_FASTAPI_RENDER' : 'TS_EMERGENCY_BACKUP',
         pythonWorkerOnline: pythonOnline,
         pythonEngineStatus: pythonEngineStatusCache,
+        calibrationStats: {
+          auditedTrades: (persistedState.calibrationAuditedIds || []).length,
+          trackedIndicators: Object.keys(persistedState.calibrationMap || {}).length,
+          softWarningCount: Object.values(persistedState.calibrationMap || {}).filter(
+            (x) => x.vetoMode === 'SOFT_WARNING'
+          ).length
+        },
         quant65,
         multiAgent,
         publicFeeds
       });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'API Connection Error' });
+    }
+  });
+
+  // Return Self-Learning Indicator Calibration State
+  app.get('/api/indicators/calibration', async (_req, res) => {
+    try {
+      const state = await portfolioStateStore.loadState();
+      const entries = Object.values(state.calibrationMap || {}).sort(
+        (a, b) => Math.abs(b.weightMultiplier - 1) - Math.abs(a.weightMultiplier - 1)
+      );
+      res.json({
+        ok: true,
+        auditedTradesTotal: (state.calibrationAuditedIds || []).length,
+        trackedIndicators: entries.length,
+        softWarningCount: entries.filter((x) => x.vetoMode === 'SOFT_WARNING').length,
+        downWeightedCount: entries.filter((x) => x.weightMultiplier < 0.99).length,
+        boostedCount: entries.filter((x) => x.weightMultiplier > 1.01).length,
+        calibrationMap: state.calibrationMap || {},
+        entries
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed loading calibration state' });
     }
   });
 
@@ -2338,7 +2500,7 @@ $${live.fmt(tp3Price)}
       const voteWeight = Math.max(1, Math.min(5, Math.round(Number(req.body?.voteWeight || 2))));
       const minVolumeMultiplier = Number(req.body?.minVolumeMultiplier || 1.75);
       const require4HTrend = Boolean(req.body?.require4HTrend ?? true);
-      const note = String(req.body?.note || 'Applied 1-Click SL Post-Mortem optimization');
+      const note = String(req.body?.note || 'Applied 1-Click Post-Mortem optimization');
 
       if (!indicatorId) {
         return res.status(400).json({ error: 'indicatorId is required' });
@@ -2405,6 +2567,71 @@ $${live.fmt(tp3Price)}
     }
   });
 
+  // -------------------------------------------------------------------------
+  // 24/7 Continuous Scanner & Forward-Test Performance API Routes
+  // -------------------------------------------------------------------------
+  app.get('/api/healthz', async (_req, res) => {
+    const status = await acsbScannerService.getStatusSnapshotAsync();
+    res.json({
+      ok: true,
+      scannerRunning: status.running,
+      uptimeLabel: status.uptimeLabel,
+      activeSignals: status.stats.activeSignalsCount
+    });
+  });
+
+  app.get('/api/scanner/status', async (_req, res) => {
+    try {
+      const snapshot = await acsbScannerService.getStatusSnapshotAsync();
+      res.json({ ok: true, ...snapshot });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed loading scanner status' });
+    }
+  });
+
+  app.post('/api/scanner/run-now', async (_req, res) => {
+    try {
+      const result = await acsbScannerService.runSingleScan();
+      const snapshot = await acsbScannerService.getStatusSnapshotAsync();
+      res.json({ ok: true, scanResult: result, status: snapshot });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Manual scan failed' });
+    }
+  });
+
+  app.post('/api/scanner/config', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const entryTimeframe = body.entryTimeframe === '5m' || body.entryTimeframe === '15m' ? body.entryTimeframe : undefined;
+      const scanIntervalMs = body.scanIntervalMs !== undefined ? Number(body.scanIntervalMs) : undefined;
+      const coinCooldownHours = body.coinCooldownHours !== undefined ? Number(body.coinCooldownHours) : undefined;
+      const maxActiveSignals = body.maxActiveSignals !== undefined ? Number(body.maxActiveSignals) : undefined;
+      const minConfluenceScore = body.minConfluenceScore !== undefined ? Number(body.minConfluenceScore) : undefined;
+      const minRiskReward = body.minRiskReward !== undefined ? Number(body.minRiskReward) : undefined;
+
+      const updated = acsbScannerService.updateConfig({
+        entryTimeframe,
+        scanIntervalMs,
+        coinCooldownHours,
+        maxActiveSignals,
+        minConfluenceScore,
+        minRiskReward
+      });
+      res.json({ ok: true, config: updated });
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'Invalid scanner config' });
+    }
+  });
+
+  app.get('/api/forward-test/performance', async (_req, res) => {
+    try {
+      const performance = await acsbScannerService.getPerformanceSummaryAsync();
+      res.json({ ok: true, ...performance });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed loading forward-test performance' });
+    }
+  });
+
   // Ensure unknown API routes return JSON 404 instead of SPA index.html
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });
@@ -2426,6 +2653,11 @@ $${live.fmt(tp3Price)}
 
   app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`ACSB Signal Bot Server running on port ${PORT}`);
+    if (process.env.ENABLE_EMBEDDED_SCANNER !== 'false') {
+      acsbScannerService.start();
+    } else {
+      console.log('[ScannerService] Embedded scanner disabled (delegated to standalone worker).');
+    }
   });
 }
 

@@ -158,7 +158,13 @@ export async function fetchLiveExchangeContext(symbol) {
   };
 }
 
-export async function buildPythonEvaluatePayload(symbol, timeframe = '15m', historicalWinRates = {}) {
+export async function buildPythonEvaluatePayload(
+  symbol,
+  timeframe = '15m',
+  historicalWinRates = {},
+  vetoModes = {},
+  weightMultipliers = {}
+) {
   const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const [candlesPrimary, candles1h, candles4h, btcCandlesPrimary, btcCandles1h, ctx] = await Promise.all([
     fetchMultiTfKlines(sym, timeframe, 260),
@@ -183,12 +189,26 @@ export async function buildPythonEvaluatePayload(symbol, timeframe = '15m', hist
     funding_rates_pct: ctx.fundingRatesPct,
     spot_price: ctx.spotPrice,
     perp_price: ctx.perpPrice,
-    historical_win_rates: historicalWinRates
+    historical_win_rates: historicalWinRates,
+    veto_modes: vetoModes,
+    weight_multipliers: weightMultipliers
   };
 }
 
-export async function evaluateMarketHybrid(symbol, timeframe = '15m', historicalWinRates = {}) {
-  const payload = await buildPythonEvaluatePayload(symbol, timeframe, historicalWinRates);
+export async function evaluateMarketHybrid(
+  symbol,
+  timeframe = '15m',
+  historicalWinRates = {},
+  vetoModes = {},
+  weightMultipliers = {}
+) {
+  const payload = await buildPythonEvaluatePayload(
+    symbol,
+    timeframe,
+    historicalWinRates,
+    vetoModes,
+    weightMultipliers
+  );
   if (!payload.candles_primary || payload.candles_primary.length < 25) {
     return {
       ok: false,
@@ -229,11 +249,14 @@ export async function runPostMortemHybrid({
   entryPrice,
   stopLossPrice,
   tp1Price = null,
+  exitPrice = null,
   outcome = 'SL',
   entryTimestamp,
   hitTimestamp,
   timeframe = '15m',
-  historicalWinRates = {}
+  historicalWinRates = {},
+  vetoModes = {},
+  weightMultipliers = {}
 }) {
   const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const [candlesPrimary, candles1h, candles4h, btcCandlesPrimary, ctx] = await Promise.all([
@@ -254,6 +277,7 @@ export async function runPostMortemHybrid({
     entry_price: Number(entryPrice),
     stop_loss_price: Number(stopLossPrice),
     tp1_price: tp1Price ? Number(tp1Price) : null,
+    exit_price: exitPrice ? Number(exitPrice) : null,
     outcome,
     entry_timestamp: Number(entryTimestamp),
     hit_timestamp: Number(hitTimestamp),
@@ -268,7 +292,9 @@ export async function runPostMortemHybrid({
     funding_rates_pct: ctx.fundingRatesPct,
     spot_price: ctx.spotPrice,
     perp_price: ctx.perpPrice,
-    historical_win_rates: historicalWinRates
+    historical_win_rates: historicalWinRates,
+    veto_modes: vetoModes,
+    weight_multipliers: weightMultipliers
   };
 
   const pyRes = await fetchJsonSafe(

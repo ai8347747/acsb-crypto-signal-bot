@@ -14,6 +14,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PORT: 3000,
+        ENABLE_EMBEDDED_SCANNER: 'false',
         PYTHON_WORKER_PORT: 8000,
         PYTHON_FASTAPI_URL: process.env.PYTHON_FASTAPI_URL || 'https://acsb-crypto-signal-bot.onrender.com'
       },
@@ -23,9 +24,9 @@ module.exports = {
       time: true
     },
     {
-      name: 'acsb-hybrid-engine',
-      script: 'node',
-      args: 'engine.js',
+      name: 'acsb-24-7-scanner',
+      script: 'npx',
+      args: 'tsx worker/scannerMain.ts',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
@@ -35,10 +36,16 @@ module.exports = {
       exp_backoff_restart_delay: 500,
       env: {
         NODE_ENV: 'production',
-        PYTHON_FASTAPI_URL: process.env.PYTHON_FASTAPI_URL || 'https://acsb-crypto-signal-bot.onrender.com'
+        SCANNER_HEALTH_PORT: 3002,
+        ENTRY_TIMEFRAME: process.env.ENTRY_TIMEFRAME || '15m',
+        SCAN_INTERVAL_MS: process.env.SCAN_INTERVAL_MS || '60000',
+        COIN_COOLDOWN_HOURS: process.env.COIN_COOLDOWN_HOURS || '4',
+        MAX_ACTIVE_SIGNALS: process.env.MAX_ACTIVE_SIGNALS || '5',
+        HEARTBEAT_INTERVAL_HOURS: process.env.HEARTBEAT_INTERVAL_HOURS || '6',
+        ROUND_TRIP_FEE_PCT: process.env.ROUND_TRIP_FEE_PCT || '0.1'
       },
-      error_file: './logs/engine-err.log',
-      out_file: './logs/engine-out.log',
+      error_file: './logs/scanner-err.log',
+      out_file: './logs/scanner-out.log',
       merge_logs: true,
       time: true
     },

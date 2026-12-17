@@ -17,12 +17,13 @@ import {
   Radio,
   RotateCcw,
   TrendingUp,
-  TrendingDown,
   ShieldCheck,
   ShieldAlert,
   Sparkles,
   Globe2,
-  BarChart3
+  BarChart3,
+  Filter,
+  X
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import {
@@ -112,6 +113,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
   const {
     syncedSignals,
     closedSignals,
+    allTpHitSignals,
+    allSlHitSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     portfolioFilter,
@@ -196,20 +199,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
       setSavingBreakEven(false);
     }
   };
-
-  // Deduplicated SL & Closed signals (most recent first)
-  const slAndClosedSignals = useMemo(() => {
-    const map = new Map<string, SyncedSignalItem>();
-    syncedSignals.forEach((s) => {
-      if (s.stoppedOut) map.set(s.id, s);
-    });
-    closedSignals.forEach((s) => {
-      if (!map.has(s.id)) map.set(s.id, s);
-    });
-    return Array.from(map.values()).sort(
-      (a, b) => (b.stoppedOutAt || b.createdAtMs) - (a.stoppedOutAt || a.createdAtMs)
-    );
-  }, [syncedSignals, closedSignals]);
 
   // Master union of all portfolio signals (active + closed) for Equity Curve & Session/Pair Breakdown
   const allPortfolioSignals = useMemo(() => {
@@ -423,11 +412,12 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
   }, [portfolioAnalytics.curvePoints, portfolioAnalytics.cumulativePnl]);
 
   const sourceSignals = useMemo(() => {
-    if (portfolioFilter === 'sl') return slAndClosedSignals;
+    if (portfolioFilter === 'tp') return allTpHitSignals;
+    if (portfolioFilter === 'sl') return allSlHitSignals;
     if (portfolioFilter === 'profit10') return todayProfit10Signals;
     if (portfolioFilter === 'loss10') return todayLoss10Signals;
     return syncedSignals;
-  }, [portfolioFilter, syncedSignals, slAndClosedSignals, todayProfit10Signals, todayLoss10Signals]);
+  }, [portfolioFilter, syncedSignals, allTpHitSignals, allSlHitSignals, todayProfit10Signals, todayLoss10Signals]);
 
   // Compute live signals PnL, MAE/MFE, Break-Even Protection & Progress Gauge
   const computedSignals = useMemo(() => {
@@ -822,12 +812,45 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </div>
       </div>
 
-      {/* Filter Chips: All Live / SL & Closed / 10%+ / -10%+ */}
-      <div className="grid grid-cols-4 gap-1.5 mb-3.5 z-10 relative">
+      {/* Active Filter Pill Banner when locked to TP / SL / Today 10%+ */}
+      {portfolioFilter !== 'all' && (
+        <div
+          className={`mb-3 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 z-10 relative ${
+            portfolioFilter === 'tp' || portfolioFilter === 'profit10'
+              ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-500/12 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-xs font-bold min-w-0">
+            <Filter className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate font-mono tabular-nums">
+              Showing:{' '}
+              {portfolioFilter === 'tp'
+                ? `TP Hit Trades (${computedSignals.length})`
+                : portfolioFilter === 'sl'
+                ? `SL Hit Trades (${computedSignals.length})`
+                : portfolioFilter === 'profit10'
+                ? `Today 10%+ Profit (${computedSignals.length})`
+                : `Today 10%+ Loss (${computedSignals.length})`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPortfolioFilter('all')}
+            className="min-h-[32px] px-2.5 py-1 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <span>Clear Filter</span>
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Filter Tabs: All Live / TP Hit / SL Hit / 10%+ / -10%+ */}
+      <div className="grid grid-cols-5 gap-1.5 mb-3.5 z-10 relative">
         <button
           type="button"
           onClick={() => setPortfolioFilter('all')}
-          className={`px-2 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`min-h-[40px] px-1.5 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
             portfolioFilter === 'all'
               ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
               : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-white'
@@ -837,38 +860,48 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
         </button>
         <button
           type="button"
+          onClick={() => setPortfolioFilter('tp')}
+          className={`min-h-[40px] px-1.5 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+            portfolioFilter === 'tp'
+              ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+              : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-emerald-300'
+          }`}
+        >
+          <TrendingUp className="w-3 h-3 shrink-0" />
+          <span>TP ({allTpHitSignals.length})</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setPortfolioFilter('sl')}
-          className={`px-2 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+          className={`min-h-[40px] px-1.5 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
             portfolioFilter === 'sl'
               ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
               : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-rose-300'
           }`}
         >
           <ShieldAlert className="w-3 h-3 shrink-0" />
-          <span>SL ({slAndClosedSignals.length})</span>
+          <span>SL ({allSlHitSignals.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setPortfolioFilter('profit10')}
-          className={`px-2 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+          className={`min-h-[40px] px-1.5 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
             portfolioFilter === 'profit10'
               ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
               : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-emerald-300'
           }`}
         >
-          <TrendingUp className="w-3 h-3 shrink-0" />
           <span>10%+ ({todayProfit10Signals.length})</span>
         </button>
         <button
           type="button"
           onClick={() => setPortfolioFilter('loss10')}
-          className={`px-2 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+          className={`min-h-[40px] px-1.5 py-2 rounded-2xl text-[10px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
             portfolioFilter === 'loss10'
               ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
               : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-rose-300'
           }`}
         >
-          <TrendingDown className="w-3 h-3 shrink-0" />
           <span>-10%+ ({todayLoss10Signals.length})</span>
         </button>
       </div>
@@ -885,7 +918,9 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
               }`}
             />
             <span>
-              {portfolioFilter === 'sl'
+              {portfolioFilter === 'tp'
+                ? `TP Hit Winning Archive (${computedSignals.length})`
+                : portfolioFilter === 'sl'
                 ? `SL Post-Mortem Archive (${computedSignals.length})`
                 : portfolioFilter === 'profit10'
                 ? `Today 10%+ Profit (${computedSignals.length})`
@@ -910,6 +945,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
             <div className="text-sm font-bold text-white mb-1">
               {isSyncingGitHub
                 ? 'Syncing Signals...'
+                : portfolioFilter === 'tp'
+                ? 'No TP Hit Winning Trades Found'
                 : portfolioFilter === 'sl'
                 ? 'No Stopped-Out Trades Recorded'
                 : portfolioFilter === 'profit10'
@@ -1218,17 +1255,29 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({ setCurrentScreen }) 
                   })()}
                 </div>
 
-                {/* Automated SL Post-Mortem CTA + Bottom Row */}
-                {sig.stoppedOut && (
-                  <button
-                    type="button"
-                    onClick={() => setPostMortemSignal(sig)}
-                    className="w-full mb-2.5 py-2.5 px-3 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-rose-300" />
-                    <span>AI Root-Cause Analysis</span>
-                  </button>
-                )}
+                {/* Post-Mortem Report CTA available on every trade card */}
+                <button
+                  type="button"
+                  onClick={() => setPostMortemSignal(sig)}
+                  className={`w-full min-h-[44px] mb-2.5 py-2.5 px-3 rounded-2xl border font-black text-xs flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-[0.99] ${
+                    sig.stoppedOut
+                      ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/45 text-rose-200'
+                      : sig.highestTpHit >= 1
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 text-emerald-200'
+                      : 'bg-cyan-500/12 hover:bg-cyan-500/22 border-cyan-500/40 text-cyan-200'
+                  }`}
+                >
+                  <Sparkles
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      sig.stoppedOut
+                        ? 'text-rose-300'
+                        : sig.highestTpHit >= 1
+                        ? 'text-emerald-300'
+                        : 'text-cyan-300'
+                    }`}
+                  />
+                  <span>Post-Mortem Report</span>
+                </button>
 
                 <div className="flex items-center justify-between text-[11px] text-[#94A3B8] font-mono tabular-nums">
                   <span>

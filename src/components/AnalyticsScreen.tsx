@@ -7,6 +7,7 @@ import { ScreenType } from '../types';
 import { TOP_50_SCANNED_COINS, ScannedCoin } from '../data/scannerData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
+import { ForwardTestDashboard } from './ForwardTestDashboard';
 
 interface AnalyticsProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -38,6 +39,7 @@ const COLOR_BY_SYMBOL = new Map(TOP_50_SCANNED_COINS.map(c => [c.symbol.toUpperC
 export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) => {
   const { syncedSignals, getPriceData, refetchNow, syncFromGitHub, pollError, isConnected, isWebSocketActive } = useSignalSync();
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
+  const [activeView, setActiveView] = useState<'forward_test' | 'top50'>('forward_test');
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -157,29 +159,58 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
       <div className="absolute bottom-20 left-0 w-80 h-80 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
 
       {/* Top Header */}
-      <div className="flex items-start justify-between mb-4 z-10 relative">
+      <div className="flex items-start justify-between mb-3 z-10 relative">
         <div>
           <h1 className="text-xl font-black tracking-tight text-white leading-tight">
-            Dynamic Market Scanner - Top 50 Opportunities
+            {activeView === 'forward_test'
+              ? '24/7 Scanner & Forward-Test Perf'
+              : 'Dynamic Market Scanner - Top 50'}
           </h1>
-          <p className="text-xs text-blue-400 font-medium mt-1 flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span>
-              {universeCount !== null
-                ? `Live Binance Universe (${universeCount} USDT pairs) • Top 50 Volume`
+          <p className="text-xs text-blue-400 font-medium mt-1">
+            {activeView === 'forward_test'
+              ? '1H+4H HTF Gate · ADX ≥ 20 · Score ≥ 75 · RR ≥ 1:2.0'
+              : universeCount !== null
+                ? `Live Binance Universe (${universeCount} USDT pairs) · Top 50 Volume`
                 : 'Connecting to live Binance 24hr ticker feed...'}
-            </span>
           </p>
         </div>
+        {activeView === 'top50' && (
+          <button
+            type="button"
+            onClick={handleRescan}
+            disabled={isScanning}
+            className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1.5 hover:bg-emerald-500/25 transition-all cursor-pointer shrink-0 ml-2 disabled:opacity-60"
+            title="Run live Binance market rescan"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+            <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Mode Switcher */}
+      <div className="grid grid-cols-2 gap-1.5 bg-[#131722] border border-slate-800 rounded-2xl p-1 mb-3.5 z-10 relative">
         <button
           type="button"
-          onClick={handleRescan}
-          disabled={isScanning}
-          className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1.5 hover:bg-emerald-500/25 transition-all cursor-pointer shrink-0 ml-2 disabled:opacity-60"
-          title="Run live Binance market rescan"
+          onClick={() => setActiveView('forward_test')}
+          className={`min-h-[42px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeView === 'forward_test'
+              ? 'bg-blue-600 text-white shadow-md'
+              : 'text-slate-400 hover:text-white'
+          }`}
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-          <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
+          24/7 Forward-Test & Perf
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveView('top50')}
+          className={`min-h-[42px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            activeView === 'top50'
+              ? 'bg-blue-600 text-white shadow-md'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          Top 50 Radar
         </button>
       </div>
 
@@ -188,6 +219,12 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         <PythonEngineStatusBadge />
       </div>
 
+      {activeView === 'forward_test' ? (
+        <div className="z-10 relative">
+          <ForwardTestDashboard />
+        </div>
+      ) : (
+        <>
       {/* Live Stats Summary Card */}
       <div className="bg-[#131722]/90 border border-slate-800 rounded-3xl p-4 mb-3.5 backdrop-blur-md shadow-xl z-10 relative">
         <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800 text-[10px] text-[#94A3B8]">
@@ -464,6 +501,8 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           })
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

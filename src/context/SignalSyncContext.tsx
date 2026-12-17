@@ -98,11 +98,13 @@ export interface TelegramFeedPost {
 
 export type TelegramConnectionStatus = 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
 
-export type PortfolioFilterMode = 'all' | 'sl' | 'profit10' | 'loss10';
+export type PortfolioFilterMode = 'all' | 'tp' | 'sl' | 'profit10' | 'loss10';
 
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
   closedSignals: SyncedSignalItem[];
+  allTpHitSignals: SyncedSignalItem[];
+  allSlHitSignals: SyncedSignalItem[];
   todayProfit10Signals: SyncedSignalItem[];
   todayLoss10Signals: SyncedSignalItem[];
   portfolioFilter: PortfolioFilterMode;
@@ -824,6 +826,38 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [syncedSignals, closedSignals, prices, getLivePrice, todayDateKey]);
 
+  const { allTpHitSignals, allSlHitSignals } = useMemo(() => {
+    const union = new Map<string, SyncedSignalItem>();
+    closedSignals.forEach(s => union.set(s.id, s));
+    syncedSignals.forEach(s => union.set(s.id, s));
+
+    const tpList: SyncedSignalItem[] = [];
+    const slList: SyncedSignalItem[] = [];
+
+    union.forEach(sig => {
+      const isSl = sig.stoppedOut || sig.status === 'STOPPED OUT';
+      const hasTp = sig.highestTpHit >= 1 || sig.targets.some(t => t.hit);
+      if (isSl) {
+        slList.push(sig);
+      } else if (hasTp) {
+        tpList.push(sig);
+      }
+    });
+
+    const getLastTpMs = (s: SyncedSignalItem) => {
+      const hitTimes = s.targets.filter(t => t.hit && t.hitAt).map(t => t.hitAt || 0);
+      return Math.max(s.createdAtMs || 0, ...hitTimes);
+    };
+
+    tpList.sort((a, b) => getLastTpMs(b) - getLastTpMs(a));
+    slList.sort((a, b) => (b.stoppedOutAt || b.createdAtMs) - (a.stoppedOutAt || a.createdAtMs));
+
+    return {
+      allTpHitSignals: tpList,
+      allSlHitSignals: slList
+    };
+  }, [syncedSignals, closedSignals]);
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_TG_FEED_KEY, JSON.stringify(telegramFeed));
@@ -1484,6 +1518,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const value: SignalSyncContextValue = {
     syncedSignals,
     closedSignals,
+    allTpHitSignals,
+    allSlHitSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     portfolioFilter,

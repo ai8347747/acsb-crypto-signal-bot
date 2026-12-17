@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createChart,
   createSeriesMarkers,
@@ -20,7 +20,15 @@ import {
   CheckCircle2,
   RefreshCw,
   Layers,
-  Activity
+  Activity,
+  Copy,
+  Check,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  TrendingUp,
+  XCircle
 } from 'lucide-react';
 import { SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
 import {
@@ -35,30 +43,57 @@ interface SlPostMortemZone {
   timeSec: number;
 }
 
-interface MisleadingIndicatorItem {
-  indicatorId: IndicatorId;
-  name: string;
-  cluster: string;
-  zScoreAtEntry: number;
-  signalAtEntry: string;
-  currentVoteWeight: number;
-  recommendedVoteWeight: number;
-  recommendedMinVolume: number;
-  reason: string;
-  suggestion: string;
-  alreadyApplied: boolean;
+export interface LearnedCalibrationInfo {
+  indicatorId: string;
+  rollingWinRatePct: number;
+  falseVetoRatePct: number;
+  weightBefore: number;
+  weightAfter: number;
+  vetoMode: 'HARD_VETO' | 'SOFT_WARNING';
+  adjustmentLabel: string;
+  samples: number;
 }
 
-interface SlPostMortemResponse {
+export interface DeepAuditIndicatorItem {
+  indicatorId: string;
+  name: string;
+  cluster: string;
+  category: 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML';
+  failureMode?: 'FALSE_CONFIRMATION' | 'FALSE_VETO' | 'FALSE_OPPOSITION';
+  entryScore: number;
+  hitScore: number;
+  entrySignal: string;
+  hitSignal: string;
+  deltaScore: number;
+  explanation: string;
+  note: string;
+  currentVoteWeight?: number;
+  recommendedVoteWeight?: number;
+  alreadyApplied?: boolean;
+  learnedCalibration?: LearnedCalibrationInfo;
+}
+
+interface PostMortemResponse {
+  signalId?: string;
   symbol: string;
   interval: string;
   direction: 'LONG' | 'SHORT';
+  outcome: string;
+  entryPrice: number;
+  stopLossPrice: number;
+  tpHitPrice?: number | null;
+  exitPrice?: number;
+  timeToHitMs?: number;
+  maePct?: number;
+  leveragedMaePct?: number;
+  trueRMultiple?: number;
   primaryRootCause: string;
   regimeAtEntry: string;
   mtf1hBias: string;
   mtf4hBias: string;
   epTimeSec: number;
   slTimeSec: number;
+  hitTimeSec?: number;
   candles: Array<{
     time: number;
     open: number;
@@ -69,9 +104,31 @@ interface SlPostMortemResponse {
   }>;
   orderBlocks: SlPostMortemZone[];
   fvgZones: SlPostMortemZone[];
-  misleadingIndicators: MisleadingIndicatorItem[];
+  failedIndicators?: DeepAuditIndicatorItem[];
+  succeededIndicators?: DeepAuditIndicatorItem[];
+  misleadingIndicators?: Array<{
+    indicatorId: string;
+    name: string;
+    cluster: string;
+    zScoreAtEntry: number;
+    signalAtEntry: string;
+    currentVoteWeight: number;
+    recommendedVoteWeight: number;
+    recommendedMinVolume: number;
+    reason: string;
+    suggestion: string;
+    alreadyApplied: boolean;
+  }>;
+  calibrationSummary?: {
+    auditedTradesTotal: number;
+    adjustedCount: number;
+    boostedCount: number;
+    downgradedVetoCount: number;
+    alreadyAudited: boolean;
+  };
   agent3Summary?: string;
   llmProvider?: string;
+  engineSource?: string;
   hurstH?: number;
   chop14?: number;
   obi?: number | null;
@@ -100,15 +157,110 @@ interface SlPostMortemDrawerProps {
   onClose: () => void;
 }
 
+const AUDIT_CATEGORIES: Array<'All' | 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML'> = [
+  'All',
+  'Trend',
+  'Oscillators',
+  'Orderflow/VPVR',
+  'SMC',
+  'Quant/ML'
+];
+
+let tvScriptPromise: Promise<void> | null = null;
+function loadTradingViewScript(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if ((window as unknown as { TradingView?: { widget?: unknown } }).TradingView?.widget) {
+    return Promise.resolve();
+  }
+  if (tvScriptPromise) return tvScriptPromise;
+
+  tvScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-acsb-tv="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve());
+      existing.addEventListener('error', () => reject(new Error('TradingView script failed to load')));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://s3.tradingview.com/tv.js';
+    script.async = true;
+    script.dataset.acsbTv = 'true';
+    script.onload = () => resolve();
+    script.onerror = () => {
+      tvScriptPromise = null;
+      reject(new Error('TradingView widget blocked or unreachable'));
+    };
+    document.head.appendChild(script);
+  });
+  return tvScriptPromise;
+}
+
+function mapTimeframeToTvInterval(tf: string | undefined): string {
+  const clean = (tf || '15m').toLowerCase().trim();
+  if (clean === '1m') return '1';
+  if (clean === '5m') return '5';
+  if (clean === '15m') return '15';
+  if (clean === '30m') return '30';
+  if (clean === '1h') return '60';
+  if (clean === '4h') return '240';
+  if (clean === '1d') return 'D';
+  return '15';
+}
+
+function formatDurationMs(ms: number | undefined): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return '—';
+  const totalSec = Math.floor(ms / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hrs = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  if (days > 0) return `${days}d ${hrs}h`;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${totalSec}s`;
+}
+
 export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
   signal,
   onClose
 }) => {
-  const [data, setData] = useState<SlPostMortemResponse | null>(null);
+  const isSlTrade = signal.stoppedOut || signal.status === 'STOPPED OUT';
+  const isTpTrade = !isSlTrade && (signal.highestTpHit >= 1 || signal.targets.some((t) => t.hit));
+  const highestHitTarget = useMemo(() => {
+    const hitTargets = signal.targets.filter((t) => t.hit);
+    if (hitTargets.length > 0) {
+      return hitTargets.reduce((best, cur) => (cur.level > best.level ? cur : best), hitTargets[0]);
+    }
+    return signal.targets[0] || null;
+  }, [signal.targets]);
+
+  const outcomeCode = isSlTrade
+    ? 'SL'
+    : isTpTrade
+    ? `TP${Math.max(1, signal.highestTpHit || highestHitTarget?.level || 1)}`
+    : 'ACTIVE';
+
+  const hitAtMsDerived = isSlTrade
+    ? signal.stoppedOutAt || 0
+    : highestHitTarget?.hitAt || 0;
+
+  const [data, setData] = useState<PostMortemResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [chartTab, setChartTab] = useState<'tradingview' | 'replay'>('tradingview');
+  const [tvLoadError, setTvLoadError] = useState<string | null>(null);
   const [showOB, setShowOB] = useState<boolean>(true);
   const [showFVG, setShowFVG] = useState<boolean>(true);
+
+  const [auditSection, setAuditSection] = useState<'failed' | 'succeeded'>(() =>
+    isTpTrade ? 'succeeded' : 'failed'
+  );
+  const [categoryFilter, setCategoryFilter] = useState<
+    'All' | 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML'
+  >('All');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
   const [applyError, setApplyError] = useState<string | null>(null);
@@ -119,19 +271,29 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>>>([]);
 
+  const tvContainerId = useMemo(
+    () => `acsb_tv_${signal.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    [signal.id]
+  );
+
   const fetchPostMortem = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/portfolio/sl-post-mortem', {
+      const res = await fetch('/api/portfolio/post-mortem', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          signalId: signal.id,
           symbol: signal.symbol,
           direction: signal.direction,
+          outcome: outcomeCode,
           entryPrice: signal.entryPrice,
           stopLossPrice: signal.stopLossPrice,
+          tpHitPrice: highestHitTarget?.price || 0,
+          leverageNum: signal.leverageNum,
           createdAtMs: signal.createdAtMs,
+          hitAtMs: hitAtMsDerived,
           stoppedOutAtMs: signal.stoppedOutAt || 0,
           timeframe: signal.timeframe || '15m'
         })
@@ -140,13 +302,26 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
         const body = await res.json().catch(() => ({}));
         throw new Error(body?.error || 'API Connection Error');
       }
-      const json: SlPostMortemResponse = await res.json();
+      const json: PostMortemResponse = await res.json();
       setData(json);
       const preApplied: Record<string, boolean> = {};
-      json.misleadingIndicators?.forEach((m) => {
+      json.failedIndicators?.forEach((m) => {
+        if (m.alreadyApplied) preApplied[m.indicatorId] = true;
+      });
+      json.succeededIndicators?.forEach((m) => {
         if (m.alreadyApplied) preApplied[m.indicatorId] = true;
       });
       setAppliedIds(preApplied);
+
+      // Expand top 3 indicators by default for scannability
+      const initialExpand: Record<string, boolean> = {};
+      (json.failedIndicators || []).slice(0, 3).forEach((item) => {
+        initialExpand[item.indicatorId] = true;
+      });
+      (json.succeededIndicators || []).slice(0, 3).forEach((item) => {
+        initialExpand[item.indicatorId] = true;
+      });
+      setExpandedIds(initialExpand);
     } catch (err: any) {
       setError(err?.message || 'API Connection Error');
     } finally {
@@ -158,12 +333,66 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
     fetchPostMortem();
   }, [signal.id]);
 
-  // Initialize Lightweight Candlestick Chart
+  // Mount Interactive TradingView Advanced Real-Time Chart Widget when on TradingView tab
   useEffect(() => {
+    if (chartTab !== 'tradingview' || loading || error || !data) return;
+    let cancelled = false;
+    setTvLoadError(null);
+
+    const mountWidget = async () => {
+      try {
+        await loadTradingViewScript();
+        if (cancelled) return;
+        const containerEl = document.getElementById(tvContainerId);
+        const TvCtor = (window as unknown as {
+          TradingView?: { widget?: new (opts: Record<string, unknown>) => unknown };
+        }).TradingView?.widget;
+
+        if (!containerEl || !TvCtor) {
+          setTvLoadError('TradingView widget unavailable in this browser');
+          return;
+        }
+        containerEl.replaceChildren();
+        const cleanPair = signal.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        new TvCtor({
+          autosize: true,
+          symbol: `BINANCE:${cleanPair}`,
+          interval: mapTimeframeToTvInterval(signal.timeframe || data.interval),
+          timezone: 'Etc/UTC',
+          theme: 'dark',
+          style: '1',
+          locale: 'en',
+          backgroundColor: '#080E14',
+          gridColor: '#131C28',
+          hide_top_toolbar: false,
+          hide_side_toolbar: true,
+          hide_legend: false,
+          allow_symbol_change: false,
+          save_image: false,
+          enable_publishing: false,
+          container_id: tvContainerId
+        });
+      } catch (err: any) {
+        if (!cancelled) {
+          setTvLoadError(err?.message || 'TradingView widget unavailable');
+        }
+      }
+    };
+
+    mountWidget();
+    return () => {
+      cancelled = true;
+      const el = document.getElementById(tvContainerId);
+      if (el) el.replaceChildren();
+    };
+  }, [chartTab, loading, error, data, tvContainerId, signal.symbol, signal.timeframe]);
+
+  // Initialize Lightweight Candlestick Replay Chart when Replay tab is selected
+  useEffect(() => {
+    if (chartTab !== 'replay') return;
     const el = chartContainerRef.current;
     if (!el || !data || !data.candles || data.candles.length === 0) return;
 
-    // Dispose any existing chart instance cleanly
     if (chartRef.current) {
       chartRef.current.remove();
       chartRef.current = null;
@@ -174,7 +403,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
 
     const chart = createChart(el, {
       width: el.clientWidth || 360,
-      height: 245,
+      height: 300,
       layout: {
         background: { type: ColorType.Solid, color: '#080E14' },
         textColor: '#94A3B8',
@@ -247,15 +476,15 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       markersPluginRef.current = null;
       priceLinesRef.current = [];
     };
-  }, [data]);
+  }, [chartTab, data]);
 
-  // Apply EP/SL markers + Horizontal Price Lines + SMC Order Block / FVG overlays
+  // Apply EP, TP/SL Horizontal Lines & OB/FVG overlays to Replay Chart
   useEffect(() => {
+    if (chartTab !== 'replay') return;
     const series = candleSeriesRef.current;
     const markersPlugin = markersPluginRef.current;
     if (!series || !markersPlugin || !data) return;
 
-    // Clear previous price lines
     priceLinesRef.current.forEach((line) => {
       try {
         series.removePriceLine(line);
@@ -265,7 +494,6 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
     });
     priceLinesRef.current = [];
 
-    // EP & SL Price Lines
     const epLine = series.createPriceLine({
       price: signal.entryPrice,
       color: '#22D3EE',
@@ -280,11 +508,23 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
-      title: 'SL HIT'
+      title: isSlTrade ? 'SL HIT' : 'SL'
     });
     priceLinesRef.current.push(epLine, slLine);
 
-    // SMC Order Block Price Lines
+    if (highestHitTarget?.price) {
+      priceLinesRef.current.push(
+        series.createPriceLine({
+          price: highestHitTarget.price,
+          color: '#10B981',
+          lineWidth: 2,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: isTpTrade ? `${outcomeCode} HIT` : 'TP1'
+        })
+      );
+    }
+
     if (showOB && Array.isArray(data.orderBlocks)) {
       data.orderBlocks.slice(-2).forEach((ob, idx) => {
         const isBull = ob.type === 'BULL_OB';
@@ -311,7 +551,6 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       });
     }
 
-    // Fair Value Gap (FVG) Price Lines
     if (showFVG && Array.isArray(data.fvgZones)) {
       data.fvgZones.slice(-2).forEach((fvg, idx) => {
         const isBull = fvg.type === 'BULL_FVG';
@@ -338,9 +577,9 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       });
     }
 
-    // Exact EP & SL candle markers sorted ascending by time
     const rawMarkers: SeriesMarker<Time>[] = [];
     const candleTimes = new Set(data.candles.map((c) => c.time));
+    const hitSec = data.hitTimeSec ?? data.slTimeSec;
 
     if (candleTimes.has(data.epTimeSec)) {
       rawMarkers.push({
@@ -352,71 +591,141 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       });
     }
 
-    if (candleTimes.has(data.slTimeSec)) {
+    if (candleTimes.has(hitSec)) {
       rawMarkers.push({
-        time: data.slTimeSec as UTCTimestamp,
-        position: signal.direction === 'LONG' ? 'belowBar' : 'aboveBar',
-        color: '#F43F5E',
+        time: hitSec as UTCTimestamp,
+        position: isTpTrade
+          ? signal.direction === 'LONG'
+            ? 'aboveBar'
+            : 'belowBar'
+          : signal.direction === 'LONG'
+          ? 'belowBar'
+          : 'aboveBar',
+        color: isTpTrade ? '#10B981' : '#F43F5E',
         shape: 'circle',
-        text: 'SL HIT'
-      });
-    }
-
-    if (showOB && Array.isArray(data.orderBlocks)) {
-      data.orderBlocks.slice(-2).forEach((ob) => {
-        if (candleTimes.has(ob.timeSec) && ob.timeSec !== data.epTimeSec && ob.timeSec !== data.slTimeSec) {
-          rawMarkers.push({
-            time: ob.timeSec as UTCTimestamp,
-            position: ob.type === 'BULL_OB' ? 'belowBar' : 'aboveBar',
-            color: ob.type === 'BULL_OB' ? '#10B981' : '#FB7185',
-            shape: 'square',
-            text: ob.type === 'BULL_OB' ? 'OB+' : 'OB-'
-          });
-        }
+        text: isTpTrade ? `${outcomeCode} HIT` : 'SL HIT'
       });
     }
 
     rawMarkers.sort((a, b) => Number(a.time) - Number(b.time));
     markersPlugin.setMarkers(rawMarkers);
-  }, [data, showOB, showFVG, signal.direction, signal.entryPrice, signal.stopLossPrice]);
+  }, [chartTab, data, showOB, showFVG, signal.direction, signal.entryPrice, signal.stopLossPrice, highestHitTarget, isSlTrade, isTpTrade, outcomeCode]);
 
-  const handleApplyFix = async (item: MisleadingIndicatorItem) => {
+  const handleApplyFix = async (item: DeepAuditIndicatorItem) => {
     setApplyingId(item.indicatorId);
     setApplyError(null);
+    const currentVote = item.currentVoteWeight ?? 3;
+    const recVote = item.recommendedVoteWeight ?? Math.max(1, currentVote - 1);
+    const minVol = item.category === 'Orderflow/VPVR' ? 1.8 : 1.65;
     try {
       const res = await fetch('/api/indicators/apply-fix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           indicatorId: item.indicatorId,
-          voteWeight: item.recommendedVoteWeight,
-          minVolumeMultiplier: item.recommendedMinVolume,
+          voteWeight: recVote,
+          minVolumeMultiplier: minVol,
           require4HTrend: true,
-          note: `${item.suggestion} (SL Post-Mortem: ${signal.pair})`
+          note: `${item.learnedCalibration?.adjustmentLabel || item.explanation} (Post-Mortem: ${signal.pair})`
         })
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody?.error || 'Failed to persist indicator fix');
+        throw new Error(errBody?.error || 'Failed to persist indicator adjustment');
       }
 
       await applyIndicatorFixFromPostMortem({
-        indicatorId: item.indicatorId,
-        voteWeight: item.recommendedVoteWeight,
-        minVolumeMultiplier: item.recommendedMinVolume,
+        indicatorId: item.indicatorId as IndicatorId,
+        voteWeight: recVote,
+        minVolumeMultiplier: minVol,
         require4HTrend: true,
-        triggerReason: `${signal.pair} ${signal.direction} SL Post-Mortem (${data?.primaryRootCause || 'SL Sweep'})`,
-        parameterChanged: 'Vote Weight & 4H Trend/Vol Filter',
-        previousValue: `${item.currentVoteWeight}x Vote`,
-        newValue: `${item.recommendedVoteWeight}x Vote · ${item.recommendedMinVolume}x Vol · 4H Lock`,
-        note: item.suggestion
+        triggerReason: `${signal.pair} ${signal.direction} Post-Mortem (${outcomeCode})`,
+        parameterChanged: 'Self-Learned Weight & Filter Sync',
+        previousValue: `${currentVote}x Vote`,
+        newValue: `${recVote}x Vote · ${minVol}x Vol`,
+        note: item.learnedCalibration?.adjustmentLabel || item.explanation
       });
 
       setAppliedIds((prev) => ({ ...prev, [item.indicatorId]: true }));
     } catch (err: any) {
-      setApplyError(err?.message || 'Failed applying 1-click fix');
+      setApplyError(err?.message || 'Failed applying fix');
     } finally {
       setApplyingId(null);
+    }
+  };
+
+  const failedList = data?.failedIndicators || [];
+  const succeededList = data?.succeededIndicators || [];
+
+  const filteredIndicators = useMemo(() => {
+    const base = auditSection === 'failed' ? failedList : succeededList;
+    const q = searchQuery.trim().toLowerCase();
+    return base.filter((item) => {
+      if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.explanation.toLowerCase().includes(q) ||
+        item.note.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+      );
+    });
+  }, [auditSection, failedList, succeededList, categoryFilter, searchQuery]);
+
+  const handleCopyAuditSummary = async () => {
+    if (!data) return;
+    const fmtP = (p: number | null | undefined) => (p && p > 0 ? `$${formatDynamicPrice(p)}` : '—');
+    const rText =
+      data.trueRMultiple !== undefined
+        ? `${data.trueRMultiple >= 0 ? '+' : ''}${data.trueRMultiple.toFixed(2)}R`
+        : '—';
+    const maeText = data.maePct !== undefined ? `-${data.maePct.toFixed(2)}%` : '—';
+    const topFailed = failedList
+      .slice(0, 3)
+      .map((x) => `• ${x.name} (${x.entryScore >= 0 ? '+' : ''}${x.entryScore.toFixed(2)}σ) — ${x.learnedCalibration?.adjustmentLabel || ''}`)
+      .join('\n');
+    const topSucceeded = succeededList
+      .slice(0, 3)
+      .map((x) => `• ${x.name} (${x.entryScore >= 0 ? '+' : ''}${x.entryScore.toFixed(2)}σ) — ${x.learnedCalibration?.adjustmentLabel || ''}`)
+      .join('\n');
+
+    const text = [
+      `📊 ACSB POST-MORTEM AUDIT — ${signal.pair} (${signal.direction} ${signal.leverageNum}X)`,
+      `Outcome: ${outcomeCode} | TF: ${(signal.timeframe || data.interval || '15m').toUpperCase()}`,
+      `Entry: ${signal.entryRange || fmtP(signal.entryPrice)} | TP/Exit: ${fmtP(data.tpHitPrice ?? highestHitTarget?.price)} | SL: ${fmtP(signal.stopLossPrice)}`,
+      `True R: ${rText} | MAE: ${maeText} | Time-to-Hit: ${formatDurationMs(data.timeToHitMs)}`,
+      ``,
+      `🧠 Root Cause: ${data.primaryRootCause}`,
+      data.agent3Summary ? `Verdict: ${data.agent3Summary}` : '',
+      ``,
+      `❌ Wrong / Misleading (${failedList.length}):`,
+      topFailed || '• None detected',
+      ``,
+      `✅ Accurate / Winning (${succeededList.length}):`,
+      topSucceeded || '• None detected',
+      ``,
+      `⚙️ Self-Learning Engine: ${data.calibrationSummary?.adjustedCount ?? 0} weights tuned | ${data.calibrationSummary?.downgradedVetoCount ?? 0} vetoes softened`
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2500);
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -426,252 +735,375 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[#0B0E14] border border-rose-500/35 rounded-t-3xl sm:rounded-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl"
+        className={`w-full max-w-2xl bg-[#0B0E14] border rounded-t-3xl sm:rounded-3xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl ${
+          isSlTrade
+            ? 'border-rose-500/40'
+            : isTpTrade
+            ? 'border-emerald-500/40'
+            : 'border-cyan-500/40'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Drawer Header */}
+        {/* Modal Header */}
         <div className="px-4 py-3.5 bg-[#0F1821] border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
-              <h2 className="text-sm font-black text-white tracking-tight truncate">
-                AI Root-Cause Analysis
+            <div className="flex items-center gap-2 flex-wrap">
+              {isSlTrade ? (
+                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <h2 className="text-sm sm:text-base font-black text-white tracking-tight">
+                Post-Mortem Report · {signal.pair}
               </h2>
+              <span
+                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
+                  isSlTrade
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : isTpTrade
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                }`}
+              >
+                {outcomeCode}
+              </span>
             </div>
-            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-[#94A3B8]">
-              <span className="font-bold text-white">{signal.pair}</span>
-              <span>•</span>
+            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono text-[#94A3B8] flex-wrap">
               <span className={signal.direction === 'LONG' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
                 {signal.direction} {signal.leverageNum}X
               </span>
               <span>•</span>
-              <span>EP ${formatDynamicPrice(signal.entryPrice)}</span>
-              <span>→</span>
-              <span className="text-rose-400">SL ${formatDynamicPrice(signal.stopLossPrice)}</span>
+              <span>{(signal.timeframe || '15m').toUpperCase()}</span>
+              {data?.engineSource && (
+                <>
+                  <span>•</span>
+                  <span className="text-cyan-300">{data.engineSource === 'PYTHON_FASTAPI_RENDER' ? 'Python Quant Engine' : 'TS Backup Engine'}</span>
+                </>
+              )}
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Post-Mortem Drawer"
-            className="w-8 h-8 rounded-xl bg-[#131722] border border-slate-700/80 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyAuditSummary}
+              disabled={!data || loading}
+              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap ${
+                copiedSummary
+                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                  : 'bg-[#131722] hover:bg-slate-800 border-slate-700 text-slate-200'
+              }`}
+            >
+              {copiedSummary ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedSummary ? 'Copied' : 'Copy Summary'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Post-Mortem Modal"
+              className="w-9 h-9 rounded-xl bg-[#131722] hover:bg-slate-800 border border-slate-700/80 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Scrollable Content */}
+        {/* Scrollable Content Body */}
         <div className="overflow-y-auto p-4 space-y-4">
           {loading ? (
-            <div className="py-12 flex flex-col items-center justify-center text-center">
-              <RefreshCw className="w-7 h-7 text-cyan-400 animate-spin mb-3" />
-              <div className="text-xs font-bold text-white">Reconstructing Entry & SL Candles...</div>
-              <div className="text-[11px] text-[#94A3B8] mt-1 font-mono">
-                Scanning Binance Klines, SMC Order Blocks & Indicator Z-Scores
+            <div className="py-14 flex flex-col items-center justify-center text-center">
+              <RefreshCw className="w-8 h-8 text-cyan-400 animate-spin mb-3" />
+              <div className="text-sm font-bold text-white">Running 65-Indicator Quantitative Audit...</div>
+              <div className="text-xs text-[#94A3B8] mt-1 font-mono">
+                Reconstructing exact Entry vs Hit candles, MAE, True R-Multiple & Self-Learning weights
               </div>
             </div>
           ) : error || !data ? (
-            <div className="bg-rose-500/10 border border-rose-500/35 rounded-2xl p-4 text-center">
-              <AlertTriangle className="w-6 h-6 text-rose-400 mx-auto mb-2" />
+            <div className="bg-rose-500/10 border border-rose-500/35 rounded-2xl p-5 text-center">
+              <AlertTriangle className="w-7 h-7 text-rose-400 mx-auto mb-2" />
               <div className="text-xs font-bold text-rose-200">{error || 'API Connection Error'}</div>
               <button
                 type="button"
                 onClick={fetchPostMortem}
-                className="mt-3 px-4 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-100 cursor-pointer"
+                className="mt-3 min-h-[40px] px-4 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-100 cursor-pointer"
               >
                 Retry Post-Mortem
               </button>
             </div>
           ) : (
             <>
-              {/* Root Cause Diagnosis Summary */}
-              <div className="bg-rose-950/25 border border-rose-500/30 rounded-2xl p-3">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-rose-300 mb-1">
-                  Primary Stop-Loss Root Cause
-                </div>
-                <div className="text-sm font-black text-white leading-snug">
-                  {data.primaryRootCause}
-                </div>
-                <div className="grid grid-cols-3 gap-2 mt-2.5 pt-2 border-t border-rose-500/20 font-mono text-[10px]">
-                  <div>
-                    <div className="text-[#94A3B8]">Entry Regime</div>
-                    <div className="font-bold text-white truncate">{data.regimeAtEntry}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#94A3B8]">1H MTF Bias</div>
-                    <div className={`font-bold ${data.mtf1hBias === 'BULLISH' ? 'text-emerald-400' : data.mtf1hBias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
-                      {data.mtf1hBias}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[#94A3B8]">4H HTF Bias</div>
-                    <div className={`font-bold ${data.mtf4hBias === 'BULLISH' ? 'text-emerald-400' : data.mtf4hBias === 'BEARISH' ? 'text-rose-400' : 'text-amber-300'}`}>
-                      {data.mtf4hBias}
-                    </div>
+              {/* Key Trade Level Badges Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono tabular-nums">
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">Entry Zone</div>
+                  <div className="text-xs font-black text-cyan-300 truncate mt-0.5">
+                    {signal.entryRange || `$${formatDynamicPrice(signal.entryPrice)}`}
                   </div>
                 </div>
 
-                {(data.hurstH !== undefined || data.chop14 !== undefined || data.obi !== undefined || data.btcDominancePct !== undefined) && (
-                  <div className="grid grid-cols-4 gap-1.5 mt-2 pt-2 border-t border-rose-500/20 font-mono text-[9px] tabular-nums">
-                    <div>
-                      <div className="text-[#94A3B8]">Hurst H</div>
-                      <div className="font-bold text-slate-200">{data.hurstH !== undefined ? data.hurstH.toFixed(2) : '--'}</div>
-                    </div>
-                    <div>
-                      <div className="text-[#94A3B8]">CHOP(14)</div>
-                      <div className={`font-bold ${data.chop14 !== undefined && data.chop14 > 61.8 ? 'text-rose-300' : 'text-emerald-300'}`}>
-                        {data.chop14 !== undefined ? data.chop14.toFixed(1) : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[#94A3B8]">OBI DOM</div>
-                      <div className="font-bold text-cyan-300">
-                        {data.obi !== null && data.obi !== undefined ? `${data.obi >= 0 ? '+' : ''}${data.obi.toFixed(2)}` : '--'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[#94A3B8]">BTC.D</div>
-                      <div className="font-bold text-amber-300">
-                        {data.btcDominancePct !== null && data.btcDominancePct !== undefined ? `${data.btcDominancePct.toFixed(1)}%` : '--'}
-                      </div>
-                    </div>
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">
+                    {isTpTrade ? `${outcomeCode} Hit Price` : 'TP1 Target'}
                   </div>
-                )}
+                  <div className="text-xs font-black text-emerald-400 truncate mt-0.5">
+                    ${formatDynamicPrice(data.tpHitPrice || highestHitTarget?.price || signal.entryPrice)}
+                  </div>
+                </div>
 
-                {data.entryVsHitAudit && (
-                  <div className="mt-2.5 pt-2 border-t border-rose-500/20 font-mono text-[9px] space-y-1.5">
-                    <div className="flex items-center justify-between text-cyan-300 font-bold uppercase tracking-wider">
-                      <span>Entry vs SL Hit Slice Audit (65 Indicators)</span>
-                      <span>{data.entryVsHitAudit.flippedAtHitCount} Flipped</span>
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">SL Price</div>
+                  <div className="text-xs font-black text-rose-400 truncate mt-0.5">
+                    ${formatDynamicPrice(signal.stopLossPrice)}
+                  </div>
+                </div>
+
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">Time-to-Hit</div>
+                  <div className="text-xs font-black text-white truncate mt-0.5">
+                    {formatDurationMs(data.timeToHitMs)}
+                  </div>
+                </div>
+
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">Max Drawdown (MAE)</div>
+                  <div className="text-xs font-black text-amber-300 truncate mt-0.5">
+                    {data.maePct !== undefined ? `-${data.maePct.toFixed(2)}%` : '—'}
+                    {data.leveragedMaePct !== undefined && signal.leverageNum > 1 && (
+                      <span className="text-[10px] text-slate-400 font-normal"> ({data.leveragedMaePct.toFixed(1)}% {signal.leverageNum}x)</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-2.5">
+                  <div className="text-[10px] text-[#94A3B8] uppercase">True R-Multiple</div>
+                  <div
+                    className={`text-xs font-black truncate mt-0.5 ${
+                      (data.trueRMultiple ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {data.trueRMultiple !== undefined
+                      ? `${data.trueRMultiple >= 0 ? '+' : ''}${data.trueRMultiple.toFixed(2)}R`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Embedded Live TradingView Terminal & EP/Hit Replay Switcher */}
+              <div className="bg-[#080E14] border border-slate-800 rounded-2xl p-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap mb-2.5">
+                  <div className="flex items-center gap-1.5 bg-[#131722] p-1 rounded-xl border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setChartTab('tradingview')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        chartTab === 'tradingview'
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      TradingView Terminal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChartTab('replay')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1 ${
+                        chartTab === 'replay'
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>EP / Hit Replay</span>
+                    </button>
+                  </div>
+
+                  {chartTab === 'replay' ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowOB((v) => !v)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap cursor-pointer ${
+                          showOB
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-[#131722] border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        OB ({data.orderBlocks.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowFVG((v) => !v)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap cursor-pointer ${
+                          showFVG
+                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                            : 'bg-[#131722] border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        FVG ({data.fvgZones.length})
+                      </button>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 bg-[#080E14] rounded-xl p-2 border border-slate-800/80">
-                      <div>
-                        <div className="text-[#94A3B8]">Entry Slice ({data.entryVsHitAudit.entrySliceBars} bars)</div>
-                        <div className="text-white font-bold">
-                          Score {data.entryVsHitAudit.entryMasterScore >= 0 ? '+' : ''}
-                          {data.entryVsHitAudit.entryMasterScore} · {data.entryVsHitAudit.entryRegime}
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-[#94A3B8]">SL Hit Slice ({data.entryVsHitAudit.hitSliceBars} bars)</div>
-                        <div className="text-rose-300 font-bold">
-                          Score {data.entryVsHitAudit.hitMasterScore >= 0 ? '+' : ''}
-                          {data.entryVsHitAudit.hitMasterScore} · {data.entryVsHitAudit.hitRegime}
-                        </div>
-                      </div>
+                  ) : (
+                    <div className="text-[10px] font-mono text-slate-400">
+                      BINANCE:{signal.symbol.toUpperCase()} · {(signal.timeframe || data.interval || '15m').toUpperCase()}
                     </div>
-                    {data.entryVsHitAudit.flippedIndicators.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {data.entryVsHitAudit.flippedIndicators.slice(0, 4).map((fl) => (
-                          <span
-                            key={fl.indicatorId}
-                            className="px-1.5 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-200"
-                          >
-                            {fl.name}: {fl.entrySignal}→{fl.hitSignal}
-                          </span>
-                        ))}
+                  )}
+                </div>
+
+                {chartTab === 'tradingview' ? (
+                  <div className="relative w-full h-[300px] sm:h-[340px] rounded-xl overflow-hidden border border-slate-800/80 bg-[#080E14]">
+                    <div id={tvContainerId} className="w-full h-full" />
+                    {tvLoadError && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#080E14]/95 p-4 text-center">
+                        <AlertTriangle className="w-6 h-6 text-amber-400 mb-2" />
+                        <p className="text-xs text-slate-300 mb-2">{tvLoadError}</p>
+                        <button
+                          type="button"
+                          onClick={() => setChartTab('replay')}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl bg-cyan-500/20 border border-cyan-500/40 text-xs font-bold text-cyan-200 cursor-pointer"
+                        >
+                          Switch to EP / Hit Candle Replay
+                        </button>
                       </div>
                     )}
                   </div>
-                )}
-
-                {data.agent3Summary && (
-                  <div className="mt-2.5 pt-2 border-t border-rose-500/20">
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">
-                        Agent 3 AI Verdict
-                      </span>
-                      {data.llmProvider && (
-                        <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
-                          {data.llmProvider}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-200 leading-relaxed">{data.agent3Summary}</p>
-                  </div>
+                ) : (
+                  <div
+                    ref={chartContainerRef}
+                    className="w-full h-[300px] rounded-xl overflow-hidden border border-slate-800/80"
+                  />
                 )}
               </div>
 
-              {/* Interactive Candlestick Chart + SMC OB & FVG Overlays */}
-              <div className="bg-[#080E14] border border-slate-800 rounded-2xl p-3">
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-white">
-                    <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>EP & SL Candles ({data.interval.toUpperCase()})</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowOB((v) => !v)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        showOB
-                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                          : 'bg-[#131722] border-slate-700 text-slate-400'
+              {/* Verdict & Self-Learning Calibration Banner */}
+              <div
+                className={`border rounded-2xl p-3.5 ${
+                  isSlTrade
+                    ? 'bg-rose-950/20 border-rose-500/30'
+                    : 'bg-emerald-950/20 border-emerald-500/30'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 flex-wrap mb-1.5">
+                  <div>
+                    <div
+                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                        isSlTrade ? 'text-rose-300' : 'text-emerald-300'
                       }`}
                     >
-                      OB ({data.orderBlocks.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowFVG((v) => !v)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                        showFVG
-                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                          : 'bg-[#131722] border-slate-700 text-slate-400'
-                      }`}
-                    >
-                      FVG ({data.fvgZones.length})
-                    </button>
+                      {isSlTrade ? 'Primary Stop-Loss Root Cause' : 'Primary Trade Edge'}
+                    </div>
+                    <div className="text-sm font-black text-white leading-snug mt-0.5">
+                      {data.primaryRootCause}
+                    </div>
                   </div>
+
+                  {data.calibrationSummary && (
+                    <div className="bg-[#080E14] border border-cyan-500/30 rounded-xl px-2.5 py-1.5 text-[10px] font-mono tabular-nums text-cyan-200 flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <span>
+                        Self-Learned: {data.calibrationSummary.adjustedCount} weights ·{' '}
+                        {data.calibrationSummary.downgradedVetoCount} soft-warn ·{' '}
+                        {data.calibrationSummary.auditedTradesTotal} trades logged
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                <div
-                  ref={chartContainerRef}
-                  className="w-full h-[245px] rounded-xl overflow-hidden border border-slate-800/80"
-                />
+                {data.agent3Summary && (
+                  <p className="text-[11px] text-slate-200 leading-relaxed mb-2.5">{data.agent3Summary}</p>
+                )}
 
-                {/* Detected SMC OB & FVG Price Ranges Legend */}
-                {(data.orderBlocks.length > 0 || data.fvgZones.length > 0) && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px] font-mono">
-                    {showOB &&
-                      data.orderBlocks.slice(-2).map((ob, idx) => (
-                        <span
-                          key={`ob-${idx}`}
-                          className={`px-2 py-0.5 rounded-lg border ${
-                            ob.type === 'BULL_OB'
-                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
-                          }`}
-                        >
-                          {ob.type === 'BULL_OB' ? 'Bull OB' : 'Bear OB'}: ${formatDynamicPrice(ob.low)}–${formatDynamicPrice(ob.high)}
-                        </span>
-                      ))}
-                    {showFVG &&
-                      data.fvgZones.slice(-2).map((fvg, idx) => (
-                        <span
-                          key={`fvg-${idx}`}
-                          className={`px-2 py-0.5 rounded-lg border ${
-                            fvg.type === 'BULL_FVG'
-                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-                              : 'bg-violet-500/10 border-violet-500/30 text-violet-300'
-                          }`}
-                        >
-                          {fvg.type === 'BULL_FVG' ? 'Bull FVG' : 'Bear FVG'}: ${formatDynamicPrice(fvg.low)}–${formatDynamicPrice(fvg.high)}
-                        </span>
-                      ))}
+                {data.entryVsHitAudit && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 font-mono text-[10px] tabular-nums">
+                    <div>
+                      <div className="text-[#94A3B8]">Entry Slice</div>
+                      <div className="font-bold text-white">
+                        {data.entryVsHitAudit.entryMasterScore >= 0 ? '+' : ''}
+                        {data.entryVsHitAudit.entryMasterScore} ({data.entryVsHitAudit.entrySliceBars} bars)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#94A3B8]">Hit Slice</div>
+                      <div className={`font-bold ${isTpTrade ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {data.entryVsHitAudit.hitMasterScore >= 0 ? '+' : ''}
+                        {data.entryVsHitAudit.hitMasterScore} ({data.entryVsHitAudit.hitSliceBars} bars)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#94A3B8]">Hurst / CHOP</div>
+                      <div className="font-bold text-slate-200">
+                        H={data.hurstH?.toFixed(2) ?? '--'} · CHOP={data.chop14?.toFixed(1) ?? '--'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[#94A3B8]">MTF 1H / 4H</div>
+                      <div className="font-bold text-slate-200">
+                        {data.mtf1hBias} / {data.mtf4hBias}
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Misleading Indicators & 1-Click Fixes */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-white">
-                    <Activity className="w-4 h-4 text-amber-400" />
-                    <span>Misleading Indicators at Entry</span>
+              {/* Deep 65-Indicator Audit: Wrong vs Succeeded Tabs + Category Filter + Search */}
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAuditSection('failed')}
+                    className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                      auditSection === 'failed'
+                        ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
+                        : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span className="truncate">Wrong / Misleading ({failedList.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAuditSection('succeeded')}
+                    className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                      auditSection === 'succeeded'
+                        ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
+                        : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="truncate">Accurate / Winning ({succeededList.length})</span>
+                  </button>
+                </div>
+
+                {/* Search + Category Filter Strip */}
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search indicator name, root cause, or score..."
+                      className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-[#0F1821] border border-slate-800 focus:border-cyan-500/60 text-xs text-white placeholder:text-slate-500 outline-none"
+                    />
                   </div>
-                  <span className="text-[10px] font-mono text-[#94A3B8]">Z-Score & Optimization</span>
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {AUDIT_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCategoryFilter(cat)}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-bold border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          categoryFilter === cat
+                            ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                            : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {applyError && (
@@ -680,83 +1112,170 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                   </div>
                 )}
 
-                {data.misleadingIndicators.map((ind) => {
-                  const isApplied = Boolean(appliedIds[ind.indicatorId]);
-                  const isApplying = applyingId === ind.indicatorId;
-                  return (
-                    <div
-                      key={ind.indicatorId}
-                      className="bg-[#131722] border border-slate-800 rounded-2xl p-3 space-y-2"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-bold text-white">{ind.name}</span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                              {ind.cluster}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-mono text-[#94A3B8] mt-0.5">
-                            Signal at Entry: <span className="text-amber-300 font-bold">{ind.signalAtEntry}</span>
-                          </div>
-                        </div>
+                {filteredIndicators.length === 0 ? (
+                  <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-5 text-center text-xs text-[#94A3B8]">
+                    No indicators match the current filter criteria.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredIndicators.map((ind) => {
+                      const isExpanded = Boolean(expandedIds[ind.indicatorId]);
+                      const isApplied = Boolean(appliedIds[ind.indicatorId]);
+                      const isApplying = applyingId === ind.indicatorId;
+                      const cal = ind.learnedCalibration;
+                      const isDowngradedVeto = cal?.vetoMode === 'SOFT_WARNING' || cal?.adjustmentLabel.includes('Soft-Warning');
+                      const isWeightReduced = cal && cal.weightAfter < cal.weightBefore - 0.01;
+                      const isBoosted = cal && cal.weightAfter > cal.weightBefore + 0.01;
 
-                        <div className="text-right shrink-0">
-                          <div className="text-[9px] text-[#94A3B8] font-mono uppercase">Entry Z-Score</div>
-                          <div
-                            className={`text-xs font-black font-mono tabular-nums ${
-                              ind.zScoreAtEntry >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {ind.zScoreAtEntry >= 0 ? '+' : ''}
-                            {ind.zScoreAtEntry.toFixed(2)}σ
-                          </div>
-                        </div>
-                      </div>
-
-                      <p className="text-[11px] text-slate-300 leading-relaxed">{ind.reason}</p>
-
-                      <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between gap-2.5">
-                        <div className="min-w-0">
-                          <div className="text-[9px] font-bold uppercase tracking-wider text-cyan-400">
-                            Suggested Fix
-                          </div>
-                          <div className="text-[11px] text-slate-200 leading-snug mt-0.5">
-                            {ind.suggestion}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={isApplied || isApplying}
-                          onClick={() => handleApplyFix(ind)}
-                          className={`px-2.5 py-2 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border transition-all cursor-pointer ${
-                            isApplied
-                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 cursor-default'
-                              : 'bg-cyan-500 hover:bg-cyan-400 border-cyan-400 text-slate-950 font-black'
-                          } disabled:opacity-80`}
+                      return (
+                        <div
+                          key={`${auditSection}-${ind.indicatorId}`}
+                          className={`bg-[#131722] border rounded-2xl p-3 space-y-2 transition-colors ${
+                            auditSection === 'failed'
+                              ? 'border-rose-500/25'
+                              : 'border-emerald-500/25'
+                          }`}
                         >
-                          {isApplying ? (
-                            <>
-                              <RefreshCw className="w-3 h-3 animate-spin" />
-                              <span>Applying...</span>
-                            </>
-                          ) : isApplied ? (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Fix Applied</span>
-                            </>
-                          ) : (
-                            <>
-                              <Wrench className="w-3 h-3" />
-                              <span>1-Click Apply Fix</span>
-                            </>
+                          {/* Top Row */}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedIds((prev) => ({
+                                ...prev,
+                                [ind.indicatorId]: !prev[ind.indicatorId]
+                              }))
+                            }
+                            className="w-full text-left flex items-start justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-white">{ind.name}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
+                                  {ind.category}
+                                </span>
+                                {ind.failureMode && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono">
+                                    {ind.failureMode.replace('_', ' ')}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="text-[10px] font-mono text-[#94A3B8] mt-1 flex items-center gap-2 flex-wrap">
+                                <span>
+                                  Entry:{' '}
+                                  <strong className={auditSection === 'failed' ? 'text-amber-300' : 'text-emerald-300'}>
+                                    {ind.entrySignal}
+                                  </strong>{' '}
+                                  ({ind.entryScore >= 0 ? '+' : ''}
+                                  {ind.entryScore.toFixed(2)}σ)
+                                </span>
+                                <span>→</span>
+                                <span>
+                                  Hit: <strong className="text-slate-200">{ind.hitSignal}</strong> ({ind.hitScore >= 0 ? '+' : ''}
+                                  {ind.hitScore.toFixed(2)}σ)
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {cal && (
+                                <div className="text-right font-mono tabular-nums">
+                                  <div className="text-[9px] text-[#94A3B8]">Rolling WR</div>
+                                  <div
+                                    className={`text-xs font-black ${
+                                      cal.rollingWinRatePct >= 55
+                                        ? 'text-emerald-400'
+                                        : cal.rollingWinRatePct < 45
+                                        ? 'text-rose-400'
+                                        : 'text-amber-300'
+                                    }`}
+                                  >
+                                    {cal.rollingWinRatePct}%
+                                  </div>
+                                </div>
+                              )}
+                              {isExpanded ? (
+                                <ChevronUp className="w-4 h-4 text-slate-400" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 text-slate-400" />
+                              )}
+                            </div>
+                          </button>
+
+                          {/* Self-Learned Weight Adjustment Badge */}
+                          {cal && (
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-800/60">
+                              <span
+                                className={`inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
+                                  isDowngradedVeto
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    : isWeightReduced
+                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-200'
+                                    : isBoosted
+                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                    : 'bg-slate-800/90 border-slate-700 text-slate-300'
+                                }`}
+                              >
+                                <Activity className="w-3 h-3 shrink-0" />
+                                <span>Self-Learned: {cal.adjustmentLabel}</span>
+                              </span>
+
+                              <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                Samples: {cal.samples}/20
+                                {cal.falseVetoRatePct > 0 ? ` · False-Veto: ${cal.falseVetoRatePct}%` : ''}
+                              </span>
+                            </div>
                           )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+
+                          {/* Expandable Root-Cause Explanation & Manual Override */}
+                          {isExpanded && (
+                            <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5 space-y-2">
+                              <p className="text-[11px] text-slate-200 leading-relaxed">{ind.explanation}</p>
+                              <div className="text-[10px] font-mono text-slate-400">
+                                Raw Reading: {ind.note}
+                              </div>
+
+                              {auditSection === 'failed' && (
+                                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+                                  <span className="text-[10px] text-cyan-300 font-mono">
+                                    Vote Weight: {ind.currentVoteWeight ?? 3}x → {ind.recommendedVoteWeight ?? 2}x
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={isApplied || isApplying}
+                                    onClick={() => handleApplyFix(ind)}
+                                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border transition-all cursor-pointer ${
+                                      isApplied
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 cursor-default'
+                                        : 'bg-cyan-500 hover:bg-cyan-400 border-cyan-400 text-slate-950 font-black'
+                                    } disabled:opacity-80`}
+                                  >
+                                    {isApplying ? (
+                                      <>
+                                        <RefreshCw className="w-3 h-3 animate-spin" />
+                                        <span>Syncing...</span>
+                                      </>
+                                    ) : isApplied ? (
+                                      <>
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                        <span>Synced</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Wrench className="w-3 h-3" />
+                                        <span>Lock Adjustment</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </>
           )}

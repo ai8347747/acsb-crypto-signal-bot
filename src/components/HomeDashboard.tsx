@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, History,
-  Activity, Search, Send, TrendingUp, TrendingDown, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders
+  Activity, Search, Send, TrendingUp, TrendingDown, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight, Filter
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -40,6 +40,8 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     getPriceData,
     refetchNow,
     syncedSignals,
+    allTpHitSignals,
+    allSlHitSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     setPortfolioFilter,
@@ -280,15 +282,66 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           </div>
         )}
 
-        {/* Today 10%+ Profit / Loss Clickable Counters */}
+        {/* TP (Wins) & SL (Losses) Interactive Click-to-Filter Cards */}
         <div className="grid grid-cols-2 gap-2.5 mt-3.5 pt-3.5 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              setPortfolioFilter('tp');
+              setCurrentScreen('portfolio');
+            }}
+            className="min-h-[44px] bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/35 hover:border-emerald-400/70 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                <Award className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>TP (Wins)</span>
+              </span>
+              <span className="flex items-center gap-0.5 text-[10px] text-emerald-400">
+                <Filter className="w-3 h-3" />
+                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+              </span>
+            </div>
+            <div className="text-xl font-black text-emerald-400 font-mono tabular-nums leading-tight">
+              {allTpHitSignals.length} {allTpHitSignals.length === 1 ? 'Trade' : 'Trades'}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Filter TP Hit in Portfolio →</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPortfolioFilter('sl');
+              setCurrentScreen('portfolio');
+            }}
+            className="min-h-[44px] bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/35 hover:border-rose-400/70 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+          >
+            <div className="flex items-center justify-between mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
+                <Activity className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span>SL (Losses)</span>
+              </span>
+              <span className="flex items-center gap-0.5 text-[10px] text-rose-400">
+                <Filter className="w-3 h-3" />
+                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+              </span>
+            </div>
+            <div className="text-xl font-black text-rose-400 font-mono tabular-nums leading-tight">
+              {allSlHitSignals.length} {allSlHitSignals.length === 1 ? 'Trade' : 'Trades'}
+            </div>
+            <div className="text-[10px] text-slate-400 mt-0.5">Filter SL Hit in Portfolio →</div>
+          </button>
+        </div>
+
+        {/* Today 10%+ Profit / Loss Clickable Counters */}
+        <div className="grid grid-cols-2 gap-2.5 mt-2.5">
           <button
             type="button"
             onClick={() => {
               setPortfolioFilter('profit10');
               setCurrentScreen('portfolio');
             }}
-            className="bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 hover:border-emerald-400/60 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+            className="min-h-[44px] bg-[#0B121A] hover:bg-emerald-500/10 border border-slate-800 hover:border-emerald-400/50 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
           >
             <div className="flex items-center justify-between mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
@@ -297,7 +350,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
               </span>
               <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
             </div>
-            <div className="text-lg font-black text-emerald-400 font-mono leading-tight">
+            <div className="text-lg font-black text-emerald-400 font-mono tabular-nums leading-tight">
               {todayProfit10Signals.length} {todayProfit10Signals.length === 1 ? 'Coin' : 'Coins'}
             </div>
             <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
@@ -309,7 +362,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
               setPortfolioFilter('loss10');
               setCurrentScreen('portfolio');
             }}
-            className="bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/30 hover:border-rose-400/60 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
+            className="min-h-[44px] bg-[#0B121A] hover:bg-rose-500/10 border border-slate-800 hover:border-rose-400/50 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
           >
             <div className="flex items-center justify-between mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
@@ -318,7 +371,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
               </span>
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
             </div>
-            <div className="text-lg font-black text-rose-400 font-mono leading-tight">
+            <div className="text-lg font-black text-rose-400 font-mono tabular-nums leading-tight">
               {todayLoss10Signals.length} {todayLoss10Signals.length === 1 ? 'Coin' : 'Coins'}
             </div>
             <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
