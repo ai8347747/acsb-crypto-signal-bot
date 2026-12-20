@@ -7,16 +7,35 @@ import {
   type StrategyEvaluationResult,
   type EntryTimeframe,
   type SignalDirection,
+  type HtfAlignmentMode,
   type PillarBreakdown
 } from '../src/engine/acsbStrategyEngine';
+import { postMortemAll65, type QuantCandleBar } from '../src/engine/quant65Engine';
+import {
+  ConfluenceStateStore,
+  recordTradeCalibration,
+  getCalibrationMaps
+} from './stateStore';
 import {
   ResilientExchangeClient,
   DEFAULT_LIQUID_PERP_SYMBOLS
 } from './exchangeClient';
+import { appendPermanentSignal, appendPermanentTrade } from '../permanentLog.js';
+import {
+  buildNewSignalTelegramMessage,
+  buildFollowUpTelegramMessage
+} from '../telegramDeepLinks.js';
 
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.json');
+const SIGNALS_STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'signals-state.json');
 const PAPER_NOTIONAL_USD = 100;
+const UNIVERSE_REFRESH_MS = 6 * 3_600_000;
+const MIN_DISCOVERY_VOLUME_USD = 15_000_000;
+const MAX_DISCOVERY_PAIRS = 70;
+const BATCH_CONCURRENCY = 5;
+const BATCH_DELAY_MS = 120;
+const DEFAULT_PYTHON_FASTAPI_URL = 'https://acsb-crypto-signal-bot.onrender.com';
 
 export type ForwardTradeStatus = 'ACTIVE' | 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT';
 
@@ -58,9 +77,18 @@ export interface ForwardTestTrade {
   openedAt: number;
   closedAt: number | null;
   updatedAt: number;
+  telegramMessageId?: number | null;
+  originalStopLoss?: number;
+  breakevenActive?: boolean;
+  newAlertSent?: boolean;
+  tp1AlertSent?: boolean;
+  tp2AlertSent?: boolean;
+  beAlertSent?: boolean;
+  slAlertSent?: boolean;
 }
 
 export interface ScannerConfigState {
+  scanSymbolsMode: 'ALL' | 'CUSTOM';
   symbols: string[];
   entryTimeframe: EntryTimeframe;
   scanIntervalMs: number;
@@ -70,6 +98,8 @@ export interface ScannerConfigState {
   minConfluenceScore: number;
   minRiskReward: number;
   minAdx: number;
+  volumeSpikeMultiplier: number;
+  htfAlignmentMode: HtfAlignmentMode;
   heartbeatIntervalMs: number;
   roundTripFeePct: number;
 }
@@ -93,7 +123,76 @@ export interface CoinScanVerdict {
   cooldownRemainingMs: number;
   statusLabel: string;
   blockReasons: string[];
+  missingCriteria: string[];
   evaluatedAt: number;
+}
+
+export interface NearMissSummary {
+  symbol: string;
+  pair: string;
+  direction: SignalDirection | null;
+  confluenceScore: number;
+  minConfluenceScore: number;
+  missingScore: number;
+  adx14: number;
+  volumeRatio: number;
+  rrRatio: number;
+  htf1hBias: string;
+  htf4hBias: string;
+  missingCriteria: string[];
+  blockReasons: string[];
+}
+
+export interface TelegramDiagnosticsStatus {
+  configured: boolean;
+  tokenPresent: boolean;
+  chatIdPresent: boolean;
+  adminChatIdPresent: boolean;
+  lastSuccessAt: number | null;
+  lastAttemptAt: number | null;
+  lastStatusCode: number | null;
+  lastMessageId: number | null;
+  lastError: string | null;
+}
+
+export interface ScanFunnelDiagnostics {
+  cycleNumber: number;
+  startedAt: number | null;
+  completedAt: number | null;
+  durationMs: number | null;
+  totalPairsLoaded: number;
+  pairsFetchedOk: number;
+  pairsFetchFailed: number;
+  fetchErrors: Array<{ symbol: string; error: string }>;
+  rejectedHtf: number;
+  rejectedAdx: number;
+  rejectedVolumeVwap: number;
+  rejectedConfluence: number;
+  rejectedRr: number;
+  rejectedCooldown: number;
+  rejectedMaxActiveCap: number;
+  rejectedRrCooldownCap: number;
+  passedCandidates: number;
+  totalSignalsEmitted: number;
+  cumulativeSignalsEmitted: number;
+  topNearMisses: NearMissSummary[];
+  discovery: {
+    mode: 'ALL' | 'CUSTOM';
+    source: string;
+    pairCount: number;
+    totalEligible: number;
+    minVolumeUsd: number;
+    lastRefreshedAt: number | null;
+    error: string | null;
+  };
+  quantEngine: {
+    mode: 'PYTHON_HYBRID_WITH_TS_BACKUP';
+    pythonUrl: string;
+    lastPythonOk: boolean;
+    lastPythonError: string | null;
+    lastLatencyMs: number | null;
+  };
+  telegramStatus: TelegramDiagnosticsStatus;
 }
 
 export interface IndicatorPerformanceRow {
@@ -114,11 +213,27 @@ export interface StrategyPillarPerformanceRow {
   trades: number;
 }
 
+export interface PersistedScannerOverrides {
+  scanSymbolsMode?: 'ALL' | 'CUSTOM';
+  customSymbols?: string[];
+  entryTimeframe?: EntryTimeframe;
+  scanIntervalMs?: number;
+  coinCooldownHours?: number;
+  maxActiveSignals?: number;
+  minConfluenceScore?: number;
+  minRiskReward?: number;
+  minAdx?: number;
+  volumeSpikeMultiplier?: number;
+  htfAlignmentMode?: HtfAlignmentMode;
+}
+
 export interface ForwardTestPersistedState {
   activeTrades: ForwardTestTrade[];
   closedTrades: ForwardTestTrade[];
-  cooldowns: Record<string, number>; // symbol -> expiresAtMs
+  cooldowns: Record<string, number>;
   latestVerdicts: Record<string, CoinScanVerdict>;
+  savedConfig?: PersistedScannerOverrides;
+  latestDiagnostics?: ScanFunnelDiagnostics;
   stats: {
     startedAt: number;
     scanCycles: number;
@@ -134,10 +249,43 @@ export interface ForwardTestPersistedState {
   updatedAt: number;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseBoolEnv(raw: string | undefined, defaultVal: boolean): boolean {
+  if (raw === undefined || raw === null) return defaultVal;
+  const val = String(raw).trim().toLowerCase();
+  if (!val) return defaultVal;
+  if (['false', '0', 'no', 'off', 'disabled'].includes(val)) return false;
+  if (['true', '1', 'yes', 'on', 'enabled'].includes(val)) return true;
+  return defaultVal;
+}
+
+export function isEmbeddedScannerEnabled(): boolean {
+  return parseBoolEnv(process.env.ENABLE_EMBEDDED_SCANNER, true);
+}
+
+function resolvePythonUrl(): string {
+  const raw = (process.env.PYTHON_FASTAPI_URL || '').trim();
+  if (!raw || raw.includes('[') || raw.includes(']') || raw.includes('PYTHON_FASTAPI_URL=')) {
+    return DEFAULT_PYTHON_FASTAPI_URL;
+  }
+  return raw.replace(/\/+$/, '');
+}
+
 function formatPrice(p: number): string {
   if (!Number.isFinite(p) || p <= 0) return '0.00';
   if (p >= 1000) return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (p >= 1) return p.toFixed(3);
+  if (p >= 0.01) return p.toFixed(5);
+  return p.toFixed(7);
+}
+
+function formatDynamicFixed(p: number): string {
+  if (!Number.isFinite(p) || p <= 0) return '0.00';
+  if (p >= 100) return p.toFixed(2);
+  if (p >= 1) return p.toFixed(4);
   if (p >= 0.01) return p.toFixed(5);
   return p.toFixed(7);
 }
@@ -167,7 +315,6 @@ function pctMove(direction: SignalDirection, entry: number, exitPrice: number): 
 }
 
 function computeForwardTradeGrossPct(trade: ForwardTestTrade, currentPrice: number): number {
-  // Forward-Test staged exit accounting: TP1 (33%), TP2 (33%), TP3 (34%)
   let realized = 0;
   let remainingWeight = 1.0;
 
@@ -194,43 +341,120 @@ function computeForwardTradeGrossPct(trade: ForwardTestTrade, currentPrice: numb
 
 export class AcsbScannerService {
   private readonly exchange = new ResilientExchangeClient();
+  private readonly portfolioStore = new ConfluenceStateStore();
   private db: Firestore | null = null;
   private config: ScannerConfigState;
   private state: ForwardTestPersistedState;
+  private diagnostics: ScanFunnelDiagnostics;
   private running = false;
   private scanInFlight = false;
+  private activeScanPromise: Promise<{
+    scanned: number;
+    emitted: number;
+    activeCount: number;
+    durationMs: number;
+    diagnostics: ScanFunnelDiagnostics;
+  }> | null = null;
   private priceMonitorInFlight = false;
   private scanTimer: NodeJS.Timeout | null = null;
   private priceTimer: NodeJS.Timeout | null = null;
   private startedAtMs = Date.now();
   private lastAdminAlertByKey = new Map<string, number>();
   private initialized = false;
+  private lastDiscoveryAt = 0;
 
   constructor() {
     const rawSymbols = (process.env.SCAN_SYMBOLS || '').trim();
-    const symbols = rawSymbols
-      ? rawSymbols.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
-      : [...DEFAULT_LIQUID_PERP_SYMBOLS];
+    const upperRaw = rawSymbols.toUpperCase();
+    const isAllMode = !rawSymbols || upperRaw === 'ALL' || upperRaw === 'AUTO';
+    const initialSymbols = isAllMode
+      ? [...DEFAULT_LIQUID_PERP_SYMBOLS]
+      : rawSymbols
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => s && s !== 'ALL' && s !== 'AUTO');
 
     const tfRaw = (process.env.ENTRY_TIMEFRAME || '15m').trim();
     const entryTimeframe: EntryTimeframe = tfRaw === '5m' ? '5m' : '15m';
 
+    const htfRaw = (process.env.HTF_ALIGNMENT_MODE || 'SOFT').trim().toUpperCase();
+    const htfAlignmentMode: HtfAlignmentMode = htfRaw === 'STRICT' ? 'STRICT' : 'SOFT';
+
     this.config = {
-      symbols,
+      scanSymbolsMode: isAllMode ? 'ALL' : 'CUSTOM',
+      symbols: initialSymbols.length > 0 ? initialSymbols : [...DEFAULT_LIQUID_PERP_SYMBOLS],
       entryTimeframe,
       scanIntervalMs: Math.max(15_000, Number(process.env.SCAN_INTERVAL_MS || 60_000)),
       priceMonitorIntervalMs: Math.max(5_000, Number(process.env.PRICE_MONITOR_INTERVAL_MS || 15_000)),
-      coinCooldownMs: Math.max(60_000, Number(process.env.COIN_COOLDOWN_HOURS || 4) * 3_600_000),
-      maxActiveSignals: Math.max(1, Math.min(20, Number(process.env.MAX_ACTIVE_SIGNALS || 5))),
-      minConfluenceScore: Math.max(50, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 75))),
-      minRiskReward: Math.max(1.2, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 2.0))),
-      minAdx: 20,
+      coinCooldownMs: Math.max(60_000, Number(process.env.COIN_COOLDOWN_HOURS || 3) * 3_600_000),
+      maxActiveSignals: Math.max(1, Math.min(20, Number(process.env.MAX_ACTIVE_SIGNALS || 6))),
+      minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 62))),
+      minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 1.6))),
+      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 18))),
+      volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 1.15))),
+      htfAlignmentMode,
       heartbeatIntervalMs: Math.max(300_000, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 6) * 3_600_000),
       roundTripFeePct: Math.max(0, Math.min(1, Number(process.env.ROUND_TRIP_FEE_PCT || 0.1)))
     };
 
     this.state = this.createEmptyState();
+    this.diagnostics = this.createEmptyDiagnostics();
     this.initFirebaseAdmin();
+  }
+
+  private createEmptyDiagnostics(): ScanFunnelDiagnostics {
+    const tokenPresent = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+    const chatIdPresent = Boolean((process.env.TELEGRAM_CHAT_ID || '').trim());
+    const adminChatIdPresent = Boolean((process.env.TELEGRAM_ADMIN_CHAT_ID || '').trim());
+    return {
+      cycleNumber: 0,
+      startedAt: null,
+      completedAt: null,
+      durationMs: null,
+      totalPairsLoaded: this.config.symbols.length,
+      pairsFetchedOk: 0,
+      pairsFetchFailed: 0,
+      fetchErrors: [],
+      rejectedHtf: 0,
+      rejectedAdx: 0,
+      rejectedVolumeVwap: 0,
+      rejectedConfluence: 0,
+      rejectedRr: 0,
+      rejectedCooldown: 0,
+      rejectedMaxActiveCap: 0,
+      rejectedRrCooldownCap: 0,
+      passedCandidates: 0,
+      totalSignalsEmitted: 0,
+      cumulativeSignalsEmitted: 0,
+      topNearMisses: [],
+      discovery: {
+        mode: this.config.scanSymbolsMode,
+        source: this.config.scanSymbolsMode === 'ALL' ? 'pending-discovery' : 'custom-env',
+        pairCount: this.config.symbols.length,
+        totalEligible: this.config.symbols.length,
+        minVolumeUsd: MIN_DISCOVERY_VOLUME_USD,
+        lastRefreshedAt: null,
+        error: null
+      },
+      quantEngine: {
+        mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
+        pythonUrl: resolvePythonUrl(),
+        lastPythonOk: false,
+        lastPythonError: null,
+        lastLatencyMs: null
+      },
+      telegramStatus: {
+        configured: tokenPresent && chatIdPresent,
+        tokenPresent,
+        chatIdPresent,
+        adminChatIdPresent,
+        lastSuccessAt: null,
+        lastAttemptAt: null,
+        lastStatusCode: null,
+        lastMessageId: null,
+        lastError: null
+      }
+    };
   }
 
   private createEmptyState(): ForwardTestPersistedState {
@@ -282,10 +506,101 @@ export class AcsbScannerService {
     }
   }
 
+  private applyPersistedConfigOverrides(saved?: PersistedScannerOverrides): void {
+    if (!saved) return;
+    if (saved.scanSymbolsMode === 'ALL' || saved.scanSymbolsMode === 'CUSTOM') {
+      this.config.scanSymbolsMode = saved.scanSymbolsMode;
+    }
+    if (
+      saved.scanSymbolsMode === 'CUSTOM' &&
+      Array.isArray(saved.customSymbols) &&
+      saved.customSymbols.length > 0
+    ) {
+      this.config.symbols = saved.customSymbols
+        .map((s) => String(s).trim().toUpperCase())
+        .filter((s) => s && s !== 'ALL');
+    }
+    if (saved.entryTimeframe === '5m' || saved.entryTimeframe === '15m') {
+      this.config.entryTimeframe = saved.entryTimeframe;
+    }
+    if (Number.isFinite(saved.scanIntervalMs)) {
+      this.config.scanIntervalMs = Math.max(15_000, Math.min(3_600_000, Number(saved.scanIntervalMs)));
+    }
+    if (Number.isFinite(saved.coinCooldownHours)) {
+      this.config.coinCooldownMs = Math.max(60_000, Math.min(48 * 3_600_000, Number(saved.coinCooldownHours) * 3_600_000));
+    }
+    if (Number.isFinite(saved.maxActiveSignals)) {
+      this.config.maxActiveSignals = Math.max(1, Math.min(20, Math.round(Number(saved.maxActiveSignals))));
+    }
+    if (Number.isFinite(saved.minConfluenceScore)) {
+      this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(saved.minConfluenceScore))));
+    }
+    if (Number.isFinite(saved.minRiskReward)) {
+      this.config.minRiskReward = Math.max(1.1, Math.min(6.0, Number(saved.minRiskReward)));
+    }
+    if (Number.isFinite(saved.minAdx)) {
+      this.config.minAdx = Math.max(8, Math.min(45, Number(saved.minAdx)));
+    }
+    if (Number.isFinite(saved.volumeSpikeMultiplier)) {
+      this.config.volumeSpikeMultiplier = Math.max(0.5, Math.min(5.0, Number(saved.volumeSpikeMultiplier)));
+    }
+    if (saved.htfAlignmentMode === 'STRICT' || saved.htfAlignmentMode === 'SOFT') {
+      this.config.htfAlignmentMode = saved.htfAlignmentMode;
+    }
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
     await this.loadState();
+    await this.refreshUniverseIfNeeded(true);
+  }
+
+  private async refreshUniverseIfNeeded(force = false): Promise<void> {
+    if (this.config.scanSymbolsMode !== 'ALL') {
+      this.diagnostics.discovery = {
+        mode: 'CUSTOM',
+        source: 'custom-config',
+        pairCount: this.config.symbols.length,
+        totalEligible: this.config.symbols.length,
+        minVolumeUsd: MIN_DISCOVERY_VOLUME_USD,
+        lastRefreshedAt: this.lastDiscoveryAt || Date.now(),
+        error: null
+      };
+      return;
+    }
+
+    const now = Date.now();
+    if (!force && this.lastDiscoveryAt > 0 && now - this.lastDiscoveryAt < UNIVERSE_REFRESH_MS) {
+      return;
+    }
+
+    try {
+      const discovered = await this.exchange.fetchTopLiquidUsdtPerps(
+        MIN_DISCOVERY_VOLUME_USD,
+        MAX_DISCOVERY_PAIRS
+      );
+      if (discovered.symbols.length > 0) {
+        this.config.symbols = discovered.symbols;
+        this.lastDiscoveryAt = discovered.fetchedAt;
+        this.diagnostics.discovery = {
+          mode: 'ALL',
+          source: discovered.source,
+          pairCount: discovered.symbols.length,
+          totalEligible: discovered.totalEligible,
+          minVolumeUsd: discovered.minVolumeUsd,
+          lastRefreshedAt: discovered.fetchedAt,
+          error: discovered.error
+        };
+        this.diagnostics.totalPairsLoaded = discovered.symbols.length;
+        console.log(
+          `[ScannerService] Auto-discovered ${discovered.symbols.length}/${discovered.totalEligible} liquid USDT Perp pairs (>=$15M 24h vol) via ${discovered.source}.`
+        );
+      }
+    } catch (err: any) {
+      this.diagnostics.discovery.error = err?.message || 'Universe discovery failed';
+      console.warn('[ScannerService] Auto-discovery error, retaining previous list:', this.diagnostics.discovery.error);
+    }
   }
 
   private async loadState(): Promise<void> {
@@ -313,23 +628,43 @@ export class AcsbScannerService {
 
     if (loaded) {
       const base = this.createEmptyState();
+      this.applyPersistedConfigOverrides(loaded.savedConfig);
+      const loadedStats: Partial<ForwardTestPersistedState['stats']> = loaded.stats || {};
+      const isLegacyAllError =
+        loadedStats.lastErrorMessage === 'Failed to fetch live prices from all exchange mirrors';
       this.state = {
         activeTrades: Array.isArray(loaded.activeTrades) ? loaded.activeTrades : [],
         closedTrades: Array.isArray(loaded.closedTrades) ? loaded.closedTrades : [],
         cooldowns: loaded.cooldowns && typeof loaded.cooldowns === 'object' ? loaded.cooldowns : {},
         latestVerdicts: loaded.latestVerdicts && typeof loaded.latestVerdicts === 'object' ? loaded.latestVerdicts : {},
+        savedConfig: loaded.savedConfig,
+        latestDiagnostics: loaded.latestDiagnostics,
         stats: {
           ...base.stats,
-          ...(loaded.stats || {}),
+          ...loadedStats,
+          errorCount: isLegacyAllError ? 0 : Number(loadedStats.errorCount || 0),
+          lastErrorMessage: isLegacyAllError ? null : loadedStats.lastErrorMessage || null,
+          lastErrorAt: isLegacyAllError ? null : loadedStats.lastErrorAt || null,
           startedAt: this.startedAtMs
         },
         updatedAt: loaded.updatedAt || Date.now()
       };
+      if (loaded.latestDiagnostics) {
+        this.diagnostics = {
+          ...this.createEmptyDiagnostics(),
+          ...loaded.latestDiagnostics,
+          telegramStatus: {
+            ...this.createEmptyDiagnostics().telegramStatus,
+            ...(loaded.latestDiagnostics.telegramStatus || {})
+          }
+        };
+      }
     }
   }
 
   private async saveState(): Promise<void> {
     this.state.updatedAt = Date.now();
+    this.state.latestDiagnostics = this.diagnostics;
     try {
       await fs.mkdir(path.dirname(STATE_FILE_PATH), { recursive: true });
       await fs.writeFile(STATE_FILE_PATH, JSON.stringify(this.state, null, 2), 'utf8');
@@ -355,35 +690,403 @@ export class AcsbScannerService {
     }
   }
 
-  private async sendTelegram(html: string, options?: { adminOnly?: boolean; silent?: boolean }): Promise<boolean> {
+  private async syncEmittedSignalToSignalsState(trade: ForwardTestTrade): Promise<void> {
+    try {
+      let existingJson: any = { version: 1, lastRunAt: new Date().toISOString(), activeSignals: [], historySignals: [] };
+      try {
+        const raw = await fs.readFile(SIGNALS_STATE_FILE_PATH, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          existingJson = parsed;
+        }
+      } catch {
+        // Create fresh container if missing
+      }
+
+      const activeList: any[] = Array.isArray(existingJson.activeSignals) ? existingJson.activeSignals : [];
+      if (activeList.some((s) => String(s?.symbol || '').toUpperCase() === trade.symbol && !s?.stoppedOut)) {
+        return;
+      }
+
+      const signalRecord = {
+        id: trade.id,
+        symbol: trade.symbol,
+        pair: trade.pair,
+        direction: trade.direction,
+        leverageNum: 20,
+        leverageLabel: 'Cross 20x',
+        entryPrice: trade.entryPrice,
+        entryRange: `${formatDynamicFixed(trade.entryLow)} - ${formatDynamicFixed(trade.entryHigh)}`,
+        stopLossPrice: trade.stopLoss,
+        stopLossFormatted: formatDynamicFixed(trade.stopLoss),
+        stopLossDetail: `(-${((Math.abs(trade.entryPrice - trade.stopLoss) / Math.max(1e-9, trade.entryPrice)) * 100).toFixed(2)}%)`,
+        targets: [
+          {
+            level: 1,
+            label: 'TP1',
+            price: trade.tp1,
+            priceFormatted: formatDynamicFixed(trade.tp1),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp1) * 20).toFixed(2)),
+            hit: false
+          },
+          {
+            level: 2,
+            label: 'TP2',
+            price: trade.tp2,
+            priceFormatted: formatDynamicFixed(trade.tp2),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp2) * 20).toFixed(2)),
+            hit: false
+          },
+          {
+            level: 3,
+            label: 'TP3',
+            price: trade.tp3,
+            priceFormatted: formatDynamicFixed(trade.tp3),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp3) * 20).toFixed(2)),
+            hit: false
+          }
+        ],
+        margin: 100,
+        marginLabel: '$100 Margin',
+        positionSizeLabel: '$2,000 Notional',
+        riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+        score: trade.confluenceScore,
+        analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
+        reasonBreakdown: trade.reasoning,
+        exchange: 'Binance Futures',
+        timeframe: trade.timeframe,
+        createdAtMs: trade.openedAt,
+        trackingStartedAtMs: trade.openedAt,
+        highestPriceSinceSignal: trade.entryPrice,
+        lowestPriceSinceSignal: trade.entryPrice,
+        status: 'ACTIVE',
+        entryHit: true,
+        entryHitAtMs: trade.openedAt,
+        highestTpHit: 0,
+        stoppedOut: false,
+        anchoredToLive: true,
+        source: 'GITHUB_BOT',
+        telegramMessageId: trade.telegramMessageId ?? null,
+        breakevenActive: Boolean(trade.breakevenActive),
+        newAlertSent: Boolean(trade.newAlertSent),
+        tp1AlertSent: Boolean(trade.tp1AlertSent),
+        tp2AlertSent: Boolean(trade.tp2AlertSent),
+        beAlertSent: Boolean(trade.beAlertSent),
+        slAlertSent: Boolean(trade.slAlertSent),
+        entryTelegramSent: Boolean(trade.newAlertSent),
+        slTelegramSent: Boolean(trade.slAlertSent)
+      };
+
+      // Append-only: never truncate historical activeSignals
+      existingJson.activeSignals = [signalRecord, ...activeList];
+      existingJson.lastRunAt = new Date().toISOString();
+      await fs.mkdir(path.dirname(SIGNALS_STATE_FILE_PATH), { recursive: true });
+      await fs.writeFile(SIGNALS_STATE_FILE_PATH, JSON.stringify(existingJson, null, 2), 'utf8');
+      await appendPermanentSignal(signalRecord, 'SCANNER_SIGNAL_GENERATED');
+      await appendPermanentTrade({ ...signalRecord, isClosedHistory: false }, 'SCANNER_TRADE_OPENED');
+    } catch (err: any) {
+      console.warn('[ScannerService] Failed syncing signal to signals-state.json:', err?.message || err);
+    }
+  }
+
+  private async triggerPostMortemCalibrationOnClose(trade: ForwardTestTrade): Promise<void> {
+    try {
+      const tf = trade.timeframe || '15m';
+      const [candlesPrimary, candles1h, candles4h, btcPrimary, btc1h] = await Promise.all([
+        this.exchange.fetchKlines(trade.symbol, tf, 220),
+        this.exchange.fetchKlines(trade.symbol, '1h', 160),
+        this.exchange.fetchKlines(trade.symbol, '4h', 120),
+        this.exchange.fetchKlines('BTCUSDT', tf, 220),
+        this.exchange.fetchKlines('BTCUSDT', '1h', 160)
+      ]);
+      if (candlesPrimary.length < 35) return;
+
+      const persisted = await this.portfolioStore.loadState();
+      const calMaps = getCalibrationMaps(persisted);
+      const outcome = trade.slHit ? 'SL' : trade.tp3Hit ? 'TP3' : trade.tp2Hit ? 'TP2' : 'TP1';
+
+      const pm = postMortemAll65({
+        symbol: trade.symbol,
+        timeframe: tf,
+        direction: trade.direction,
+        entryPrice: trade.entryPrice,
+        stopLossPrice: trade.stopLoss,
+        tp1Price: trade.tp1,
+        outcome,
+        entryTimestamp: trade.openedAt,
+        hitTimestamp: trade.closedAt || Date.now(),
+        candlesPrimary: candlesPrimary as QuantCandleBar[],
+        candles1h: candles1h as QuantCandleBar[],
+        candles4h: candles4h as QuantCandleBar[],
+        btcCandlesPrimary: btcPrimary as QuantCandleBar[],
+        btcCandles1h: btc1h as QuantCandleBar[],
+        historicalWinRates: calMaps.historicalWinRates,
+        vetoModes: calMaps.vetoModes,
+        weightMultipliers: calMaps.weightMultipliers
+      });
+
+      const cal = recordTradeCalibration(persisted, {
+        signalId: trade.id,
+        outcome,
+        regimeFit: pm.entryAudit.regimeFit,
+        failedIndicators: pm.failedIndicators,
+        succeededIndicators: pm.succeededIndicators
+      });
+      await this.portfolioStore.saveState(persisted);
+      console.log(
+        `[ScannerService] Post-Mortem Self-Learning Calibration saved for ${trade.symbol} (${outcome}): ${cal.adjustedCount} weights tuned, ${cal.boostedCount} boosted.`
+      );
+    } catch (err: any) {
+      console.warn('[ScannerService] Post-mortem calibration warning:', err?.message || err);
+    }
+  }
+
+  private async evaluatePythonHybridOptional(params: {
+    symbol: string;
+    timeframe: EntryTimeframe;
+    candlesPrimary: QuantCandleBar[];
+    candles1h: QuantCandleBar[];
+    candles4h: QuantCandleBar[];
+    btcPrimary: QuantCandleBar[];
+  }): Promise<void> {
+    const pyUrl = resolvePythonUrl();
+    const started = Date.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12_000);
+    try {
+      const res = await fetch(`${pyUrl}/evaluate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: params.symbol,
+          timeframe: params.timeframe,
+          candles_primary: params.candlesPrimary.slice(-220),
+          candles_1h: params.candles1h.slice(-160),
+          candles_4h: params.candles4h.slice(-120),
+          btc_candles_primary: params.btcPrimary.slice(-220)
+        }),
+        signal: ctrl.signal
+      });
+      const latency = Date.now() - started;
+      if (res.ok) {
+        this.diagnostics.quantEngine = {
+          mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
+          pythonUrl: pyUrl,
+          lastPythonOk: true,
+          lastPythonError: null,
+          lastLatencyMs: latency
+        };
+      } else {
+        const txt = await res.text().catch(() => '');
+        this.diagnostics.quantEngine = {
+          mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
+          pythonUrl: pyUrl,
+          lastPythonOk: false,
+          lastPythonError: `HTTP ${res.status}${txt ? `: ${txt.slice(0, 120)}` : ''}`,
+          lastLatencyMs: latency
+        };
+      }
+    } catch (err: any) {
+      this.diagnostics.quantEngine = {
+        mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
+        pythonUrl: pyUrl,
+        lastPythonOk: false,
+        lastPythonError: err?.name === 'AbortError' ? 'Timeout (12s Cold-Start -> TS Backup Active)' : err?.message || 'Unreachable (TS Backup Active)',
+        lastLatencyMs: Date.now() - started
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private refreshTelegramEnvFlags(): void {
+    const tokenPresent = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+    const chatIdPresent = Boolean((process.env.TELEGRAM_CHAT_ID || '').trim());
+    const adminChatIdPresent = Boolean((process.env.TELEGRAM_ADMIN_CHAT_ID || '').trim());
+    this.diagnostics.telegramStatus.tokenPresent = tokenPresent;
+    this.diagnostics.telegramStatus.chatIdPresent = chatIdPresent;
+    this.diagnostics.telegramStatus.adminChatIdPresent = adminChatIdPresent;
+    this.diagnostics.telegramStatus.configured = tokenPresent && chatIdPresent;
+  }
+
+  private async sendTelegram(
+    html: string,
+    options?: {
+      adminOnly?: boolean;
+      silent?: boolean;
+      reply_markup?: Record<string, unknown>;
+      reply_to_message_id?: number;
+      allow_sending_without_reply?: boolean;
+    }
+  ): Promise<{ ok: boolean; statusCode: number | null; messageId: number | null; error: string | null }> {
+    this.refreshTelegramEnvFlags();
     const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const defaultChatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
     const adminChatId = (process.env.TELEGRAM_ADMIN_CHAT_ID || '').trim() || defaultChatId;
     const chatId = options?.adminOnly ? adminChatId : defaultChatId;
+    const now = Date.now();
+    this.diagnostics.telegramStatus.lastAttemptAt = now;
 
-    if (!token || !chatId) return false;
+    if (!token || !chatId) {
+      const err = !token ? 'TELEGRAM_BOT_TOKEN is missing' : 'TELEGRAM_CHAT_ID is missing';
+      this.diagnostics.telegramStatus.lastStatusCode = null;
+      this.diagnostics.telegramStatus.lastError = err;
+      return { ok: false, statusCode: null, messageId: null, error: err };
+    }
+
     try {
+      const payload: Record<string, unknown> = {
+        chat_id: chatId,
+        text: html,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        disable_notification: Boolean(options?.silent)
+      };
+      if (options?.reply_markup) {
+        payload.reply_markup = options.reply_markup;
+      }
+      if (
+        Number.isFinite(Number(options?.reply_to_message_id)) &&
+        Number(options?.reply_to_message_id) > 0
+      ) {
+        payload.reply_to_message_id = Math.floor(Number(options?.reply_to_message_id));
+        payload.allow_sending_without_reply = options?.allow_sending_without_reply !== false;
+      }
+
       const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: html,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-          disable_notification: Boolean(options?.silent)
-        })
+        body: JSON.stringify(payload)
       });
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        console.warn(`[ScannerService] Telegram dispatch error HTTP ${res.status}: ${text.slice(0, 180)}`);
-        return false;
+      const json: any = await res.json().catch(() => null);
+      this.diagnostics.telegramStatus.lastStatusCode = res.status;
+
+      if (!res.ok || !json?.ok) {
+        const err = json?.description || `HTTP ${res.status}`;
+        this.diagnostics.telegramStatus.lastError = err;
+        console.warn(`[ScannerService] Telegram dispatch error HTTP ${res.status}: ${err}`);
+        return { ok: false, statusCode: res.status, messageId: null, error: err };
       }
-      return true;
+
+      const msgId = Number(json?.result?.message_id) || null;
+      this.diagnostics.telegramStatus.lastSuccessAt = now;
+      this.diagnostics.telegramStatus.lastMessageId = msgId;
+      this.diagnostics.telegramStatus.lastError = null;
+      return { ok: true, statusCode: res.status, messageId: msgId, error: null };
     } catch (err: any) {
-      console.warn('[ScannerService] Telegram network error:', err?.message || err);
-      return false;
+      const msg = err?.message || 'Telegram network error';
+      this.diagnostics.telegramStatus.lastStatusCode = null;
+      this.diagnostics.telegramStatus.lastError = msg;
+      console.warn('[ScannerService] Telegram network error:', msg);
+      return { ok: false, statusCode: null, messageId: null, error: msg };
     }
+  }
+
+  public async testTelegramConnection(): Promise<{
+    ok: boolean;
+    tokenPresent: boolean;
+    chatIdPresent: boolean;
+    adminChatIdPresent: boolean;
+    botInfo: any;
+    chatDelivery: any;
+    adminDelivery: any;
+    error: string | null;
+  }> {
+    this.refreshTelegramEnvFlags();
+    const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    const adminChatId = (process.env.TELEGRAM_ADMIN_CHAT_ID || '').trim();
+
+    if (!token) {
+      const err = 'TELEGRAM_BOT_TOKEN is not configured in environment variables.';
+      this.diagnostics.telegramStatus.lastError = err;
+      return {
+        ok: false,
+        tokenPresent: false,
+        chatIdPresent: Boolean(chatId),
+        adminChatIdPresent: Boolean(adminChatId),
+        botInfo: null,
+        chatDelivery: null,
+        adminDelivery: null,
+        error: err
+      };
+    }
+
+    let botInfo: any = null;
+    try {
+      const meRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`);
+      botInfo = await meRes.json().catch(() => ({ ok: false, description: `HTTP ${meRes.status}` }));
+    } catch (err: any) {
+      botInfo = { ok: false, description: err?.message || 'Failed calling getMe' };
+    }
+
+    const html = [
+      `🧪 <b>ACSB Diagnostic Test Signal</b>`,
+      `• <b>Engine:</b> 24/7 Scanner (${this.config.symbols.length} Pairs, ${this.config.entryTimeframe})`,
+      `• <b>Thresholds:</b> Score ≥ ${this.config.minConfluenceScore} · ADX ≥ ${this.config.minAdx} · Vol ≥ ${this.config.volumeSpikeMultiplier}x · RR ≥ 1:${this.config.minRiskReward} · HTF ${this.config.htfAlignmentMode}`,
+      `• <b>Timestamp:</b> ${new Date().toISOString()}`
+    ].join('\n');
+
+    let chatDelivery: any = { skipped: true, description: 'TELEGRAM_CHAT_ID not set' };
+    if (chatId) {
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: html,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true
+          })
+        });
+        chatDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+        this.diagnostics.telegramStatus.lastAttemptAt = Date.now();
+        this.diagnostics.telegramStatus.lastStatusCode = res.status;
+        if (res.ok && chatDelivery?.ok) {
+          this.diagnostics.telegramStatus.lastSuccessAt = Date.now();
+          this.diagnostics.telegramStatus.lastMessageId = Number(chatDelivery?.result?.message_id) || null;
+          this.diagnostics.telegramStatus.lastError = null;
+        } else {
+          this.diagnostics.telegramStatus.lastError = chatDelivery?.description || `HTTP ${res.status}`;
+        }
+      } catch (err: any) {
+        chatDelivery = { ok: false, description: err?.message || 'Network error' };
+        this.diagnostics.telegramStatus.lastError = chatDelivery.description;
+      }
+    }
+
+    let adminDelivery: any = { skipped: true, description: 'Matches primary or not set' };
+    if (adminChatId && adminChatId !== chatId) {
+      try {
+        const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: adminChatId,
+            text: `🔔 <b>ACSB Admin Channel Verified</b>\nBot: @${botInfo?.result?.username || 'acsb_bot'}`,
+            parse_mode: 'HTML'
+          })
+        });
+        adminDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+      } catch (err: any) {
+        adminDelivery = { ok: false, description: err?.message || 'Network error' };
+      }
+    }
+
+    await this.saveState();
+
+    const overallOk = Boolean(botInfo?.ok && (!chatId || chatDelivery?.ok));
+    return {
+      ok: overallOk,
+      tokenPresent: true,
+      chatIdPresent: Boolean(chatId),
+      adminChatIdPresent: Boolean(adminChatId),
+      botInfo,
+      chatDelivery,
+      adminDelivery,
+      error: overallOk ? null : chatDelivery?.description || botInfo?.description || 'Telegram check failed'
+    };
   }
 
   private async notifyAdminError(key: string, message: string): Promise<void> {
@@ -407,43 +1110,122 @@ export class AcsbScannerService {
   }
 
   private async emitTelegramSignal(trade: ForwardTestTrade): Promise<void> {
-    const emoji = trade.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
-    const reasonsList = trade.alignedIndicators.map((ind) => `• ${escapeHtml(ind)}`).join('\n');
-    const html = [
-      `🤖 <b>AMTOLA CRYPTO SIGNALS BOT (ACSB)</b>`,
-      `📌 <i>Forward-Test Signal (Multi-Confluence Engine)</i>`,
-      ``,
-      `🪙 <b>Pair:</b> #${escapeHtml(trade.pair)}`,
-      `📈 <b>Direction:</b> <b>${emoji}</b>`,
-      `⏱ <b>Timeframe:</b> ${trade.timeframe} (1H + 4H HTF Aligned)`,
-      `🧠 <b>Confluence Score:</b> <b>${trade.confluenceScore}/100</b>`,
-      ``,
-      `🎯 <b>Entry Zone:</b> <code>$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}</code>`,
-      `🛑 <b>Stop Loss:</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
-      `✅ <b>TP1 (1.25R):</b> <code>$${formatPrice(trade.tp1)}</code>`,
-      `🚀 <b>TP2 (2.05R):</b> <code>$${formatPrice(trade.tp2)}</code>`,
-      `💎 <b>TP3 (3.20R):</b> <code>$${formatPrice(trade.tp3)}</code>`,
-      `⚖️ <b>Risk / Reward:</b> <code>1:${trade.rrRatio.toFixed(2)}</code> (TP3: <code>1:${trade.rrTp3Ratio.toFixed(2)}</code>)`,
-      ``,
-      `<b>Key Aligned Indicators:</b>`,
-      reasonsList || `• ${escapeHtml(trade.reasoning)}`
-    ].join('\n');
+    if (trade.newAlertSent) return;
+    const levNum = 20;
+    const movePct = (target: number) =>
+      ((trade.direction === 'LONG' ? target - trade.entryPrice : trade.entryPrice - target) /
+        Math.max(1e-9, trade.entryPrice)) *
+      100 *
+      levNum;
 
-    await this.sendTelegram(html, { adminOnly: false, silent: false });
+    const msg = buildNewSignalTelegramMessage({
+      signalId: trade.id,
+      pair: trade.pair,
+      timeframe: trade.timeframe,
+      direction: trade.direction,
+      leverageNum: levNum,
+      entryRange: `$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}`,
+      entryPrice: trade.entryPrice,
+      stopLossFormatted: `$${formatPrice(trade.stopLoss)}`,
+      stopLossPrice: trade.stopLoss,
+      targets: [
+        { level: 1, price: trade.tp1, priceFormatted: formatPrice(trade.tp1), expectedRoiPct: movePct(trade.tp1) },
+        { level: 2, price: trade.tp2, priceFormatted: formatPrice(trade.tp2), expectedRoiPct: movePct(trade.tp2) },
+        { level: 3, price: trade.tp3, priceFormatted: formatPrice(trade.tp3), expectedRoiPct: movePct(trade.tp3) }
+      ],
+      score: trade.confluenceScore,
+      riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+      analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
+      reasonBreakdown: trade.reasoning,
+      extraLines: trade.alignedIndicators.length > 0
+        ? [`<b>Key Aligned Indicators:</b>`, ...trade.alignedIndicators.map((ind) => `• ${escapeHtml(ind)}`)]
+        : []
+    });
+
+    const res = await this.sendTelegram(msg.html, {
+      adminOnly: false,
+      silent: false,
+      reply_markup: msg.reply_markup
+    });
+    if (res.ok) {
+      trade.newAlertSent = true;
+      trade.telegramMessageId = res.messageId;
+    }
   }
 
-  private async emitTelegramTradeUpdate(trade: ForwardTestTrade, event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT'): Promise<void> {
-    const icon = event === 'SL_HIT' ? '🛑' : '✅';
-    const netSign = trade.netPnlPct >= 0 ? '+' : '';
-    const html = [
-      `${icon} <b>ACSB Forward-Test Update · #${escapeHtml(trade.pair)}</b>`,
-      `<b>Status:</b> <b>${event}</b> (${trade.direction} · ${trade.timeframe})`,
-      `<b>Entry:</b> <code>$${formatPrice(trade.entryPrice)}</code> • <b>Last:</b> <code>$${formatPrice(trade.lastPrice)}</code>`,
-      `<b>Net PnL (after ${trade.feePct.toFixed(2)}% fee):</b> <code>${netSign}${trade.netPnlPct.toFixed(2)}%</code> (<code>${netSign}$${trade.netPnlUsd.toFixed(2)}</code>)`,
-      `<b>Duration:</b> ${formatDuration((trade.closedAt || Date.now()) - trade.openedAt)}`
-    ].join('\n');
+  private async emitTelegramTradeUpdate(
+    trade: ForwardTestTrade,
+    event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'BE_ACTIVATED' | 'SL_HIT'
+  ): Promise<void> {
+    if (event === 'TP1_HIT' && trade.tp1AlertSent) return;
+    if (event === 'TP2_HIT' && trade.tp2AlertSent) return;
+    if (event === 'BE_ACTIVATED' && trade.beAlertSent) return;
+    if (event === 'SL_HIT' && trade.slAlertSent) return;
 
-    await this.sendTelegram(html, { adminOnly: false, silent: false });
+    const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    const levNum = 20;
+    const eventType =
+      event === 'BE_ACTIVATED'
+        ? 'BE'
+        : event === 'SL_HIT'
+        ? 'SL'
+        : event === 'TP2_HIT'
+        ? 'TP2'
+        : event === 'TP3_HIT'
+        ? 'TP3'
+        : 'TP1';
+    const targetLevel = event === 'TP3_HIT' ? 3 : event === 'TP2_HIT' ? 2 : 1;
+    const eventPrice =
+      event === 'TP3_HIT'
+        ? trade.tp3
+        : event === 'TP2_HIT'
+        ? trade.tp2
+        : event === 'TP1_HIT'
+        ? trade.tp1
+        : event === 'BE_ACTIVATED'
+        ? trade.entryPrice
+        : trade.stopLoss;
+    const roiPct =
+      event === 'BE_ACTIVATED'
+        ? 0
+        : ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
+            Math.max(1e-9, trade.entryPrice)) *
+          100 *
+          levNum;
+
+    const msg = buildFollowUpTelegramMessage({
+      signalId: trade.id,
+      eventType,
+      targetLevel,
+      pair: trade.pair,
+      timeframe: trade.timeframe,
+      direction: trade.direction,
+      leverageNum: levNum,
+      entryPrice: trade.entryPrice,
+      eventPrice,
+      stopLossPrice: trade.stopLoss,
+      breakevenActive: Boolean(trade.breakevenActive),
+      roiPct,
+      periodText: formatDuration((trade.closedAt || Date.now()) - trade.openedAt),
+      chatId,
+      telegramMessageId: trade.telegramMessageId,
+      tab: event === 'SL_HIT' || event === 'TP3_HIT' ? 'portfolio' : 'signals'
+    });
+
+    const res = await this.sendTelegram(msg.html, {
+      adminOnly: false,
+      silent: false,
+      reply_markup: msg.reply_markup,
+      reply_to_message_id: msg.reply_to_message_id,
+      allow_sending_without_reply: true
+    });
+
+    if (res.ok) {
+      if (event === 'TP1_HIT') trade.tp1AlertSent = true;
+      if (event === 'TP2_HIT') trade.tp2AlertSent = true;
+      if (event === 'BE_ACTIVATED') trade.beAlertSent = true;
+      if (event === 'SL_HIT') trade.slAlertSent = true;
+    }
   }
 
   private async maybeSendHeartbeat(force = false): Promise<void> {
@@ -459,7 +1241,7 @@ export class AcsbScannerService {
     const html = [
       `💓 <b>ACSB 24/7 Scanner Heartbeat (6H Report)</b>`,
       `• <b>Uptime:</b> ${formatDuration(now - this.startedAtMs)}`,
-      `• <b>Pairs Scanned (Total / Last):</b> ${this.state.stats.totalPairsScanned.toLocaleString()} / ${this.config.symbols.length}`,
+      `• <b>Pairs Scanned (Total / Universe):</b> ${this.state.stats.totalPairsScanned.toLocaleString()} / ${this.config.symbols.length}`,
       `• <b>Signals Generated:</b> ${this.state.stats.totalSignalsGenerated}`,
       `• <b>Active Trades / Cap:</b> ${this.state.activeTrades.length} / ${this.config.maxActiveSignals}`,
       `• <b>Active Cooldowns:</b> ${activeCooldownCount} pairs`,
@@ -513,6 +1295,7 @@ export class AcsbScannerService {
         newlyClosed.push(trade);
         mutated = true;
         await this.emitTelegramTradeUpdate(trade, 'SL_HIT');
+        void this.triggerPostMortemCalibrationOnClose(trade);
         continue;
       }
 
@@ -520,8 +1303,23 @@ export class AcsbScannerService {
         trade.tp1Hit = true;
         trade.tp1HitAt = now;
         trade.status = 'TP1_HIT';
+        let movedToBe = false;
+        if (isLong && trade.stopLoss < trade.entryPrice) {
+          trade.originalStopLoss = trade.originalStopLoss ?? trade.stopLoss;
+          trade.stopLoss = trade.entryPrice;
+          trade.breakevenActive = true;
+          movedToBe = true;
+        } else if (!isLong && trade.stopLoss > trade.entryPrice) {
+          trade.originalStopLoss = trade.originalStopLoss ?? trade.stopLoss;
+          trade.stopLoss = trade.entryPrice;
+          trade.breakevenActive = true;
+          movedToBe = true;
+        }
         mutated = true;
         await this.emitTelegramTradeUpdate(trade, 'TP1_HIT');
+        if (movedToBe) {
+          await this.emitTelegramTradeUpdate(trade, 'BE_ACTIVATED');
+        }
       }
 
       if (!trade.tp2Hit && (isLong ? px >= trade.tp2 : px <= trade.tp2)) {
@@ -543,10 +1341,10 @@ export class AcsbScannerService {
         newlyClosed.push(trade);
         mutated = true;
         await this.emitTelegramTradeUpdate(trade, 'TP3_HIT');
+        void this.triggerPostMortemCalibrationOnClose(trade);
         continue;
       }
 
-      // Refresh live unrealized mark-to-market net PnL
       trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
       trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
       trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
@@ -558,7 +1356,11 @@ export class AcsbScannerService {
 
     if (newlyClosed.length > 0) {
       this.state.activeTrades = stillActive;
-      this.state.closedTrades = [...newlyClosed, ...this.state.closedTrades].slice(0, 250);
+      // Append-only: never truncate historical closedTrades
+      this.state.closedTrades = [...newlyClosed, ...this.state.closedTrades];
+      for (const ct of newlyClosed) {
+        await appendPermanentTrade({ ...ct, isClosedHistory: true }, 'SCANNER_TRADE_CLOSED');
+      }
     }
 
     return mutated;
@@ -570,10 +1372,12 @@ export class AcsbScannerService {
     this.priceMonitorInFlight = true;
     try {
       const syms = Array.from(new Set(this.state.activeTrades.map((t) => t.symbol)));
-      const prices = await this.exchange.fetchLivePrices(syms);
-      const changed = await this.updateOpenTradesWithPrices(prices);
-      if (changed) {
-        await this.saveState();
+      const tickerFeed = await this.exchange.fetchLivePrices(syms);
+      if (Object.keys(tickerFeed.prices).length > 0) {
+        const changed = await this.updateOpenTradesWithPrices(tickerFeed.prices);
+        if (changed) {
+          await this.saveState();
+        }
       }
     } catch (err: any) {
       console.warn('[ScannerService] Price monitor pass error:', err?.message || err);
@@ -587,61 +1391,153 @@ export class AcsbScannerService {
     emitted: number;
     activeCount: number;
     durationMs: number;
+    diagnostics: ScanFunnelDiagnostics;
   }> {
     await this.ensureInitialized();
-    if (this.scanInFlight) {
-      return {
-        scanned: 0,
-        emitted: 0,
-        activeCount: this.state.activeTrades.length,
-        durationMs: 0
-      };
+    if (this.activeScanPromise) {
+      return this.activeScanPromise;
     }
 
     this.scanInFlight = true;
+    const execPromise = this.executeSingleScan();
+    this.activeScanPromise = execPromise;
+    try {
+      return await execPromise;
+    } finally {
+      this.activeScanPromise = null;
+      this.scanInFlight = false;
+    }
+  }
+
+  private async executeSingleScan(): Promise<{
+    scanned: number;
+    emitted: number;
+    activeCount: number;
+    durationMs: number;
+    diagnostics: ScanFunnelDiagnostics;
+  }> {
     const scanStart = Date.now();
+    const cycleNumber = (this.state.stats.scanCycles || 0) + 1;
     let scannedCount = 0;
     let emittedCount = 0;
 
+    await this.refreshUniverseIfNeeded(false);
+    const universe = [...this.config.symbols];
+    console.log(
+      `[ScannerCycle #${cycleNumber}] Starting scan across ${universe.length} liquid pairs (TF=${this.config.entryTimeframe}, MinScore=${this.config.minConfluenceScore}, ADX>=${this.config.minAdx}, Vol>=${this.config.volumeSpikeMultiplier}x, RR>=${this.config.minRiskReward}, HTF=${this.config.htfAlignmentMode})...`
+    );
+
+    const fetchErrors: Array<{ symbol: string; error: string }> = [];
+    let pairsFetchedOk = 0;
+    let pairsFetchFailed = 0;
+    let rejectedHtf = 0;
+    let rejectedAdx = 0;
+    let rejectedVolumeVwap = 0;
+    let rejectedConfluence = 0;
+    let rejectedRr = 0;
+    let rejectedCooldown = 0;
+    let rejectedMaxActiveCap = 0;
+    const nearMissPool: NearMissSummary[] = [];
+
     try {
       this.pruneAndCountCooldowns(scanStart);
-      const livePrices = await this.exchange.fetchLivePrices(this.config.symbols);
+      this.refreshTelegramEnvFlags();
+
+      const tickerRes = await this.exchange.fetchLivePrices(universe);
+      const livePrices = tickerRes.prices;
 
       if (Object.keys(livePrices).length === 0) {
-        await this.notifyAdminError('exchange_ticker_feed', 'Failed to fetch live prices from all exchange mirrors');
+        const errMsg = tickerRes.error || 'Failed to fetch live prices from all exchange mirrors';
+        fetchErrors.push({ symbol: 'TICKER_BATCH', error: errMsg });
+        await this.notifyAdminError('exchange_ticker_feed', errMsg);
       } else {
         await this.updateOpenTradesWithPrices(livePrices);
       }
 
       const activeSymbols = new Set(this.state.activeTrades.map((t) => t.symbol));
       const candidateResults: StrategyEvaluationResult[] = [];
+      let topPairForHybridCheck: {
+        symbol: string;
+        candlesPrimary: QuantCandleBar[];
+        candles1h: QuantCandleBar[];
+        candles4h: QuantCandleBar[];
+      } | null = null;
 
-      for (const symbol of this.config.symbols) {
-        try {
-          const [candlesPrimary, candles1h, candles4h] = await Promise.all([
-            this.exchange.fetchKlines(symbol, this.config.entryTimeframe, 220),
-            this.exchange.fetchKlines(symbol, '1h', 220),
-            this.exchange.fetchKlines(symbol, '4h', 220)
-          ]);
+      // Chunked concurrency (5 pairs per batch with inter-batch cooldown) to avoid exchange 429s
+      for (let idx = 0; idx < universe.length; idx += BATCH_CONCURRENCY) {
+        const batch = universe.slice(idx, idx + BATCH_CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map(async (symbol) => {
+            try {
+              const [pRes, h1Res, h4Res] = await Promise.all([
+                this.exchange.fetchKlinesWithDiagnostics(symbol, this.config.entryTimeframe, 220),
+                this.exchange.fetchKlinesWithDiagnostics(symbol, '1h', 220),
+                this.exchange.fetchKlinesWithDiagnostics(symbol, '4h', 220)
+              ]);
 
-          scannedCount += 1;
-          const evalResult = evaluateMultiConfluenceSignal({
-            symbol,
-            candlesPrimary,
-            candles1h,
-            candles4h,
-            livePrice: livePrices[symbol],
-            config: {
-              entryTimeframe: this.config.entryTimeframe,
-              minConfluenceScore: this.config.minConfluenceScore,
-              minRiskReward: this.config.minRiskReward,
-              minAdx: this.config.minAdx
+              if (pRes.candles.length < 60 || h1Res.candles.length < 60 || h4Res.candles.length < 60) {
+                const reason =
+                  pRes.error ||
+                  h1Res.error ||
+                  h4Res.error ||
+                  `Incomplete bars (${this.config.entryTimeframe}:${pRes.candles.length}, 1h:${h1Res.candles.length}, 4h:${h4Res.candles.length})`;
+                return { symbol, ok: false as const, error: reason };
+              }
+
+              const evalResult = evaluateMultiConfluenceSignal({
+                symbol,
+                candlesPrimary: pRes.candles,
+                candles1h: h1Res.candles,
+                candles4h: h4Res.candles,
+                livePrice: livePrices[symbol],
+                config: {
+                  entryTimeframe: this.config.entryTimeframe,
+                  minConfluenceScore: this.config.minConfluenceScore,
+                  minRiskReward: this.config.minRiskReward,
+                  minAdx: this.config.minAdx,
+                  volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
+                  htfAlignmentMode: this.config.htfAlignmentMode
+                }
+              });
+
+              return {
+                symbol,
+                ok: true as const,
+                evalResult,
+                candlesPrimary: pRes.candles as QuantCandleBar[],
+                candles1h: h1Res.candles as QuantCandleBar[],
+                candles4h: h4Res.candles as QuantCandleBar[]
+              };
+            } catch (pairErr: any) {
+              return { symbol, ok: false as const, error: pairErr?.message || String(pairErr) };
             }
-          });
+          })
+        );
 
-          const cooldownExpires = this.state.cooldowns[symbol] || 0;
+        for (const item of batchResults) {
+          if (!item.ok) {
+            pairsFetchFailed += 1;
+            if (fetchErrors.length < 15) {
+              fetchErrors.push({ symbol: item.symbol, error: item.error });
+            }
+            continue;
+          }
+
+          pairsFetchedOk += 1;
+          scannedCount += 1;
+          const evalResult = item.evalResult;
+          const cooldownExpires = this.state.cooldowns[item.symbol] || 0;
           const cooldownRemainingMs = Math.max(0, cooldownExpires - Date.now());
-          const alreadyActive = activeSymbols.has(symbol);
+          const alreadyActive = activeSymbols.has(item.symbol);
+
+          if (!topPairForHybridCheck && item.symbol === 'BTCUSDT') {
+            topPairForHybridCheck = {
+              symbol: item.symbol,
+              candlesPrimary: item.candlesPrimary,
+              candles1h: item.candles1h,
+              candles4h: item.candles4h
+            };
+          }
 
           let statusLabel = 'SCANNING';
           if (alreadyActive) {
@@ -650,15 +1546,17 @@ export class AcsbScannerService {
             statusLabel = `COOLDOWN (${Math.ceil(cooldownRemainingMs / 60_000)}m)`;
           } else if (evalResult.passed) {
             statusLabel = `SIGNAL READY (${evalResult.direction})`;
-          } else if (evalResult.adx14 < this.config.minAdx) {
-            statusLabel = 'ADX < 20 CHOP';
-          } else if (evalResult.htfBias === 'NEUTRAL') {
-            statusLabel = 'HTF CONFLICT';
+          } else if (evalResult.rejectionStage === 'ADX_LOW') {
+            statusLabel = `ADX ${evalResult.adx14.toFixed(1)} < ${this.config.minAdx}`;
+          } else if (evalResult.rejectionStage === 'HTF_MISALIGNED') {
+            statusLabel = 'HTF MISALIGNED';
+          } else if (evalResult.rejectionStage === 'VOLUME_VWAP') {
+            statusLabel = `VOL ${evalResult.volumeRatio.toFixed(2)}x LOW`;
           } else {
             statusLabel = `SCORE ${evalResult.confluenceScore}/${this.config.minConfluenceScore}`;
           }
 
-          this.state.latestVerdicts[symbol] = {
+          this.state.latestVerdicts[item.symbol] = {
             symbol: evalResult.symbol,
             pair: evalResult.pair,
             livePrice: evalResult.livePrice,
@@ -677,23 +1575,73 @@ export class AcsbScannerService {
             cooldownRemainingMs,
             statusLabel,
             blockReasons: evalResult.blockReasons,
+            missingCriteria: evalResult.missingCriteria,
             evaluatedAt: evalResult.evaluatedAt
           };
 
-          if (evalResult.passed && !alreadyActive && cooldownRemainingMs === 0 && evalResult.direction) {
-            candidateResults.push(evalResult);
+          if (evalResult.passed) {
+            if (alreadyActive || cooldownRemainingMs > 0) {
+              rejectedCooldown += 1;
+            } else {
+              candidateResults.push(evalResult);
+              topPairForHybridCheck = {
+                symbol: item.symbol,
+                candlesPrimary: item.candlesPrimary,
+                candles1h: item.candles1h,
+                candles4h: item.candles4h
+              };
+            }
+          } else {
+            if (evalResult.rejectionStage === 'HTF_MISALIGNED') rejectedHtf += 1;
+            else if (evalResult.rejectionStage === 'ADX_LOW') rejectedAdx += 1;
+            else if (evalResult.rejectionStage === 'VOLUME_VWAP') rejectedVolumeVwap += 1;
+            else if (evalResult.rejectionStage === 'RR_LOW') rejectedRr += 1;
+            else rejectedConfluence += 1;
+
+            nearMissPool.push({
+              symbol: evalResult.symbol,
+              pair: evalResult.pair,
+              direction: evalResult.direction,
+              confluenceScore: evalResult.confluenceScore,
+              minConfluenceScore: this.config.minConfluenceScore,
+              missingScore: Math.max(0, this.config.minConfluenceScore - evalResult.confluenceScore),
+              adx14: evalResult.adx14,
+              volumeRatio: evalResult.volumeRatio,
+              rrRatio: evalResult.rrRatio,
+              htf1hBias: evalResult.htf1h?.bias || 'NEUTRAL',
+              htf4hBias: evalResult.htf4h?.bias || 'NEUTRAL',
+              missingCriteria: evalResult.missingCriteria,
+              blockReasons: evalResult.blockReasons
+            });
           }
-        } catch (pairErr: any) {
-          console.warn(`[ScannerService] Failed scanning ${symbol}: ${pairErr?.message || pairErr}`);
+        }
+
+        if (idx + BATCH_CONCURRENCY < universe.length) {
+          await sleep(BATCH_DELAY_MS);
         }
       }
 
-      // Rank qualifying setups highest Confluence Score first and enforce maxActiveSignals cap
+      // Non-blocking Python FastAPI hybrid verification (never drops scan cycle on cold start/timeout)
+      if (topPairForHybridCheck) {
+        await this.evaluatePythonHybridOptional({
+          symbol: topPairForHybridCheck.symbol,
+          timeframe: this.config.entryTimeframe,
+          candlesPrimary: topPairForHybridCheck.candlesPrimary,
+          candles1h: topPairForHybridCheck.candles1h,
+          candles4h: topPairForHybridCheck.candles4h,
+          btcPrimary: topPairForHybridCheck.candlesPrimary
+        });
+      }
+
+      // Rank qualifying setups highest Confluence Score first and enforce maxActiveSignals at-risk cap
       candidateResults.sort((a, b) => b.confluenceScore - a.confluenceScore);
+      const hardOpenCap = Math.min(20, this.config.maxActiveSignals * 2);
 
       for (const setup of candidateResults) {
-        if (this.state.activeTrades.length >= this.config.maxActiveSignals) {
-          break;
+        const atRiskOpen = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
+        if (atRiskOpen >= this.config.maxActiveSignals || this.state.activeTrades.length >= hardOpenCap) {
+          rejectedMaxActiveCap += 1;
+          continue;
         }
         if (!setup.direction) continue;
 
@@ -750,13 +1698,56 @@ export class AcsbScannerService {
         }
 
         await this.emitTelegramSignal(trade);
+        await this.syncEmittedSignalToSignalsState(trade);
       }
 
-      const durationMs = Date.now() - scanStart;
-      this.state.stats.scanCycles += 1;
+      const topNearMisses = nearMissPool
+        .sort((a, b) => {
+          if (b.confluenceScore !== a.confluenceScore) return b.confluenceScore - a.confluenceScore;
+          return a.missingCriteria.length - b.missingCriteria.length;
+        })
+        .slice(0, 5);
+
+      const completedAt = Date.now();
+      const durationMs = completedAt - scanStart;
+      this.state.stats.scanCycles = cycleNumber;
       this.state.stats.totalPairsScanned += scannedCount;
-      this.state.stats.lastScanAt = Date.now();
+      this.state.stats.lastScanAt = completedAt;
       this.state.stats.lastScanDurationMs = durationMs;
+
+      this.diagnostics = {
+        ...this.diagnostics,
+        cycleNumber,
+        startedAt: scanStart,
+        completedAt,
+        durationMs,
+        totalPairsLoaded: universe.length,
+        pairsFetchedOk,
+        pairsFetchFailed,
+        fetchErrors,
+        rejectedHtf,
+        rejectedAdx,
+        rejectedVolumeVwap,
+        rejectedConfluence,
+        rejectedRr,
+        rejectedCooldown,
+        rejectedMaxActiveCap,
+        rejectedRrCooldownCap: rejectedRr + rejectedCooldown + rejectedMaxActiveCap,
+        passedCandidates: candidateResults.length,
+        totalSignalsEmitted: emittedCount,
+        cumulativeSignalsEmitted: this.state.stats.totalSignalsGenerated,
+        topNearMisses
+      };
+
+      const atRiskAfter = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
+      const skippedTag = pairsFetchFailed > 0 ? ` Skipped=${pairsFetchFailed}` : '';
+      const capTag =
+        rejectedMaxActiveCap > 0
+          ? ` HoldingCap=${rejectedMaxActiveCap} (AtRisk ${atRiskAfter}/${this.config.maxActiveSignals})`
+          : '';
+      console.log(
+        `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length}${capTag} | Emitted=${emittedCount}`
+      );
 
       await this.maybeSendHeartbeat(false);
       await this.saveState();
@@ -765,7 +1756,8 @@ export class AcsbScannerService {
         scanned: scannedCount,
         emitted: emittedCount,
         activeCount: this.state.activeTrades.length,
-        durationMs
+        durationMs,
+        diagnostics: this.getDiagnosticsSnapshot()
       };
     } catch (err: any) {
       await this.notifyAdminError('scanner_cycle', err?.message || 'Unexpected scan cycle error');
@@ -774,10 +1766,9 @@ export class AcsbScannerService {
         scanned: scannedCount,
         emitted: emittedCount,
         activeCount: this.state.activeTrades.length,
-        durationMs: Date.now() - scanStart
+        durationMs: Date.now() - scanStart,
+        diagnostics: this.getDiagnosticsSnapshot()
       };
-    } finally {
-      this.scanInFlight = false;
     }
   }
 
@@ -785,7 +1776,7 @@ export class AcsbScannerService {
     if (this.running) return;
     this.running = true;
     console.log(
-      `[ScannerService] Starting 24/7 loop (${this.config.symbols.length} pairs, ${this.config.entryTimeframe}, interval=${this.config.scanIntervalMs / 1000}s, cooldown=${this.config.coinCooldownMs / 3_600_000}h, maxActive=${this.config.maxActiveSignals}).`
+      `[ScannerService] Starting 24/7 loop (mode=${this.config.scanSymbolsMode}, initialPairs=${this.config.symbols.length}, tf=${this.config.entryTimeframe}, minScore=${this.config.minConfluenceScore}, minAdx=${this.config.minAdx}, volMult=${this.config.volumeSpikeMultiplier}x, rr=${this.config.minRiskReward}, htfMode=${this.config.htfAlignmentMode}, cooldown=${this.config.coinCooldownMs / 3_600_000}h, maxActive=${this.config.maxActiveSignals}).`
     );
 
     const scheduleScan = async () => {
@@ -814,14 +1805,39 @@ export class AcsbScannerService {
     this.priceTimer = null;
   }
 
-  public updateConfig(partial: {
-    entryTimeframe?: EntryTimeframe;
-    scanIntervalMs?: number;
-    coinCooldownHours?: number;
-    maxActiveSignals?: number;
-    minConfluenceScore?: number;
-    minRiskReward?: number;
-  }): ScannerConfigState {
+  public async updateConfigAsync(partial: PersistedScannerOverrides): Promise<ScannerConfigState> {
+    await this.ensureInitialized();
+    const updated = this.updateConfig(partial);
+    if (partial.scanSymbolsMode === 'ALL') {
+      await this.refreshUniverseIfNeeded(true);
+    }
+    this.state.savedConfig = {
+      ...(this.state.savedConfig || {}),
+      scanSymbolsMode: this.config.scanSymbolsMode,
+      customSymbols: this.config.scanSymbolsMode === 'CUSTOM' ? this.config.symbols : undefined,
+      entryTimeframe: this.config.entryTimeframe,
+      scanIntervalMs: this.config.scanIntervalMs,
+      coinCooldownHours: Number((this.config.coinCooldownMs / 3_600_000).toFixed(2)),
+      maxActiveSignals: this.config.maxActiveSignals,
+      minConfluenceScore: this.config.minConfluenceScore,
+      minRiskReward: this.config.minRiskReward,
+      minAdx: this.config.minAdx,
+      volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
+      htfAlignmentMode: this.config.htfAlignmentMode
+    };
+    await this.saveState();
+    return { ...updated, symbols: [...this.config.symbols] };
+  }
+
+  public updateConfig(partial: PersistedScannerOverrides): ScannerConfigState {
+    if (partial.scanSymbolsMode === 'ALL' || partial.scanSymbolsMode === 'CUSTOM') {
+      this.config.scanSymbolsMode = partial.scanSymbolsMode;
+    }
+    if (Array.isArray(partial.customSymbols) && partial.customSymbols.length > 0 && this.config.scanSymbolsMode === 'CUSTOM') {
+      this.config.symbols = partial.customSymbols
+        .map((s) => String(s).trim().toUpperCase())
+        .filter((s) => s && s !== 'ALL');
+    }
     if (partial.entryTimeframe === '5m' || partial.entryTimeframe === '15m') {
       this.config.entryTimeframe = partial.entryTimeframe;
     }
@@ -835,30 +1851,90 @@ export class AcsbScannerService {
       this.config.maxActiveSignals = Math.max(1, Math.min(20, Math.round(Number(partial.maxActiveSignals))));
     }
     if (Number.isFinite(partial.minConfluenceScore)) {
-      this.config.minConfluenceScore = Math.max(50, Math.min(99, Math.round(Number(partial.minConfluenceScore))));
+      this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(partial.minConfluenceScore))));
     }
     if (Number.isFinite(partial.minRiskReward)) {
-      this.config.minRiskReward = Math.max(1.2, Math.min(6.0, Number(partial.minRiskReward)));
+      this.config.minRiskReward = Math.max(1.1, Math.min(6.0, Number(partial.minRiskReward)));
+    }
+    if (Number.isFinite(partial.minAdx)) {
+      this.config.minAdx = Math.max(8, Math.min(45, Number(partial.minAdx)));
+    }
+    if (Number.isFinite(partial.volumeSpikeMultiplier)) {
+      this.config.volumeSpikeMultiplier = Math.max(0.5, Math.min(5.0, Number(partial.volumeSpikeMultiplier)));
+    }
+    if (partial.htfAlignmentMode === 'STRICT' || partial.htfAlignmentMode === 'SOFT') {
+      this.config.htfAlignmentMode = partial.htfAlignmentMode;
     }
     return { ...this.config };
   }
 
+  public getDiagnosticsSnapshot(): ScanFunnelDiagnostics {
+    this.refreshTelegramEnvFlags();
+    return {
+      ...this.diagnostics,
+      fetchErrors: [...this.diagnostics.fetchErrors],
+      topNearMisses: [...this.diagnostics.topNearMisses],
+      discovery: { ...this.diagnostics.discovery },
+      quantEngine: { ...this.diagnostics.quantEngine },
+      telegramStatus: { ...this.diagnostics.telegramStatus }
+    };
+  }
+
+  public async getDiagnosticsSnapshotAsync() {
+    await this.ensureInitialized();
+    return {
+      running: this.running,
+      scanInFlight: this.scanInFlight,
+      uptimeLabel: formatDuration(Date.now() - this.startedAtMs),
+      config: {
+        ...this.config,
+        coinCooldownHours: Number((this.config.coinCooldownMs / 3_600_000).toFixed(2)),
+        heartbeatIntervalHours: Number((this.config.heartbeatIntervalMs / 3_600_000).toFixed(2))
+      },
+      funnel: this.getDiagnosticsSnapshot(),
+      exchangeHealth: { ...this.exchange.stats },
+      activeTradesCount: this.state.activeTrades.length,
+      closedTradesCount: this.state.closedTrades.length
+    };
+  }
+
   public async getStatusSnapshotAsync() {
-    if (!this.running) {
-      await this.loadState();
-    }
+    await this.ensureInitialized();
     return this.getStatusSnapshot();
   }
 
   public async getPerformanceSummaryAsync() {
-    if (!this.running) {
-      await this.loadState();
-    }
+    await this.ensureInitialized();
     return this.getPerformanceSummary();
+  }
+
+  public async closeActiveTradeAsync(tradeId: string): Promise<{ ok: boolean; trade?: ForwardTestTrade; error?: string }> {
+    await this.ensureInitialized();
+    const idx = this.state.activeTrades.findIndex((t) => t.id === tradeId);
+    if (idx === -1) {
+      return { ok: false, error: 'Active trade not found' };
+    }
+    const [trade] = this.state.activeTrades.splice(idx, 1);
+    const now = Date.now();
+    trade.closedAt = now;
+    trade.updatedAt = now;
+    trade.grossPnlPct = computeForwardTradeGrossPct(trade, trade.lastPrice || trade.entryPrice);
+    trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
+    trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
+    if (trade.status === 'ACTIVE') {
+      trade.status = trade.netPnlPct >= 0 ? 'TP1_HIT' : 'SL_HIT';
+    }
+    // Append-only: never truncate historical closedTrades
+    this.state.closedTrades = [trade, ...this.state.closedTrades];
+    await appendPermanentTrade({ ...trade, isClosedHistory: true }, 'SCANNER_TRADE_CLOSED');
+    await this.saveState();
+    void this.triggerPostMortemCalibrationOnClose(trade);
+    return { ok: true, trade };
   }
 
   public getStatusSnapshot() {
     const now = Date.now();
+    this.refreshTelegramEnvFlags();
     const activeCooldowns = Object.entries(this.state.cooldowns)
       .filter(([, exp]) => exp > now)
       .map(([symbol, expiresAt]) => ({
@@ -873,6 +1949,8 @@ export class AcsbScannerService {
       return b.confluenceScore - a.confluenceScore;
     });
 
+    const atRiskSignalsCount = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
+
     return {
       running: this.running,
       scanInFlight: this.scanInFlight,
@@ -886,9 +1964,11 @@ export class AcsbScannerService {
       stats: {
         ...this.state.stats,
         activeSignalsCount: this.state.activeTrades.length,
+        atRiskSignalsCount,
         closedTradesCount: this.state.closedTrades.length,
         activeCooldownsCount: activeCooldowns.length
       },
+      diagnostics: this.getDiagnosticsSnapshot(),
       activeCooldowns,
       exchangeHealth: { ...this.exchange.stats },
       verdicts,
@@ -909,7 +1989,6 @@ export class AcsbScannerService {
     let totalRealizedNetUsd = 0;
     let totalFeesPaidPct = 0;
 
-    // Sort oldest -> newest for exact equity curve & Max Drawdown calculation
     const chronological = [...closed].sort((a, b) => (a.closedAt || a.openedAt) - (b.closedAt || b.openedAt));
     let cumulativePct = 0;
     let peakPct = 0;
@@ -1017,12 +2096,8 @@ export class AcsbScannerService {
         ? Number(grossProfitPct.toFixed(2))
         : 0;
 
-    const unrealizedNetPnlPct = Number(
-      active.reduce((acc, t) => acc + t.netPnlPct, 0).toFixed(2)
-    );
-    const unrealizedNetPnlUsd = Number(
-      active.reduce((acc, t) => acc + t.netPnlUsd, 0).toFixed(2)
-    );
+    const unrealizedNetPnlPct = Number(active.reduce((acc, t) => acc + t.netPnlPct, 0).toFixed(2));
+    const unrealizedNetPnlUsd = Number(active.reduce((acc, t) => acc + t.netPnlUsd, 0).toFixed(2));
 
     const indicatorBreakdown: IndicatorPerformanceRow[] = Array.from(indicatorMap.entries())
       .map(([indicator, row]) => ({
@@ -1056,7 +2131,7 @@ export class AcsbScannerService {
         trades: pillarAccum.momentum.count
       },
       {
-        pillar: 'Volatility & ADX (>=20 Gate)',
+        pillar: `Volatility & ADX (>=${this.config.minAdx} Gate)`,
         avgScore: pillarAccum.volatility.count ? Number((pillarAccum.volatility.sum / pillarAccum.volatility.count).toFixed(1)) : 0,
         winRatePct: pillarAccum.volatility.count ? Number(((pillarAccum.volatility.wins / pillarAccum.volatility.count) * 100).toFixed(1)) : 0,
         trades: pillarAccum.volatility.count

@@ -10,6 +10,7 @@ import type {
   CoreIndicatorId,
   MultiAgentPipelineResult
 } from '../src/engine/multiAgentEngine';
+import { buildNewSignalTelegramMessage } from '../telegramDeepLinks.js';
 
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_BACKUP_PATH = path.resolve(process.cwd(), 'data', 'confluence-state.json');
@@ -471,32 +472,32 @@ export class ConfluenceStateStore {
 
   public async sendTelegramAlert(trade: TrackedTradeRecord): Promise<boolean> {
     if (!this.telegramToken || !this.telegramChatId) return false;
-    const isLong = trade.direction === 'LONG';
-    const header = isLong ? '🟢 <b>STRONG BUY SIGNAL</b>' : '🔴 <b>STRONG SELL SIGNAL</b>';
     const fmt = (p: number) => (p >= 100 ? p.toFixed(2) : p >= 1 ? p.toFixed(4) : p.toFixed(6));
+    const movePct = (target: number) =>
+      ((trade.direction === 'LONG' ? target - trade.entryPrice : trade.entryPrice - target) /
+        Math.max(1e-9, trade.entryPrice)) *
+      100;
 
-    const reasonsText = trade.confluenceReasons.map((r) => `• ${r}`).join('\n');
-    const html = [
-      `${header} · <b>${trade.pair}</b> (${trade.timeframe})`,
-      ``,
-      `📊 <b>Score:</b> ${trade.masterScore >= 0 ? '+' : ''}${trade.masterScore} (${trade.confidencePercent}% Conf) · <b>Risk:</b> ${trade.riskPct ?? 1.0}%`,
-      `🧠 <b>Regime:</b> ${trade.regime || 'TRENDING'} · <b>OI:</b> ${trade.oiRegime || 'NEUTRAL'}`,
-      trade.fundingZScore !== undefined && trade.fundingZScore !== null
-        ? `⚡ <b>Funding Z:</b> ${trade.fundingZScore.toFixed(2)} · ${trade.avwapSummary || 'AVWAP Aligned'}`
-        : `⚡ <b>AVWAP:</b> ${trade.avwapSummary || 'Aligned'}`,
-      ``,
-      `🎯 <b>Entry (EP):</b> $${fmt(trade.entryPrice)}`,
-      `✅ <b>TP1 (2.0x ATR):</b> $${fmt(trade.tp1)}`,
-      `🚀 <b>TP2 (3.5x ATR):</b> $${fmt(trade.tp2)}`,
-      `🛑 <b>Stop Loss (1.5x ATR):</b> $${fmt(trade.stopLoss)}`,
-      ``,
-      `<b>Active Multi-Agent Clusters:</b>`,
-      reasonsText || '• 4-Agent Z-Score + Derivatives Confluence',
-      ``,
-      `<i>Asraful Crypto Signal · Multi-Agent Quant Engine</i>`
-    ].join('\n');
+    const msg = buildNewSignalTelegramMessage({
+      signalId: trade.id,
+      pair: trade.pair,
+      timeframe: trade.timeframe,
+      direction: trade.direction,
+      leverageNum: 10,
+      entryPrice: trade.entryPrice,
+      entryRange: `$${fmt(trade.entryPrice)}`,
+      stopLossPrice: trade.stopLoss,
+      stopLossFormatted: `$${fmt(trade.stopLoss)}`,
+      targets: [
+        { level: 1, price: trade.tp1, priceFormatted: fmt(trade.tp1), expectedRoiPct: movePct(trade.tp1) * 10 },
+        { level: 2, price: trade.tp2, priceFormatted: fmt(trade.tp2), expectedRoiPct: movePct(trade.tp2) * 10 }
+      ],
+      score: trade.confidencePercent,
+      analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
+      reasonBreakdown: trade.confluenceReasons.join(' | ') || '4-Agent Z-Score + Derivatives Confluence'
+    });
 
-    return this.postTelegram(html, false);
+    return this.postTelegram(msg.html, false, msg.reply_markup);
   }
 
   public async sendTelegramHeartbeat(summary: {
@@ -507,7 +508,10 @@ export class ConfluenceStateStore {
   }): Promise<boolean> {
     if (!this.telegramToken || !this.telegramChatId) return false;
     const html = [
-      `💓 <b>ACSB 24/7 Worker Hourly Healthcheck</b>`,
+      `🤖 <b>Amtola Crypto Signal Bot (ACSB)</b>`,
+      `📡 Source: 24/7 Server Bot`,
+      `━━━━━━━━━━━━━━━━`,
+      `💓 <b>Hourly Healthcheck</b>`,
       `• Stream: <code>${summary.wsProvider}</code> (${summary.pairsMonitored} pairs)`,
       `• Active Signals: ${summary.activeTrades}`,
       `• All-Time Win Rate: ${summary.winRatePct.toFixed(1)}%`
@@ -515,19 +519,28 @@ export class ConfluenceStateStore {
     return this.postTelegram(html, true);
   }
 
-  private async postTelegram(html: string, disableNotification: boolean): Promise<boolean> {
+  private async postTelegram(
+    html: string,
+    disableNotification: boolean,
+    reply_markup?: Record<string, unknown>
+  ): Promise<boolean> {
     try {
+      const payload: Record<string, unknown> = {
+        chat_id: this.telegramChatId,
+        text: html,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        disable_notification: disableNotification
+      };
+      if (reply_markup) {
+        payload.reply_markup = reply_markup;
+      }
       const res = await fetch(
         `https://api.telegram.org/bot${this.telegramToken}/sendMessage`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: this.telegramChatId,
-            text: html,
-            parse_mode: 'HTML',
-            disable_notification: disableNotification
-          })
+          body: JSON.stringify(payload)
         }
       );
       return res.ok;

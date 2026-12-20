@@ -12,20 +12,32 @@ export type HtfBias = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 export type SignalDirection = 'LONG' | 'SHORT';
 export type EntryTimeframe = '5m' | '15m';
 
+export type HtfAlignmentMode = 'STRICT' | 'SOFT';
+export type RejectionStage =
+  | 'NONE'
+  | 'DATA_UNAVAILABLE'
+  | 'HTF_MISALIGNED'
+  | 'ADX_LOW'
+  | 'VOLUME_VWAP'
+  | 'CONFLUENCE_LOW'
+  | 'RR_LOW';
+
 export interface StrategyConfig {
   entryTimeframe: EntryTimeframe;
-  minConfluenceScore: number; // default 75
-  minRiskReward: number; // default 2.0
-  minAdx: number; // default 20 (strict block below)
-  volumeSpikeMultiplier: number; // default 1.3
+  minConfluenceScore: number; // default 62
+  minRiskReward: number; // default 1.6
+  minAdx: number; // default 18
+  volumeSpikeMultiplier: number; // default 1.15
+  htfAlignmentMode: HtfAlignmentMode; // default 'SOFT'
 }
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   entryTimeframe: '15m',
-  minConfluenceScore: 75,
-  minRiskReward: 2.0,
-  minAdx: 20,
-  volumeSpikeMultiplier: 1.3
+  minConfluenceScore: 62,
+  minRiskReward: 1.6,
+  minAdx: 18,
+  volumeSpikeMultiplier: 1.15,
+  htfAlignmentMode: 'SOFT'
 };
 
 export interface PillarBreakdown {
@@ -59,7 +71,9 @@ export interface StrategyEvaluationResult {
   htf4h: HtfTimeframeSummary | null;
   direction: SignalDirection | null;
   passed: boolean;
+  rejectionStage: RejectionStage;
   blockReasons: string[];
+  missingCriteria: string[];
   confluenceScore: number; // 0..100
   pillars: PillarBreakdown;
   adx14: number;
@@ -70,6 +84,7 @@ export interface StrategyEvaluationResult {
   macdLine: number;
   macdSignal: number;
   volumeRatio: number;
+  vwapAligned: boolean;
   vwap: number;
   atr14: number;
   smcStructure: 'BOS_BULL' | 'CHOCH_BULL' | 'BOS_BEAR' | 'CHOCH_BEAR' | 'RANGE';
@@ -81,7 +96,7 @@ export interface StrategyEvaluationResult {
   tp1: number;
   tp2: number;
   tp3: number;
-  rrRatio: number; // TP2 reward / SL risk (and guaranteed >= 2.0 when passed)
+  rrRatio: number;
   rrTp3Ratio: number;
   alignedIndicators: string[];
   reasoningSummary: string;
@@ -488,7 +503,9 @@ export function evaluateMultiConfluenceSignal(params: {
       htf4h,
       direction: null,
       passed: false,
+      rejectionStage: 'DATA_UNAVAILABLE',
       blockReasons: ['Insufficient 5M/15M/1H/4H candle history'],
+      missingCriteria: ['Candle History (<60 bars)'],
       confluenceScore: 0,
       pillars: { trendScore: 0, momentumScore: 0, volatilityScore: 0, volumeScore: 0, structureScore: 0 },
       adx14: 0,
@@ -499,6 +516,7 @@ export function evaluateMultiConfluenceSignal(params: {
       macdLine: 0,
       macdSignal: 0,
       volumeRatio: 1,
+      vwapAligned: false,
       vwap: livePrice,
       atr14: 0,
       smcStructure: 'RANGE',
@@ -517,20 +535,7 @@ export function evaluateMultiConfluenceSignal(params: {
     };
   }
 
-  // 1. Strict HTF Alignment Gate (1H + 4H must agree strictly)
-  let htfBias: HtfBias = 'NEUTRAL';
-  if (htf1h.bias === 'BULLISH' && htf4h.bias === 'BULLISH') {
-    htfBias = 'BULLISH';
-  } else if (htf1h.bias === 'BEARISH' && htf4h.bias === 'BEARISH') {
-    htfBias = 'BEARISH';
-  }
-
-  const direction: SignalDirection | null =
-    htfBias === 'BULLISH' ? 'LONG' : htfBias === 'BEARISH' ? 'SHORT' : null;
-  const evalDirection: SignalDirection = direction || (htf1h.close >= htf1h.ema21 ? 'LONG' : 'SHORT');
-  const isLong = evalDirection === 'LONG';
-
-  // Primary entry timeframe indicators
+  // Primary entry timeframe indicators first so SOFT HTF mode can evaluate 15m/5m reversals cleanly
   const closes = primary.map((c) => c.close);
   const ema9 = calcEmaSeries(closes, 9)[closes.length - 1];
   const ema21 = calcEmaSeries(closes, 21)[closes.length - 1];
@@ -552,51 +557,114 @@ export function evaluateMultiConfluenceSignal(params: {
   const peakRecentVol = Math.max(prevBarVol, currBarVol);
   const volumeRatio = avgVol20 > 0 ? Number((peakRecentVol / avgVol20).toFixed(2)) : 1;
 
+  // Determine HTF consensus & candidate direction
+  let htfBias: HtfBias = 'NEUTRAL';
+  if (htf1h.bias === 'BULLISH' && htf4h.bias === 'BULLISH') {
+    htfBias = 'BULLISH';
+  } else if (htf1h.bias === 'BEARISH' && htf4h.bias === 'BEARISH') {
+    htfBias = 'BEARISH';
+  }
+
+  // Primary micro-structure lean
+  let primaryBullVotes = 0;
+  if (ema9 > ema21) primaryBullVotes += 1;
+  if (livePrice > ema21) primaryBullVotes += 1;
+  if (stPrimary.direction === 'BULLISH') primaryBullVotes += 1;
+  if (macd.histogram >= 0) primaryBullVotes += 1;
+  if (livePrice >= vwap) primaryBullVotes += 1;
+  const primaryBias: SignalDirection = primaryBullVotes >= 3 ? 'LONG' : 'SHORT';
+
+  let direction: SignalDirection | null = null;
+  let htfBlocked = false;
+  let htfScoreDelta = 0;
+
+  if (cfg.htfAlignmentMode === 'STRICT') {
+    direction = htfBias === 'BULLISH' ? 'LONG' : htfBias === 'BEARISH' ? 'SHORT' : null;
+    if (!direction) {
+      htfBlocked = true;
+    }
+  } else {
+    // SOFT Mode: 1H+4H alignment boosts score; partial neutral/reversal doesn't hard-block strong 15m setups;
+    // only full opposing 1H+4H against primary direction blocks as hard counter-trend.
+    if (htfBias === 'BULLISH') {
+      direction = 'LONG';
+      htfScoreDelta = 6;
+    } else if (htfBias === 'BEARISH') {
+      direction = 'SHORT';
+      htfScoreDelta = 6;
+    } else {
+      direction = primaryBias;
+      const dirBias: HtfBias = direction === 'LONG' ? 'BULLISH' : 'BEARISH';
+      const oppBias: HtfBias = direction === 'LONG' ? 'BEARISH' : 'BULLISH';
+      if (htf1h.bias === oppBias && htf4h.bias === oppBias) {
+        htfBlocked = true;
+        htfScoreDelta = -12;
+      } else if (htf1h.bias === dirBias || htf4h.bias === dirBias) {
+        htfScoreDelta = htf1h.bias === oppBias || htf4h.bias === oppBias ? -4 : 3;
+      } else {
+        htfScoreDelta = 0;
+      }
+    }
+  }
+
+  const evalDirection: SignalDirection = direction || primaryBias;
+  const isLong = evalDirection === 'LONG';
+
   // SMC BOS / CHoCH & Swing S/R structure
   const smc = evaluateSmcStructure(primary, evalDirection, atr14);
 
   const blockReasons: string[] = [];
+  const missingCriteria: string[] = [];
   const alignedIndicators: string[] = [];
 
-  if (!direction) {
-    blockReasons.push(`HTF conflict (1H=${htf1h.bias}, 4H=${htf4h.bias})`);
-  } else {
+  if (htfBlocked) {
+    const reason = `HTF misaligned (1H=${htf1h.bias}, 4H=${htf4h.bias}, mode=${cfg.htfAlignmentMode})`;
+    blockReasons.push(reason);
+    missingCriteria.push(`HTF ${htf1h.bias}/${htf4h.bias}`);
+  } else if (htfBias !== 'NEUTRAL') {
     alignedIndicators.push(`HTF 1H+4H ${htfBias}`);
+  } else {
+    alignedIndicators.push(`HTF SOFT (1H:${htf1h.bias} 4H:${htf4h.bias})`);
   }
 
-  // ADX strict sideways/chop guard
-  if (adxData.adx < cfg.minAdx) {
-    blockReasons.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx} (Choppy/Sideways)`);
+  // ADX guard
+  const adxBlocked = adxData.adx < cfg.minAdx;
+  if (adxBlocked) {
+    blockReasons.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}`);
+    missingCriteria.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}`);
   }
 
-  // Anti-chase RSI filter
-  const rsiOverboughtChase = isLong && rsi14 > 72;
-  const rsiOversoldChase = !isLong && rsi14 < 28;
+  // Anti-chase RSI guard (pragmatic extreme cutoffs)
+  const rsiOverboughtChase = isLong && rsi14 > 76;
+  const rsiOversoldChase = !isLong && rsi14 < 24;
   if (rsiOverboughtChase) {
-    blockReasons.push(`RSI ${rsi14.toFixed(1)} Overbought (>72 anti-chase)`);
+    blockReasons.push(`RSI ${rsi14.toFixed(1)} Overbought (>76 anti-chase)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 76`);
   }
   if (rsiOversoldChase) {
-    blockReasons.push(`RSI ${rsi14.toFixed(1)} Oversold (<28 anti-chase)`);
+    blockReasons.push(`RSI ${rsi14.toFixed(1)} Oversold (<24 anti-chase)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 24`);
   }
 
   // -------------------------------------------------------------------------
   // Weighted Confluence Scoring (0 - 100)
-  // 1) Trend (25): EMA Ribbon 9/21/55/200 (15) + SuperTrend 10,3 (10)
   // -------------------------------------------------------------------------
   let trendScore = 0;
   const emaStackFull = isLong
     ? ema9 > ema21 && ema21 > ema55 && livePrice > ema200
     : ema9 < ema21 && ema21 < ema55 && livePrice < ema200;
   const emaStackPartial = isLong
-    ? livePrice > ema21 && ema9 > ema21 && ema21 >= ema55
-    : livePrice < ema21 && ema9 < ema21 && ema21 <= ema55;
+    ? livePrice > ema21 && ema9 > ema21
+    : livePrice < ema21 && ema9 < ema21;
 
   if (emaStackFull) {
     trendScore += 15;
     alignedIndicators.push('EMA Ribbon (9/21/55/200)');
   } else if (emaStackPartial) {
-    trendScore += 10;
-    alignedIndicators.push('EMA Ribbon (9/21/55)');
+    trendScore += 11;
+    alignedIndicators.push('EMA Ribbon (9/21)');
+  } else if (isLong ? livePrice > ema21 : livePrice < ema21) {
+    trendScore += 6;
   }
 
   const stAligned = isLong ? stPrimary.direction === 'BULLISH' : stPrimary.direction === 'BEARISH';
@@ -607,13 +675,13 @@ export function evaluateMultiConfluenceSignal(params: {
 
   // 2) Momentum (20): RSI healthy zone (10) + MACD alignment (10)
   let momentumScore = 0;
-  const rsiHealthy = isLong ? rsi14 >= 44 && rsi14 <= 66 : rsi14 >= 34 && rsi14 <= 56;
-  const rsiAcceptable = isLong ? rsi14 >= 38 && rsi14 <= 72 : rsi14 >= 28 && rsi14 <= 62;
+  const rsiHealthy = isLong ? rsi14 >= 42 && rsi14 <= 68 : rsi14 >= 32 && rsi14 <= 58;
+  const rsiAcceptable = isLong ? rsi14 >= 35 && rsi14 <= 76 : rsi14 >= 24 && rsi14 <= 65;
   if (rsiHealthy) {
     momentumScore += 10;
     alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Optimal`);
   } else if (rsiAcceptable && !rsiOverboughtChase && !rsiOversoldChase) {
-    momentumScore += 5;
+    momentumScore += 6;
   }
 
   const macdAligned = isLong
@@ -624,39 +692,47 @@ export function evaluateMultiConfluenceSignal(params: {
     momentumScore += 10;
     alignedIndicators.push('MACD Momentum');
   } else if (macdAligned || macdCross) {
-    momentumScore += 6;
+    momentumScore += 7;
   }
 
-  // 3) Volatility & Trend Strength (20): ADX >= 20 + DI alignment
+  // 3) Volatility & Trend Strength (20): ADX >= minAdx + DI alignment
   let volatilityScore = 0;
   const diAligned = isLong ? adxData.plusDi > adxData.minusDi : adxData.minusDi > adxData.plusDi;
   if (adxData.adx >= cfg.minAdx) {
-    const strengthBonus = adxData.adx >= 35 ? 12 : adxData.adx >= 26 ? 9 : 6;
+    const strengthBonus = adxData.adx >= 32 ? 12 : adxData.adx >= 24 ? 9 : 7;
     volatilityScore += strengthBonus;
     if (diAligned) {
       volatilityScore += 8;
       alignedIndicators.push(`ADX ${adxData.adx.toFixed(1)} (+DI/-DI)`);
     } else {
-      volatilityScore += 2;
+      volatilityScore += 3;
     }
   }
 
-  // 4) Liquidity / Volume (20): Volume Spike >= 1.3x SMA20 (12) + Session VWAP (8)
+  // 4) Liquidity / Volume (20): Volume Spike >= multiplier (12) + Session VWAP (8)
   let volumeScore = 0;
-  if (volumeRatio >= 1.6) {
+  if (volumeRatio >= Math.max(1.5, cfg.volumeSpikeMultiplier + 0.35)) {
     volumeScore += 12;
     alignedIndicators.push(`Vol Spike ${volumeRatio.toFixed(2)}x`);
   } else if (volumeRatio >= cfg.volumeSpikeMultiplier) {
     volumeScore += 9;
     alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x SMA20`);
-  } else if (volumeRatio >= 1.05) {
-    volumeScore += 4;
+  } else if (volumeRatio >= 0.9) {
+    volumeScore += 5;
   }
 
   const vwapAligned = isLong ? livePrice >= vwap : livePrice <= vwap;
   if (vwapAligned) {
     volumeScore += 8;
     alignedIndicators.push(isLong ? 'Above VWAP' : 'Below VWAP');
+  }
+
+  // Volume/VWAP Gate: Require either volume spike >= multiplier OR VWAP alignment with decent (>= 0.85x) flow
+  const volumeVwapBlocked =
+    volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.85);
+  if (volumeVwapBlocked) {
+    blockReasons.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x & VWAP unaligned`);
+    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x`);
   }
 
   // 5) Market Structure / SMC (15): BOS / CHoCH + Key S/R
@@ -669,22 +745,26 @@ export function evaluateMultiConfluenceSignal(params: {
 
   const confluenceScore = Math.min(
     100,
-    Math.max(0, Math.round(trendScore + momentumScore + volatilityScore + volumeScore + structureScore))
+    Math.max(
+      0,
+      Math.round(trendScore + momentumScore + volatilityScore + volumeScore + structureScore + htfScoreDelta)
+    )
   );
 
-  if (confluenceScore < cfg.minConfluenceScore) {
+  const confluenceBlocked = confluenceScore < cfg.minConfluenceScore;
+  if (confluenceBlocked) {
     blockReasons.push(`Score ${confluenceScore} < ${cfg.minConfluenceScore}`);
+    missingCriteria.push(`Score ${confluenceScore}/${cfg.minConfluenceScore}`);
   }
 
   // -------------------------------------------------------------------------
-  // Dynamic Entry Zone, ATR/Swing Stop Loss, and TP1 / TP2 / TP3 (RR >= 1:2.0)
+  // Dynamic Entry Zone, ATR/Swing Stop Loss, and TP1 / TP2 / TP3
   // -------------------------------------------------------------------------
   const zoneHalf = Math.min(atr14 * 0.25, livePrice * 0.0022);
   const entryLow = livePrice - zoneHalf;
   const entryHigh = livePrice + zoneHalf;
   const entryPrice = livePrice;
 
-  // Anchor SL around recent swing low/high with ATR buffer, clamped inside sensible bounds
   const minSlDist = atr14 * 1.1;
   const maxSlDist = atr14 * 2.5;
   const swingSlDist = isLong
@@ -694,30 +774,41 @@ export function evaluateMultiConfluenceSignal(params: {
   const slDist = Math.max(minSlDist, Math.min(maxSlDist, rawSlDist));
   const stopLoss = isLong ? Math.max(entryPrice * 0.5, entryPrice - slDist) : entryPrice + slDist;
 
-  // Dynamic TP1 (1.25R), TP2 (2.05R), TP3 (3.20R) ensuring TP2 meets strict >= 1:2.0 RR
-  const tp1 = isLong ? entryPrice + slDist * 1.25 : Math.max(entryPrice * 0.05, entryPrice - slDist * 1.25);
-  const tp2 = isLong ? entryPrice + slDist * 2.05 : Math.max(entryPrice * 0.05, entryPrice - slDist * 2.05);
-  const tp3 = isLong ? entryPrice + slDist * 3.2 : Math.max(entryPrice * 0.05, entryPrice - slDist * 3.2);
+  // Dynamic TP1 (1.15R), TP2 (max(1.85R, minRiskReward)), TP3 (3.0R)
+  const tp2Mult = Math.max(1.85, cfg.minRiskReward + 0.05);
+  const tp1 = isLong ? entryPrice + slDist * 1.15 : Math.max(entryPrice * 0.05, entryPrice - slDist * 1.15);
+  const tp2 = isLong ? entryPrice + slDist * tp2Mult : Math.max(entryPrice * 0.05, entryPrice - slDist * tp2Mult);
+  const tp3 = isLong ? entryPrice + slDist * 3.0 : Math.max(entryPrice * 0.05, entryPrice - slDist * 3.0);
 
   const actualRisk = Math.abs(entryPrice - stopLoss);
   const rrRatio = actualRisk > 0 ? Number((Math.abs(tp2 - entryPrice) / actualRisk).toFixed(2)) : 0;
   const rrTp3Ratio = actualRisk > 0 ? Number((Math.abs(tp3 - entryPrice) / actualRisk).toFixed(2)) : 0;
 
-  if (rrRatio < cfg.minRiskReward) {
+  const rrBlocked = rrRatio < cfg.minRiskReward;
+  if (rrBlocked) {
     blockReasons.push(`RR 1:${rrRatio.toFixed(2)} < 1:${cfg.minRiskReward.toFixed(1)}`);
+    missingCriteria.push(`RR 1:${rrRatio.toFixed(2)} < 1:${cfg.minRiskReward.toFixed(1)}`);
   }
 
+  let rejectionStage: RejectionStage = 'NONE';
+  if (htfBlocked) rejectionStage = 'HTF_MISALIGNED';
+  else if (adxBlocked) rejectionStage = 'ADX_LOW';
+  else if (volumeVwapBlocked) rejectionStage = 'VOLUME_VWAP';
+  else if (confluenceBlocked || rsiOverboughtChase || rsiOversoldChase) rejectionStage = 'CONFLUENCE_LOW';
+  else if (rrBlocked) rejectionStage = 'RR_LOW';
+
   const passed =
-    Boolean(direction) &&
-    adxData.adx >= cfg.minAdx &&
+    !htfBlocked &&
+    !adxBlocked &&
+    !volumeVwapBlocked &&
     !rsiOverboughtChase &&
     !rsiOversoldChase &&
-    confluenceScore >= cfg.minConfluenceScore &&
-    rrRatio >= cfg.minRiskReward;
+    !confluenceBlocked &&
+    !rrBlocked;
 
   const reasoningSummary = passed
     ? alignedIndicators.slice(0, 5).join(' · ')
-    : blockReasons.join(' · ') || 'Awaiting strict multi-confluence alignment';
+    : blockReasons.join(' · ') || 'Awaiting multi-confluence alignment';
 
   return {
     symbol,
@@ -728,9 +819,11 @@ export function evaluateMultiConfluenceSignal(params: {
     htfBias,
     htf1h,
     htf4h,
-    direction,
+    direction: evalDirection,
     passed,
+    rejectionStage,
     blockReasons,
+    missingCriteria,
     confluenceScore,
     pillars: {
       trendScore,
@@ -747,6 +840,7 @@ export function evaluateMultiConfluenceSignal(params: {
     macdLine: macd.macdLine,
     macdSignal: macd.signalLine,
     volumeRatio,
+    vwapAligned,
     vwap,
     atr14,
     smcStructure: smc.smcStructure,

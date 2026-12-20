@@ -1,0 +1,100 @@
+rules_version = '2';
+
+// Hardened append-only Firestore security rules for ACSB (projectId: "acsb-crypto-bot").
+// Prepared for manual review and deployment via Firebase Console or:
+//   firebase deploy --only firestore:rules --project acsb-crypto-bot
+//
+// Append-only guarantee: `allow delete: if false;` on all historical collections.
+// Records are soft-archived via `archived: true` or `status: "CLOSED"`.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isValidDocId(docId) {
+      return docId is string && docId.size() >= 1 && docId.size() <= 160;
+    }
+
+    function hasValidTimestamps(data) {
+      return (!('created_at' in data) || (data.created_at is string && data.created_at.size() <= 40))
+        && (!('updated_at' in data) || (data.updated_at is string && data.updated_at.size() <= 40))
+        && (!('date_key' in data) || (data.date_key is string && data.date_key.matches('^\\d{4}-\\d{2}-\\d{2}$')));
+    }
+
+    function isSafePayloadSize(data) {
+      return data.keys().size() <= 60;
+    }
+
+    // 1. Signals History (append-only, never deleted)
+    match /signals_history/{docId} {
+      allow read: if true;
+      allow create: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.symbol is string
+        && request.resource.data.symbol.size() >= 2
+        && request.resource.data.symbol.size() <= 24;
+      allow update: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.symbol == resource.data.symbol
+        && (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at);
+      allow delete: if false;
+    }
+
+    // 2. Trades Portfolio (append-only / soft-archive via status: "CLOSED", archived: true)
+    match /trades_portfolio/{docId} {
+      allow read: if true;
+      allow create: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.symbol is string
+        && request.resource.data.direction in ['LONG', 'SHORT'];
+      allow update: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.symbol == resource.data.symbol
+        && request.resource.data.direction == resource.data.direction
+        && (!('created_at' in resource.data) || request.resource.data.created_at == resource.data.created_at);
+      allow delete: if false;
+    }
+
+    // 3. Indicator Settings & SUPER TEN Toggles (never deleted)
+    match /indicator_settings/{docId} {
+      allow read: if true;
+      allow create, update: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && (docId == 'global_terminal' || (request.auth != null && request.auth.uid == docId));
+      allow delete: if false;
+    }
+
+    // 4. Legacy/existing indicator engine sync document (kept intact, never deleted)
+    match /acsb_indicator_engine/{docId} {
+      allow read: if true;
+      allow create, update: if isValidDocId(docId)
+        && (docId == 'global_terminal' || (request.auth != null && request.auth.uid == docId));
+      allow delete: if false;
+    }
+
+    // 5. Post-Mortem Failed Signals & Root Cause Logs (strictly append-only)
+    match /postmortem_logs/{docId} {
+      allow read: if true;
+      allow create: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.indicatorId is string
+        && request.resource.data.symbol is string;
+      allow update: if isValidDocId(docId)
+        && isSafePayloadSize(request.resource.data)
+        && hasValidTimestamps(request.resource.data)
+        && request.resource.data.indicatorId == resource.data.indicatorId
+        && request.resource.data.symbol == resource.data.symbol;
+      allow delete: if false;
+    }
+
+    // Default deny for any undeclared collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

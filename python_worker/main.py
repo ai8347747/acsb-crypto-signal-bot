@@ -1815,6 +1815,108 @@ def build_indicator_audit_explanation(
             return f"Accurate Veto / Warning: Refused confirming {direction} ({e_signal}, {score_str}) inside {regime} (CHOP={chop14:.1f}), warning of losing setup ({e_note})."
 
 
+def build_bangla_mix_three_part_analysis(
+    ind_id: str,
+    name: str,
+    direction: str,
+    outcome: str,
+    outcome_is_tp: bool,
+    audit_group: str,
+    is_data_unavailable: bool,
+    is_veto_flag: bool,
+    e_score: float,
+    h_score: float,
+    e_signal: str,
+    h_signal: str,
+    e_note: str,
+    regime: str,
+    chop14: float,
+    hurst_h: float,
+) -> Dict[str, str]:
+    trade_sign = -1.0 if direction == "SHORT" else 1.0
+    outcome_tag = f"{str(outcome or 'TP').upper()} Hit" if outcome_is_tp else "SL Hit"
+    clean_note = e_note if e_note and e_note != "None" else f"{e_signal} ({e_score:+.2f}σ)"
+
+    if is_data_unavailable:
+        return {
+            "whatHappened": f"Entry থেকে {outcome_tag} পর্যন্ত {name} ইনঅ্যাক্টিভ ({e_signal}) ছিল—প্রয়োজনীয় লাইভ মার্কেট ডাটা ({clean_note}) পাওয়া যায়নি।",
+            "why": f"{name} গণনা করার জন্য পর্যাপ্ত লাইভ Orderbook, AggTrades, Open Interest বা Candle হিস্ট্রি ({clean_note}) উপস্থিত না থাকায় Zero-Mock নীতিতে এটি DATA_UNAVAILABLE রাখা হয়েছে।",
+            "recommendedAction": f"ভবিষ্যতে {name} সচল রাখতে এক্সচেঞ্জ লাইভ ফিড কানেকশন নিশ্চিত করুন; ডাটা না থাকলে একে ট্রেড ডিসিশনে কাউন্ট করবেন না।",
+        }
+
+    if audit_group == "FAILED":
+        if outcome_is_tp:
+            return {
+                "whatHappened": f"Entry সময়ে {name} এই উইনিং {direction} ট্রেডের বিপক্ষে {e_signal} ({e_score:+.2f}σ) ওয়ার্নিং বা বাধা দেখিয়েছিল ({clean_note}), কিন্তু প্রাইস রিভার্স না করে {outcome_tag} ({h_signal}, {h_score:+.2f}σ) করেছে।",
+                "why": f"{regime} (CHOP={chop14:.1f}, H={hurst_h:.2f}) রিজিমে {name}-এর থ্রেশহোল্ড অতিরিক্ত কড়া থাকায় অথবা ল্যাগিং রিডিং ({clean_note})-এর কারণে আসল {direction} মুভের বিরুদ্ধে False Veto/Opposition তৈরি হয়েছিল।",
+                "recommendedAction": (
+                    f"{name}-এর Hard-Veto রুল শিথিল করে SOFT_WARNING মোডে সেট করুন যাতে শক্তিশালী ট্রেন্ড ট্রেড অকারণে ব্লক না হয়।"
+                    if is_veto_flag
+                    else f"{name}-এর Vote Weight কিছুটা কমিয়ে সফট ফিল্টার হিসেবে ব্যবহার করুন এবং HTF 1H/4H ট্রেন্ডকে অগ্রাধিকার দিন।"
+                ),
+            }
+
+        why_text = f"Quant/ML মডেল ({clean_note}) অস্থিতিশীল রিজিমে (CHOP={chop14:.1f}, H={hurst_h:.2f}) ওভারকনফিডেন্ট {e_signal} ({e_score:+.2f}σ) কনভিকশন দিয়েছিল।"
+        action_text = f"{name}-এর Vote Weight কমিয়ে 1x–2x করুন এবং CHOP > 60 রিজিমে এর কনফার্মেশন স্কোর ডাউনওয়েট করুন।"
+
+        if ind_id in ("osc_rsi_14", "osc_stoch_rsi", "osc_mfi_14", "osc_cci_20", "osc_williams_r", "osc_ultimate"):
+            why_text = f"Exhaustion উপেক্ষা করে {clean_note} জোনে দেরিতে Momentum চেজ করেছে; এন্ট্রির পর বাই/সেল চাপ শেষ হয়ে প্রাইস রিভার্স করে {h_score:+.2f}σ-এ নেমে SL Sweep করেছে।"
+            action_text = (
+                "Oversold জোনে (যেমন RSI < 32 বা CCI < -120) নতুন BEARISH এন্ট্রি না ধরে OVERSOLD_VETO সেট করুন।"
+                if direction == "SHORT"
+                else "Overbought জোনে (যেমন RSI > 68 বা CCI > +120) নতুন BULLISH এন্ট্রি না ধরে OVERBOUGHT_VETO সেট করুন।"
+            )
+        elif ind_id == "vol_mean_rev_z" or ind_id.startswith("vol_"):
+            why_text = f"প্রাইস ইতিমধ্যে {e_score:+.2f}σ এক্সট্রিমে প্রসারিত থাকা সত্ত্বেও ({clean_note}) Mean-Reversion বা Volatility ঝুঁকি না ধরে Trap-এ এন্ট্রি কনফার্ম করেছিল।"
+            action_text = "Z-Score Anti-Chase ব্লক ±1.5σ-তে টাইট করুন এবং Volatility Squeeze/Band এক্সট্রিমে নতুন এন্ট্রি WAIT_PULLBACK হিসেবে আটকান।"
+        elif ind_id == "tr_adx":
+            why_text = f"দুর্বল বা সাইডওয়েজ ট্রেন্ডের ({clean_note}, CHOP={chop14:.1f}) মধ্যেও {e_signal} সিগন্যাল দিয়েছিল, ফলে ট্রেন্ড সাসটেইন না করে SL Hit হয়েছে।"
+            action_text = "ADX থ্রেশহোল্ড 20 থেকে বাড়িয়ে 25 করুন এবং ADX < 25 হলে সব ট্রেন্ড-ফলোয়িং সিগন্যাল BLOCK করুন।"
+        elif ind_id.startswith("tr_"):
+            why_text = f"Smoothing পিরিয়ড ল্যাগিং থাকায় {regime} (H={hurst_h:.2f}, CHOP={chop14:.1f}) মার্কেটে HTF রিজেকশন দেরিতে ধরেছে এবং Bull/Bear Trap-এ {e_signal} কনফার্ম করেছে ({clean_note})।"
+            action_text = f"{name}-এর Vote Weight 1x–2x এ কমিয়ে আনুন এবং HTF (1H + 4H) স্ট্রিক্ট Alignment ছাড়া এন্ট্রি এলাউ করবেন না।"
+        elif ind_id.startswith("of_"):
+            why_text = f"Entry-তে ভলিউম/Orderflow ইম্পালস ({clean_note}) দেখালেও তাতে প্রকৃত প্রাতিষ্ঠানিক ফলো-থ্রু ছিল না—ক্লাইম্যাক্স বা Fakeout ভলিউমে লিকুইডিটি স্টপ হান্ট হয়েছে।"
+            action_text = "Volume Spike কনফার্মেশন ফিল্টার ন্যূনতম 1.6x–1.8x SMA20-এ টাইট করুন এবং CVD/VWAP ডাইভার্জেন্স চেক যোগ করুন।"
+        elif ind_id.startswith("smc_"):
+            why_text = f"SMC স্ট্রাকচার বা জোন ({clean_note}) আসল ডিসপ্লেসমেন্ট ধরে রাখতে পারেনি; বিপরীত লিকুইডিটি সুইপে {e_signal} থেকে ভেঙে {h_signal} ({h_score:+.2f}σ) হয়েছে।"
+            action_text = "SMC জোন ক্যান্ডেল ক্লোজ দিয়ে ব্রেক না হওয়া পর্যন্ত এন্ট্রি নেবেন না এবং CHOP > 61.8 হলে CHOPPER_VETO সক্রিয় রাখুন।"
+
+        return {
+            "whatHappened": f"Entry সময়ে {name} {e_signal} ({e_score:+.2f}σ) সিগন্যাল দিয়ে {direction} ট্রেড কনফার্ম করেছিল ({clean_note}), কিন্তু পরে প্রাইস রিভার্স করে {h_signal} ({h_score:+.2f}σ) হয়ে SL Hit করেছে।",
+            "why": why_text,
+            "recommendedAction": action_text,
+        }
+
+    if audit_group == "WARNED":
+        if outcome_is_tp:
+            return {
+                "whatHappened": f"Entry সময়ে {name} সঠিকভাবে {direction} দিকে {e_signal} ({e_score:+.2f}σ) কনফার্মেশন দিয়েছিল ({clean_note}) এবং {outcome_tag} পর্যন্ত ({h_signal}, {h_score:+.2f}σ) শক্তিশালী এজ ধরে রেখেছে।",
+                "why": f"{regime} (H={hurst_h:.2f}, CHOP={chop14:.1f}) রিজিমে ইন্ডিকেটরটির সিগন্যাল ({clean_note}) প্রকৃত মার্কেট মোমেন্টাম ও প্রাতিষ্ঠানিক ফ্লোর সাথে নির্ভুলভাবে সামঞ্জস্যপূর্ণ ছিল।",
+                "recommendedAction": "বর্তমান সেটিংস ঠিক আছে — সঠিকভাবে উইনিং ট্রেড কনফার্ম করেছে; চাইলে এর Vote Weight 4x–5x এ বুস্ট রাখতে পারেন।",
+            }
+
+        warn_why = f"Entry-র আগেই {name} এই {direction} ডিরেকশনের বিপরীতে Exhaustion, Divergence অথবা দুর্বল স্ট্রেংথ ({clean_note}) শনাক্ত করে ট্রেডের বিপক্ষে ওয়ার্নিং দিয়েছিল।"
+        if e_signal != h_signal and h_signal != "NEUTRAL" and h_score * trade_sign <= -0.15:
+            warn_why = f"Entry-র পরপরই {name} দুর্বল মোমেন্টাম ও রিভার্সাল চাপ ধরে {e_signal} থেকে দ্রুত {h_signal} ({h_score:+.2f}σ)-এ ফ্লিপ করে লসের আগে আগাম সতর্ক করেছিল ({clean_note})।"
+        elif ind_id in ("ml_btc_dump_guard", "ml_btc_beta"):
+            warn_why = f"Entry-র আগেই BTC Correlation Drag ও Macro দুর্বলতা ({clean_note}) শনাক্ত করে অল্টকয়েন/পেয়ারটির ঝুঁকিপূর্ণ মুভের বিপক্ষে ওয়ার্নিং দিয়েছিল।"
+        elif ind_id in ("smc_chop_14", "tr_adx"):
+            warn_why = f"মার্কেটে পর্যাপ্ত ট্রেন্ড শক্তি না থাকায় (CHOP={chop14:.1f}, H={hurst_h:.2f}; {clean_note}) সাইডওয়েজ/চপ ঝুঁকির বিপক্ষে আগে থেকেই সতর্ক করেছিল।"
+
+        return {
+            "whatHappened": f"Entry সময়েই এই ইন্ডিকেটরটি ট্রেডের বিপক্ষে ওয়ার্নিং দিয়েছিল ({e_signal}, {e_score:+.2f}σ; {clean_note}), যা পরে SL Hit ({h_signal}, {h_score:+.2f}σ) হওয়ার মাধ্যমে সঠিক প্রমাণিত হয়েছে।",
+            "why": warn_why,
+            "recommendedAction": "এই ইন্ডিকেটরের Veto Weight বাড়িয়ে দিন যাতে ভবিষ্যতে এটি ওয়ার্নিং দিলে ঝুঁকিপূর্ণ ট্রেড সরাসরি ব্লক হয়।",
+        }
+
+    return {
+        "whatHappened": f"Entry ({e_signal}, {e_score:+.2f}σ) থেকে {outcome_tag} ({h_signal}, {h_score:+.2f}σ) পর্যন্ত এটি NEUTRAL বা সাইডওয়েজ অবস্থায় ছিল, কোনো শক্তিশালী ডিরেকশন দেয়নি ({clean_note})।",
+        "why": f"মার্কেটে তখন পর্যাপ্ত দিকনির্দেশক Momentum ছিল না অথবা রিডিংটি ({clean_note}) থ্রেশহোল্ড ব্যান্ড/ইচিমোকু ক্লাউডের ভেতরে অবস্থান করছিল (CHOP={chop14:.1f}, H={hurst_h:.2f})।",
+        "recommendedAction": "একে একক এন্ট্রি কনফার্মেশন হিসেবে ব্যবহার না করে শুধুমাত্র সেকেন্ডারি ট্রেন্ড বা সাইডওয়েজ ফিল্টার হিসেবে রাখুন।",
+    }
+
+
 # ---------------------------------------------------------------------------
 # FastAPI Application & Exception Handlers
 # ---------------------------------------------------------------------------
@@ -1978,114 +2080,102 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
         misleading: List[Dict[str, Any]] = []
         failed_indicators: List[Dict[str, Any]] = []
         succeeded_indicators: List[Dict[str, Any]] = []
+        neutral_indicators: List[Dict[str, Any]] = []
+        all_indicators: List[Dict[str, Any]] = []
         flipped_at_hit: List[Dict[str, Any]] = []
 
         for ind_id, e_ind in entry_map.items():
             h_ind = hit_map.get(ind_id)
-            if e_ind.get("status") != "ACTIVE" or not h_ind:
-                continue
+            is_unavailable = e_ind.get("status") != "ACTIVE"
             e_score = safe_float(e_ind.get("score"), 0.0)
-            h_score = safe_float(h_ind.get("score"), 0.0)
-            e_signal = str(e_ind.get("signal", "NEUTRAL"))
-            h_signal = str(h_ind.get("signal", "NEUTRAL"))
+            h_score = safe_float(h_ind.get("score") if h_ind else None, 0.0)
+            e_signal = str(e_ind.get("signal", "DATA_UNAVAILABLE" if is_unavailable else "NEUTRAL"))
+            h_signal = str(h_ind.get("signal", e_signal)) if h_ind else e_signal
             aligned_at_entry = e_score * trade_sign
             category = map_cluster_category(str(e_ind.get("cluster", "")))
 
-            if (aligned_at_entry > 0 and h_score * trade_sign < 0) or (e_signal != h_signal and h_signal != "NEUTRAL"):
-                flipped_at_hit.append({
-                    "indicatorId": ind_id,
-                    "name": e_ind["name"],
-                    "entrySignal": e_signal,
-                    "hitSignal": h_signal,
-                    "deltaScore": round(h_score - e_score, 4),
-                })
+            if (not is_unavailable) and h_ind and h_ind.get("status") == "ACTIVE":
+                if (aligned_at_entry > 0 and h_score * trade_sign < 0) or (e_signal != h_signal and h_signal != "NEUTRAL"):
+                    flipped_at_hit.append({
+                        "indicatorId": ind_id,
+                        "name": e_ind["name"],
+                        "entrySignal": e_signal,
+                        "hitSignal": h_signal,
+                        "deltaScore": round(h_score - e_score, 4),
+                    })
 
             is_veto_flag = bool(e_ind.get("meta", {}).get("veto") or e_ind.get("meta", {}).get("overextended") or (ind_id == "smc_chop_14" and chop_entry > 61.8))
 
-            if outcome_is_tp:
-                # Winning trade audit: Failed = False Veto / Opposed Winning Trade; Succeeded = Confirmed Winning Trade
-                if aligned_at_entry < -0.10 or is_veto_flag:
-                    failed_indicators.append({
-                        "indicatorId": ind_id,
-                        "name": e_ind["name"],
-                        "cluster": e_ind["cluster"],
-                        "category": category,
-                        "failureMode": "FALSE_VETO" if is_veto_flag else "FALSE_OPPOSITION",
-                        "entryScore": round(e_score, 4),
-                        "hitScore": round(h_score, 4),
-                        "entrySignal": e_signal,
-                        "hitSignal": h_signal,
-                        "deltaScore": round(h_score - e_score, 4),
-                        "explanation": build_indicator_audit_explanation(
-                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, True, True,
-                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
-                            entry_regime, chop_entry, hurst_entry,
-                        ),
-                        "note": e_ind["note"],
-                    })
-                elif aligned_at_entry >= 0.10:
-                    succeeded_indicators.append({
-                        "indicatorId": ind_id,
-                        "name": e_ind["name"],
-                        "cluster": e_ind["cluster"],
-                        "category": category,
-                        "entryScore": round(e_score, 4),
-                        "hitScore": round(h_score, 4),
-                        "entrySignal": e_signal,
-                        "hitSignal": h_signal,
-                        "deltaScore": round(h_score - e_score, 4),
-                        "explanation": build_indicator_audit_explanation(
-                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, True, False,
-                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
-                            entry_regime, chop_entry, hurst_entry,
-                        ),
-                        "note": e_ind["note"],
-                    })
+            audit_group = "NEUTRAL"
+            failure_mode: Optional[str] = None
+            audit_status_label = "Data Unavailable" if is_unavailable else "Neutral / Sideways"
+
+            if not is_unavailable:
+                if outcome_is_tp:
+                    if aligned_at_entry < -0.10 or is_veto_flag:
+                        audit_group = "FAILED"
+                        failure_mode = "FALSE_VETO" if is_veto_flag else "FALSE_OPPOSITION"
+                        audit_status_label = "False Veto" if is_veto_flag else "False Opposition"
+                    elif aligned_at_entry >= 0.10:
+                        audit_group = "WARNED"
+                        audit_status_label = "Confirmed / Winning"
+                else:
+                    if aligned_at_entry > 0.10:
+                        audit_group = "FAILED"
+                        failure_mode = "FALSE_CONFIRMATION"
+                        audit_status_label = "False / Misleading"
+                    elif aligned_at_entry <= -0.10 or (e_signal != h_signal and h_score * trade_sign <= -0.15) or is_veto_flag:
+                        audit_group = "WARNED"
+                        audit_status_label = "Warned Against Trade"
+
+            tri = build_bangla_mix_three_part_analysis(
+                ind_id, e_ind["name"], dir_norm, outcome_norm, outcome_is_tp,
+                audit_group, is_unavailable, is_veto_flag, e_score, h_score,
+                e_signal, h_signal, str(e_ind.get("note", "")),
+                entry_regime, chop_entry, hurst_entry,
+            )
+
+            explanation = tri["whatHappened"] if is_unavailable else build_indicator_audit_explanation(
+                ind_id, e_ind["name"], e_ind["cluster"], dir_norm, outcome_is_tp,
+                audit_group == "FAILED", e_score, h_score, e_signal, h_signal,
+                str(e_ind.get("note", "")), entry_regime, chop_entry, hurst_entry,
+            )
+
+            item: Dict[str, Any] = {
+                "indicatorId": ind_id,
+                "name": e_ind["name"],
+                "cluster": e_ind["cluster"],
+                "category": category,
+                "auditGroup": audit_group,
+                "auditStatusLabel": audit_status_label,
+                "entryScore": round(e_score, 4),
+                "hitScore": round(h_score, 4),
+                "entrySignal": e_signal,
+                "hitSignal": h_signal,
+                "deltaScore": round(h_score - e_score, 4),
+                "explanation": explanation,
+                "whatHappened": tri["whatHappened"],
+                "why": tri["why"],
+                "recommendedAction": tri["recommendedAction"],
+                "note": e_ind.get("note", ""),
+            }
+            if failure_mode:
+                item["failureMode"] = failure_mode
+
+            all_indicators.append(item)
+            if audit_group == "FAILED":
+                failed_indicators.append(item)
+                if not outcome_is_tp:
+                    misleading.append(item)
+            elif audit_group == "WARNED":
+                succeeded_indicators.append(item)
             else:
-                # Losing trade audit: Failed = Confirmed Losing Entry; Succeeded = Warned/Opposed/Flipped early
-                if aligned_at_entry > 0.10:
-                    item_failed = {
-                        "indicatorId": ind_id,
-                        "name": e_ind["name"],
-                        "cluster": e_ind["cluster"],
-                        "category": category,
-                        "failureMode": "FALSE_CONFIRMATION",
-                        "entryScore": round(e_score, 4),
-                        "hitScore": round(h_score, 4),
-                        "entrySignal": e_signal,
-                        "hitSignal": h_signal,
-                        "deltaScore": round(h_score - e_score, 4),
-                        "explanation": build_indicator_audit_explanation(
-                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, False, True,
-                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
-                            entry_regime, chop_entry, hurst_entry,
-                        ),
-                        "note": e_ind["note"],
-                    }
-                    failed_indicators.append(item_failed)
-                    misleading.append(item_failed)
-                elif aligned_at_entry <= -0.10 or (e_signal != h_signal and h_score * trade_sign <= -0.15) or is_veto_flag:
-                    succeeded_indicators.append({
-                        "indicatorId": ind_id,
-                        "name": e_ind["name"],
-                        "cluster": e_ind["cluster"],
-                        "category": category,
-                        "entryScore": round(e_score, 4),
-                        "hitScore": round(h_score, 4),
-                        "entrySignal": e_signal,
-                        "hitSignal": h_signal,
-                        "deltaScore": round(h_score - e_score, 4),
-                        "explanation": build_indicator_audit_explanation(
-                            ind_id, e_ind["name"], e_ind["cluster"], dir_norm, False, False,
-                            e_score, h_score, e_signal, h_signal, str(e_ind.get("note", "")),
-                            entry_regime, chop_entry, hurst_entry,
-                        ),
-                        "note": e_ind["note"],
-                    })
+                neutral_indicators.append(item)
 
         misleading.sort(key=lambda x: x["entryScore"] * trade_sign, reverse=True)
         failed_indicators.sort(key=lambda x: abs(x["entryScore"]), reverse=True)
         succeeded_indicators.sort(key=lambda x: abs(x["entryScore"]), reverse=True)
+        neutral_indicators.sort(key=lambda x: (1 if x["entrySignal"] == "DATA_UNAVAILABLE" else 0, -abs(x["entryScore"])))
 
         out = {
             "symbol": sym,
@@ -2104,6 +2194,8 @@ def post_mortem_endpoint(payload: PostMortemPayload) -> JSONResponse:
             "misleadingIndicators": misleading[:12],
             "failedIndicators": failed_indicators,
             "succeededIndicators": succeeded_indicators,
+            "neutralIndicators": neutral_indicators,
+            "allIndicators": all_indicators,
             "flippedAtHit": flipped_at_hit[:16],
             "entryAudit": entry_eval,
             "hitAudit": hit_eval,

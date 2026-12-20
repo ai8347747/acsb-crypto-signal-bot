@@ -59,6 +59,8 @@ export interface DeepAuditIndicatorItem {
   name: string;
   cluster: string;
   category: 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML';
+  auditGroup?: 'FAILED' | 'WARNED' | 'NEUTRAL';
+  auditStatusLabel?: string;
   failureMode?: 'FALSE_CONFIRMATION' | 'FALSE_VETO' | 'FALSE_OPPOSITION';
   entryScore: number;
   hitScore: number;
@@ -66,6 +68,9 @@ export interface DeepAuditIndicatorItem {
   hitSignal: string;
   deltaScore: number;
   explanation: string;
+  whatHappened?: string;
+  why?: string;
+  recommendedAction?: string;
   note: string;
   currentVoteWeight?: number;
   recommendedVoteWeight?: number;
@@ -106,6 +111,8 @@ interface PostMortemResponse {
   fvgZones: SlPostMortemZone[];
   failedIndicators?: DeepAuditIndicatorItem[];
   succeededIndicators?: DeepAuditIndicatorItem[];
+  neutralIndicators?: DeepAuditIndicatorItem[];
+  allIndicators?: DeepAuditIndicatorItem[];
   misleadingIndicators?: Array<{
     indicatorId: string;
     name: string;
@@ -251,8 +258,8 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
   const [showOB, setShowOB] = useState<boolean>(true);
   const [showFVG, setShowFVG] = useState<boolean>(true);
 
-  const [auditSection, setAuditSection] = useState<'failed' | 'succeeded'>(() =>
-    isTpTrade ? 'succeeded' : 'failed'
+  const [auditSection, setAuditSection] = useState<'failed' | 'warned' | 'neutral' | 'all'>(() =>
+    isTpTrade ? 'warned' : 'failed'
   );
   const [categoryFilter, setCategoryFilter] = useState<
     'All' | 'Trend' | 'Oscillators' | 'Orderflow/VPVR' | 'SMC' | 'Quant/ML'
@@ -305,15 +312,17 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       const json: PostMortemResponse = await res.json();
       setData(json);
       const preApplied: Record<string, boolean> = {};
-      json.failedIndicators?.forEach((m) => {
-        if (m.alreadyApplied) preApplied[m.indicatorId] = true;
-      });
-      json.succeededIndicators?.forEach((m) => {
+      [
+        ...(json.failedIndicators || []),
+        ...(json.succeededIndicators || []),
+        ...(json.neutralIndicators || []),
+        ...(json.allIndicators || [])
+      ].forEach((m) => {
         if (m.alreadyApplied) preApplied[m.indicatorId] = true;
       });
       setAppliedIds(preApplied);
 
-      // Expand top 3 indicators by default for scannability
+      // Expand top indicators across groups by default for quick raw telemetry inspection
       const initialExpand: Record<string, boolean> = {};
       (json.failedIndicators || []).slice(0, 3).forEach((item) => {
         initialExpand[item.indicatorId] = true;
@@ -615,7 +624,9 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
     setApplyingId(item.indicatorId);
     setApplyError(null);
     const currentVote = item.currentVoteWeight ?? 3;
-    const recVote = item.recommendedVoteWeight ?? Math.max(1, currentVote - 1);
+    const recVote =
+      item.recommendedVoteWeight ??
+      (item.auditGroup === 'WARNED' ? Math.min(5, currentVote + 1) : Math.max(1, currentVote - 1));
     const minVol = item.category === 'Orderflow/VPVR' ? 1.8 : 1.65;
     try {
       const res = await fetch('/api/indicators/apply-fix', {
@@ -655,22 +666,39 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
   };
 
   const failedList = data?.failedIndicators || [];
-  const succeededList = data?.succeededIndicators || [];
+  const warnedList = data?.succeededIndicators || [];
+  const neutralList = data?.neutralIndicators || [];
+  const allList = useMemo(() => {
+    if (Array.isArray(data?.allIndicators) && data.allIndicators.length > 0) {
+      return data.allIndicators;
+    }
+    return [...failedList, ...warnedList, ...neutralList];
+  }, [data?.allIndicators, failedList, warnedList, neutralList]);
 
   const filteredIndicators = useMemo(() => {
-    const base = auditSection === 'failed' ? failedList : succeededList;
+    const base =
+      auditSection === 'failed'
+        ? failedList
+        : auditSection === 'warned'
+        ? warnedList
+        : auditSection === 'neutral'
+        ? neutralList
+        : allList;
     const q = searchQuery.trim().toLowerCase();
     return base.filter((item) => {
       if (categoryFilter !== 'All' && item.category !== categoryFilter) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
+        (item.whatHappened || '').toLowerCase().includes(q) ||
+        (item.why || '').toLowerCase().includes(q) ||
+        (item.recommendedAction || '').toLowerCase().includes(q) ||
         item.explanation.toLowerCase().includes(q) ||
         item.note.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q)
       );
     });
-  }, [auditSection, failedList, succeededList, categoryFilter, searchQuery]);
+  }, [auditSection, failedList, warnedList, neutralList, allList, categoryFilter, searchQuery]);
 
   const handleCopyAuditSummary = async () => {
     if (!data) return;
@@ -684,7 +712,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       .slice(0, 3)
       .map((x) => `• ${x.name} (${x.entryScore >= 0 ? '+' : ''}${x.entryScore.toFixed(2)}σ) — ${x.learnedCalibration?.adjustmentLabel || ''}`)
       .join('\n');
-    const topSucceeded = succeededList
+    const topSucceeded = warnedList
       .slice(0, 3)
       .map((x) => `• ${x.name} (${x.entryScore >= 0 ? '+' : ''}${x.entryScore.toFixed(2)}σ) — ${x.learnedCalibration?.adjustmentLabel || ''}`)
       .join('\n');
@@ -701,9 +729,10 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
       `❌ Wrong / Misleading (${failedList.length}):`,
       topFailed || '• None detected',
       ``,
-      `✅ Accurate / Winning (${succeededList.length}):`,
+      `✅ ${isTpTrade ? 'Confirmed' : 'Warned Against'} (${warnedList.length}):`,
       topSucceeded || '• None detected',
       ``,
+      `⚪ Neutral / Other (${neutralList.length}) · Total Audited: ${allList.length}`,
       `⚙️ Self-Learning Engine: ${data.calibrationSummary?.adjustedCount ?? 0} weights tuned | ${data.calibrationSummary?.downgradedVetoCount ?? 0} vetoes softened`
     ]
       .filter(Boolean)
@@ -1045,33 +1074,61 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                 )}
               </div>
 
-              {/* Deep 65-Indicator Audit: Wrong vs Succeeded Tabs + Category Filter + Search */}
+              {/* Deep 65-Indicator Audit: False/Misleading vs Warned vs Neutral vs All 65 */}
               <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     type="button"
                     onClick={() => setAuditSection('failed')}
-                    className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
+                    className={`min-h-[44px] px-2.5 py-2 rounded-2xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all whitespace-nowrap ${
                       auditSection === 'failed'
                         ? 'bg-rose-500/20 border-rose-500/60 text-rose-200'
                         : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
                     }`}
                   >
-                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                    <span className="truncate">Wrong / Misleading ({failedList.length})</span>
+                    <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span className="truncate">False / Misleading ({failedList.length})</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setAuditSection('succeeded')}
-                    className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-black flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                      auditSection === 'succeeded'
+                    onClick={() => setAuditSection('warned')}
+                    className={`min-h-[44px] px-2.5 py-2 rounded-2xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all whitespace-nowrap ${
+                      auditSection === 'warned'
                         ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-200'
                         : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
                     }`}
                   >
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="truncate">Accurate / Winning ({succeededList.length})</span>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">
+                      {isTpTrade ? 'Confirmed' : 'Warned Against'} ({warnedList.length})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAuditSection('neutral')}
+                    className={`min-h-[44px] px-2.5 py-2 rounded-2xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all whitespace-nowrap ${
+                      auditSection === 'neutral'
+                        ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                        : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">Neutral / Other ({neutralList.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAuditSection('all')}
+                    className={`min-h-[44px] px-2.5 py-2 rounded-2xl border text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition-all whitespace-nowrap ${
+                      auditSection === 'all'
+                        ? 'bg-cyan-500/20 border-cyan-500/60 text-cyan-200'
+                        : 'bg-[#131722] border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span className="truncate">All Indicators ({allList.length})</span>
                   </button>
                 </div>
 
@@ -1083,7 +1140,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search indicator name, root cause, or score..."
+                      placeholder="Search indicator name, Bangla/English analysis, or score..."
                       className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl bg-[#0F1821] border border-slate-800 focus:border-cyan-500/60 text-xs text-white placeholder:text-slate-500 outline-none"
                     />
                   </div>
@@ -1126,14 +1183,19 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                       const isDowngradedVeto = cal?.vetoMode === 'SOFT_WARNING' || cal?.adjustmentLabel.includes('Soft-Warning');
                       const isWeightReduced = cal && cal.weightAfter < cal.weightBefore - 0.01;
                       const isBoosted = cal && cal.weightAfter > cal.weightBefore + 0.01;
+                      const itemGroup = ind.auditGroup || (ind.failureMode ? 'FAILED' : 'NEUTRAL');
+                      const isFailedGroup = itemGroup === 'FAILED';
+                      const isWarnedGroup = itemGroup === 'WARNED';
 
                       return (
                         <div
                           key={`${auditSection}-${ind.indicatorId}`}
-                          className={`bg-[#131722] border rounded-2xl p-3 space-y-2 transition-colors ${
-                            auditSection === 'failed'
-                              ? 'border-rose-500/25'
-                              : 'border-emerald-500/25'
+                          className={`bg-[#131722] border rounded-2xl p-3 space-y-2.5 transition-colors ${
+                            isFailedGroup
+                              ? 'border-rose-500/30'
+                              : isWarnedGroup
+                              ? 'border-emerald-500/30'
+                              : 'border-slate-800'
                           }`}
                         >
                           {/* Top Row */}
@@ -1150,20 +1212,39 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="text-xs font-bold text-white">{ind.name}</span>
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
-                                  {ind.category}
-                                </span>
-                                {ind.failureMode && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono">
-                                    {ind.failureMode.replace('_', ' ')}
+                                <span className="text-[10px] text-slate-400 font-mono">
+                                  · {ind.category} ·{' '}
+                                  <span
+                                    className={
+                                      isFailedGroup
+                                        ? 'text-rose-300 font-semibold'
+                                        : isWarnedGroup
+                                        ? 'text-emerald-300 font-semibold'
+                                        : 'text-amber-300 font-semibold'
+                                    }
+                                  >
+                                    {ind.auditStatusLabel ||
+                                      (ind.failureMode
+                                        ? ind.failureMode.replace('_', ' ')
+                                        : isWarnedGroup
+                                        ? 'Warned Against Trade'
+                                        : 'Neutral / Sideways')}
                                   </span>
-                                )}
+                                </span>
                               </div>
 
-                              <div className="text-[10px] font-mono text-[#94A3B8] mt-1 flex items-center gap-2 flex-wrap">
+                              <div className="text-[10px] font-mono tabular-nums text-[#94A3B8] mt-1 flex items-center gap-2 flex-wrap">
                                 <span>
                                   Entry:{' '}
-                                  <strong className={auditSection === 'failed' ? 'text-amber-300' : 'text-emerald-300'}>
+                                  <strong
+                                    className={
+                                      isFailedGroup
+                                        ? 'text-rose-300'
+                                        : isWarnedGroup
+                                        ? 'text-emerald-300'
+                                        : 'text-amber-300'
+                                    }
+                                  >
                                     {ind.entrySignal}
                                   </strong>{' '}
                                   ({ind.entryScore >= 0 ? '+' : ''}
@@ -1202,49 +1283,69 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                             </div>
                           </button>
 
-                          {/* Self-Learned Weight Adjustment Badge */}
+                          {/* Compact 3-Part Bangla + English Analysis Block (Always visible for EVERY indicator) */}
+                          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5 space-y-1.5 text-[11px] leading-relaxed">
+                            <p className="text-slate-200">
+                              <span className="font-bold text-cyan-300">কী ঘটেছিল: </span>
+                              <span>{ind.whatHappened || ind.explanation}</span>
+                            </p>
+                            <p className="text-slate-300">
+                              <span className="font-bold text-amber-300">কেন এমন হলো: </span>
+                              <span>
+                                {ind.why ||
+                                  `${ind.entrySignal} (${ind.entryScore >= 0 ? '+' : ''}${ind.entryScore.toFixed(2)}σ) এবং ${ind.note} ডাটার ভিত্তিতে মুভ হয়েছে।`}
+                              </span>
+                            </p>
+                            <p className="text-emerald-200">
+                              <span className="font-bold text-emerald-400">এখন কী করা উচিত: </span>
+                              <span>
+                                {ind.recommendedAction ||
+                                  'বর্তমান সেটিংস পর্যালোচনা করে প্রয়োজন হলে Vote Weight এডজাস্ট করুন।'}
+                              </span>
+                            </p>
+                          </div>
+
+                          {/* Self-Learned Weight Calibration Metadata Line */}
                           {cal && (
-                            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-800/60">
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-slate-800/60 text-[10px] font-mono tabular-nums">
                               <span
-                                className={`inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg border ${
+                                className={`font-semibold ${
                                   isDowngradedVeto
-                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    ? 'text-amber-300'
                                     : isWeightReduced
-                                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-200'
+                                    ? 'text-rose-300'
                                     : isBoosted
-                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                                    : 'bg-slate-800/90 border-slate-700 text-slate-300'
+                                    ? 'text-emerald-300'
+                                    : 'text-slate-300'
                                 }`}
                               >
-                                <Activity className="w-3 h-3 shrink-0" />
-                                <span>Self-Learned: {cal.adjustmentLabel}</span>
+                                Self-Learned: {cal.adjustmentLabel}
                               </span>
 
-                              <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                              <span className="text-slate-400">
                                 Samples: {cal.samples}/20
                                 {cal.falseVetoRatePct > 0 ? ` · False-Veto: ${cal.falseVetoRatePct}%` : ''}
                               </span>
                             </div>
                           )}
 
-                          {/* Expandable Root-Cause Explanation & Manual Override */}
+                          {/* Expandable Raw Telemetry & Vote Weight Override */}
                           {isExpanded && (
-                            <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5 space-y-2">
-                              <p className="text-[11px] text-slate-200 leading-relaxed">{ind.explanation}</p>
+                            <div className="bg-[#0B0E14] border border-slate-800/70 rounded-xl p-2.5 space-y-2">
                               <div className="text-[10px] font-mono text-slate-400">
                                 Raw Reading: {ind.note}
                               </div>
 
-                              {auditSection === 'failed' && (
+                              {(isFailedGroup || isWarnedGroup) && (
                                 <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
-                                  <span className="text-[10px] text-cyan-300 font-mono">
-                                    Vote Weight: {ind.currentVoteWeight ?? 3}x → {ind.recommendedVoteWeight ?? 2}x
+                                  <span className="text-[10px] text-cyan-300 font-mono tabular-nums">
+                                    Vote Weight: {ind.currentVoteWeight ?? 3}x → {ind.recommendedVoteWeight ?? (isFailedGroup ? 2 : 4)}x
                                   </span>
                                   <button
                                     type="button"
                                     disabled={isApplied || isApplying}
                                     onClick={() => handleApplyFix(ind)}
-                                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border transition-all cursor-pointer ${
+                                    className={`min-h-[36px] px-3 py-1 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 border transition-all cursor-pointer ${
                                       isApplied
                                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 cursor-default'
                                         : 'bg-cyan-500 hover:bg-cyan-400 border-cyan-400 text-slate-950 font-black'
@@ -1263,7 +1364,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                                     ) : (
                                       <>
                                         <Wrench className="w-3 h-3" />
-                                        <span>Lock Adjustment</span>
+                                        <span>{isWarnedGroup && !isTpTrade ? 'Boost Veto Weight' : 'Lock Adjustment'}</span>
                                       </>
                                     )}
                                   </button>

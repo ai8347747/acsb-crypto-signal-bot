@@ -35,6 +35,34 @@ export interface ExchangeHealthStats {
   lastProvider: string;
 }
 
+export interface DiscoveredUniverseResult {
+  symbols: string[];
+  source: string;
+  totalEligible: number;
+  minVolumeUsd: number;
+  fetchedAt: number;
+  error: string | null;
+}
+
+export interface KlineFetchResult {
+  candles: OhlcvCandle[];
+  provider: string | null;
+  error: string | null;
+}
+
+const STABLE_OR_EXOTIC_EXCLUSIONS = new Set([
+  'USDCUSDT',
+  'FDUSDUSDT',
+  'TUSDUSDT',
+  'BUSDUSDT',
+  'USDPUSDT',
+  'DAIUSDT',
+  'EURUSDT',
+  'AEURUSDT',
+  'XAUTUSDT',
+  'PAXGUSDT'
+]);
+
 class AsyncRateLimiter {
   private queue: Array<() => void> = [];
   private active = 0;
@@ -42,8 +70,8 @@ class AsyncRateLimiter {
   private cooldownUntilMs = 0;
 
   constructor(
-    private readonly maxConcurrent = 3,
-    private readonly minSpacingMs = 110
+    private readonly maxConcurrent = 5,
+    private readonly minSpacingMs = 75
   ) {}
 
   public applyServerBackoff(waitMs: number): void {
@@ -92,8 +120,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function symbolToOkxSwapInstId(symbol: string): string | null {
+  const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!clean.endsWith('USDT') || clean.length <= 4) return null;
+  const base = clean.slice(0, -4);
+  return `${base}-USDT-SWAP`;
+}
+
 export class ResilientExchangeClient {
-  private readonly limiter = new AsyncRateLimiter(3, 120);
+  private readonly limiter = new AsyncRateLimiter(5, 75);
   public readonly stats: ExchangeHealthStats = {
     totalRequests: 0,
     rateLimitedCount: 0,
@@ -129,11 +164,10 @@ export class ResilientExchangeClient {
         );
         clearTimeout(timer);
 
-        // Adaptive weight header throttling for Binance APIs
         const usedWeight = Number(
           res.headers.get('x-mbx-used-weight-1m') || res.headers.get('x-mbx-used-weight') || 0
         );
-        if (usedWeight > 1000) {
+        if (usedWeight > 1050) {
           this.limiter.applyServerBackoff(2_000);
         }
 
@@ -143,16 +177,17 @@ export class ResilientExchangeClient {
           const backoffMs =
             retryAfterSec > 0
               ? retryAfterSec * 1000
-              : Math.min(20_000, 1200 * Math.pow(2, attempt) + Math.floor(Math.random() * 400));
+              : Math.min(18_000, 1200 * Math.pow(2, attempt) + Math.floor(Math.random() * 400));
           this.limiter.applyServerBackoff(backoffMs);
           this.stats.retryCount += 1;
           await sleep(backoffMs);
+          lastErr = new Error(`HTTP ${res.status} rate-limited on ${url}`);
           continue;
         }
 
         if (res.status >= 500) {
           this.stats.retryCount += 1;
-          const backoffMs = 600 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+          const backoffMs = 500 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
           await sleep(backoffMs);
           lastErr = new Error(`HTTP ${res.status} from ${url}`);
           continue;
@@ -164,7 +199,7 @@ export class ResilientExchangeClient {
         lastErr = err instanceof Error ? err : new Error(String(err));
         if (attempt < maxAttempts - 1) {
           this.stats.retryCount += 1;
-          const backoffMs = 500 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
+          const backoffMs = 450 * Math.pow(2, attempt) + Math.floor(Math.random() * 250);
           await sleep(backoffMs);
         }
       }
@@ -175,9 +210,174 @@ export class ResilientExchangeClient {
     throw lastErr || new Error(`Failed fetching ${url}`);
   }
 
-  public async fetchLivePrices(symbols: string[]): Promise<Record<string, number>> {
-    const wanted = new Set(symbols.map((s) => s.toUpperCase()));
+  public async fetchTopLiquidUsdtPerps(
+    minVolumeUsd = 15_000_000,
+    maxPairs = 70
+  ): Promise<DiscoveredUniverseResult> {
+    const safeCap = Math.max(15, Math.min(80, Math.round(maxPairs)));
+    const errors: string[] = [];
+
+    // 1. Primary: Binance USD-M Perpetual Futures (exchangeInfo + 24hr tickers)
+    for (const base of BINANCE_FUTURES_BASES) {
+      try {
+        const [infoRes, tickRes] = await Promise.all([
+          this.fetchWithBackoff(`${base}/fapi/v1/exchangeInfo`, 12_000),
+          this.fetchWithBackoff(`${base}/fapi/v1/ticker/24hr`, 12_000)
+        ]);
+        if (!infoRes.ok || !tickRes.ok) {
+          errors.push(`Binance Futures HTTP ${!infoRes.ok ? infoRes.status : tickRes.status}`);
+          continue;
+        }
+        const infoJson: any = await infoRes.json();
+        const tickersRaw: any[] = await tickRes.json();
+        const activePerps = new Set<string>();
+        for (const s of infoJson?.symbols || []) {
+          if (
+            s?.status === 'TRADING' &&
+            s?.contractType === 'PERPETUAL' &&
+            s?.quoteAsset === 'USDT' &&
+            typeof s?.symbol === 'string' &&
+            !STABLE_OR_EXOTIC_EXCLUSIONS.has(s.symbol.toUpperCase())
+          ) {
+            activePerps.add(s.symbol.toUpperCase());
+          }
+        }
+        const ranked = (Array.isArray(tickersRaw) ? tickersRaw : [])
+          .map((t) => ({
+            symbol: String(t?.symbol || '').toUpperCase(),
+            quoteVolume: Number(t?.quoteVolume || 0),
+            lastPrice: Number(t?.lastPrice || 0)
+          }))
+          .filter(
+            (t) =>
+              activePerps.has(t.symbol) &&
+              Number.isFinite(t.quoteVolume) &&
+              t.quoteVolume >= minVolumeUsd &&
+              Number.isFinite(t.lastPrice) &&
+              t.lastPrice > 0
+          )
+          .sort((a, b) => b.quoteVolume - a.quoteVolume);
+
+        if (ranked.length > 0) {
+          this.stats.lastProvider = 'binance-futures';
+          return {
+            symbols: ranked.slice(0, safeCap).map((r) => r.symbol),
+            source: 'binance-futures',
+            totalEligible: ranked.length,
+            minVolumeUsd,
+            fetchedAt: Date.now(),
+            error: null
+          };
+        }
+      } catch (err: any) {
+        errors.push(`Binance Futures: ${err?.message || err}`);
+      }
+    }
+
+    // 2. Fallback: Bybit Linear Perpetual Futures
+    try {
+      const res = await this.fetchWithBackoff('https://api.bybit.com/v5/market/tickers?category=linear', 12_000);
+      if (res.ok) {
+        const json: any = await res.json();
+        const rows: any[] = Array.isArray(json?.result?.list) ? json.result.list : [];
+        const ranked = rows
+          .map((r) => ({
+            symbol: String(r?.symbol || '').toUpperCase(),
+            quoteVolume: Number(r?.turnover24h || 0),
+            lastPrice: Number(r?.lastPrice || 0)
+          }))
+          .filter(
+            (r) =>
+              r.symbol.endsWith('USDT') &&
+              !/-\d+$/.test(r.symbol) &&
+              !STABLE_OR_EXOTIC_EXCLUSIONS.has(r.symbol) &&
+              Number.isFinite(r.quoteVolume) &&
+              r.quoteVolume >= minVolumeUsd &&
+              Number.isFinite(r.lastPrice) &&
+              r.lastPrice > 0
+          )
+          .sort((a, b) => b.quoteVolume - a.quoteVolume);
+
+        if (ranked.length > 0) {
+          this.stats.lastProvider = 'bybit-linear';
+          return {
+            symbols: ranked.slice(0, safeCap).map((r) => r.symbol),
+            source: 'bybit-linear',
+            totalEligible: ranked.length,
+            minVolumeUsd,
+            fetchedAt: Date.now(),
+            error: null
+          };
+        }
+      } else {
+        errors.push(`Bybit Linear HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      errors.push(`Bybit Linear: ${err?.message || err}`);
+    }
+
+    // 3. Fallback: OKX USDT-M Perpetual Swap
+    try {
+      const res = await this.fetchWithBackoff('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 12_000);
+      if (res.ok) {
+        const json: any = await res.json();
+        const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+        const ranked = rows
+          .filter((r) => typeof r?.instId === 'string' && r.instId.endsWith('-USDT-SWAP'))
+          .map((r) => {
+            const sym = `${String(r.instId).split('-')[0].toUpperCase()}USDT`;
+            const last = Number(r?.last || 0);
+            const volCcy = Number(r?.volCcy24h || 0);
+            const estUsd = volCcy * last;
+            return { symbol: sym, quoteVolume: estUsd, lastPrice: last };
+          })
+          .filter(
+            (r) =>
+              !STABLE_OR_EXOTIC_EXCLUSIONS.has(r.symbol) &&
+              Number.isFinite(r.quoteVolume) &&
+              r.quoteVolume >= minVolumeUsd &&
+              r.lastPrice > 0
+          )
+          .sort((a, b) => b.quoteVolume - a.quoteVolume);
+
+        if (ranked.length > 0) {
+          this.stats.lastProvider = 'okx-swap';
+          return {
+            symbols: ranked.slice(0, safeCap).map((r) => r.symbol),
+            source: 'okx-swap',
+            totalEligible: ranked.length,
+            minVolumeUsd,
+            fetchedAt: Date.now(),
+            error: null
+          };
+        }
+      } else {
+        errors.push(`OKX Swap HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      errors.push(`OKX Swap: ${err?.message || err}`);
+    }
+
+    return {
+      symbols: [...DEFAULT_LIQUID_PERP_SYMBOLS],
+      source: 'curated-fallback',
+      totalEligible: DEFAULT_LIQUID_PERP_SYMBOLS.length,
+      minVolumeUsd,
+      fetchedAt: Date.now(),
+      error: errors.join(' | ') || 'All exchange discovery endpoints failed'
+    };
+  }
+
+  public async fetchLivePrices(
+    symbols: string[]
+  ): Promise<{ prices: Record<string, number>; provider: string | null; error: string | null }> {
+    const wanted = new Set(symbols.map((s) => s.toUpperCase()).filter((s) => s && s !== 'ALL'));
     const out: Record<string, number> = {};
+    const errors: string[] = [];
+
+    if (wanted.size === 0) {
+      return { prices: out, provider: null, error: 'No valid symbols provided for price fetch' };
+    }
 
     // 1. Primary: Binance Futures USD-M Ticker
     for (const base of BINANCE_FUTURES_BASES) {
@@ -196,11 +396,14 @@ export class ResilientExchangeClient {
           }
           if (Object.keys(out).length > 0) {
             this.stats.lastProvider = 'binance-futures';
-            return out;
+            return { prices: out, provider: 'binance-futures', error: null };
           }
+          errors.push('Binance Futures returned 0 matching symbols');
+        } else {
+          errors.push(`Binance Futures HTTP ${res.status}`);
         }
-      } catch {
-        // Fallback below
+      } catch (err: any) {
+        errors.push(`Binance Futures: ${err?.message || err}`);
       }
     }
 
@@ -219,14 +422,44 @@ export class ResilientExchangeClient {
         }
         if (Object.keys(out).length > 0) {
           this.stats.lastProvider = 'bybit-linear';
-          return out;
+          return { prices: out, provider: 'bybit-linear', error: null };
         }
+        errors.push('Bybit Linear returned 0 matching symbols');
+      } else {
+        errors.push(`Bybit Linear HTTP ${res.status}`);
       }
-    } catch {
-      // Fallback to Binance Spot mirrors
+    } catch (err: any) {
+      errors.push(`Bybit Linear: ${err?.message || err}`);
     }
 
-    // 3. Fallback: Binance Spot public mirrors
+    // 3. Fallback: OKX Swap Tickers
+    try {
+      const res = await this.fetchWithBackoff('https://www.okx.com/api/v5/market/tickers?instType=SWAP');
+      if (res.ok) {
+        const json: any = await res.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        for (const row of rows) {
+          const instId = String(row?.instId || '');
+          if (!instId.endsWith('-USDT-SWAP')) continue;
+          const sym = `${instId.split('-')[0].toUpperCase()}USDT`;
+          const price = Number(row?.last);
+          if (wanted.has(sym) && Number.isFinite(price) && price > 0) {
+            out[sym] = price;
+          }
+        }
+        if (Object.keys(out).length > 0) {
+          this.stats.lastProvider = 'okx-swap';
+          return { prices: out, provider: 'okx-swap', error: null };
+        }
+        errors.push('OKX Swap returned 0 matching symbols');
+      } else {
+        errors.push(`OKX Swap HTTP ${res.status}`);
+      }
+    } catch (err: any) {
+      errors.push(`OKX Swap: ${err?.message || err}`);
+    }
+
+    // 4. Fallback: Binance Spot public mirrors
     for (const base of BINANCE_SPOT_BASES) {
       try {
         const res = await this.fetchWithBackoff(`${base}/api/v3/ticker/price`);
@@ -242,25 +475,33 @@ export class ResilientExchangeClient {
             }
           }
           if (Object.keys(out).length > 0) {
-            this.stats.lastProvider = base.replace(/^https?:\/\//, '');
-            return out;
+            const prov = base.replace(/^https?:\/\//, '');
+            this.stats.lastProvider = prov;
+            return { prices: out, provider: prov, error: null };
           }
+        } else {
+          errors.push(`${base} HTTP ${res.status}`);
         }
-      } catch {
-        // Next mirror
+      } catch (err: any) {
+        errors.push(`${base}: ${err?.message || err}`);
       }
     }
 
-    return out;
+    const errMsg = errors.join(' | ') || 'All exchange ticker feeds failed';
+    this.stats.lastError = errMsg;
+    return { prices: out, provider: null, error: errMsg };
   }
 
-  public async fetchKlines(
+  public async fetchKlinesWithDiagnostics(
     symbol: string,
     interval: '5m' | '15m' | '1h' | '4h',
     limit = 220
-  ): Promise<OhlcvCandle[]> {
+  ): Promise<KlineFetchResult> {
     const cleanSym = symbol.toUpperCase();
     const safeLimit = Math.max(60, Math.min(500, Math.floor(limit)));
+    const errors: string[] = [];
+    const tfMs =
+      interval === '5m' ? 300_000 : interval === '15m' ? 900_000 : interval === '1h' ? 3_600_000 : 14_400_000;
 
     // 1. Primary: Binance USD-M Futures Klines
     for (const base of BINANCE_FUTURES_BASES) {
@@ -272,19 +513,27 @@ export class ResilientExchangeClient {
           const raw = await res.json();
           if (Array.isArray(raw) && raw.length > 0) {
             this.stats.lastProvider = 'binance-futures';
-            return raw.map((k: any[]) => ({
-              openTime: Number(k[0]),
-              open: Number(k[1]),
-              high: Number(k[2]),
-              low: Number(k[3]),
-              close: Number(k[4]),
-              volume: Number(k[5]),
-              closeTime: Number(k[6])
-            }));
+            return {
+              candles: raw.map((k: any[]) => ({
+                openTime: Number(k[0]),
+                open: Number(k[1]),
+                high: Number(k[2]),
+                low: Number(k[3]),
+                close: Number(k[4]),
+                volume: Number(k[5]),
+                closeTime: Number(k[6])
+              })),
+              provider: 'binance-futures',
+              error: null
+            };
           }
+          errors.push(`Binance Futures empty klines`);
+        } else {
+          const txt = await res.text().catch(() => '');
+          errors.push(`Binance Futures HTTP ${res.status}${txt ? `: ${txt.slice(0, 80)}` : ''}`);
         }
-      } catch {
-        // Try fallback
+      } catch (err: any) {
+        errors.push(`Binance Futures: ${err?.message || err}`);
       }
     }
 
@@ -299,28 +548,72 @@ export class ResilientExchangeClient {
         const raw = Array.isArray(json?.result?.list) ? json.result.list : [];
         if (raw.length > 0) {
           this.stats.lastProvider = 'bybit-linear';
-          // Bybit returns newest first -> reverse to ascending chronological order
-          const tfMs =
-            interval === '5m' ? 300_000 : interval === '15m' ? 900_000 : interval === '1h' ? 3_600_000 : 14_400_000;
-          return [...raw].reverse().map((k: any[]) => {
-            const openTime = Number(k[0]);
-            return {
-              openTime,
-              open: Number(k[1]),
-              high: Number(k[2]),
-              low: Number(k[3]),
-              close: Number(k[4]),
-              volume: Number(k[5]),
-              closeTime: openTime + tfMs
-            };
-          });
+          return {
+            candles: [...raw].reverse().map((k: any[]) => {
+              const openTime = Number(k[0]);
+              return {
+                openTime,
+                open: Number(k[1]),
+                high: Number(k[2]),
+                low: Number(k[3]),
+                close: Number(k[4]),
+                volume: Number(k[5]),
+                closeTime: openTime + tfMs
+              };
+            }),
+            provider: 'bybit-linear',
+            error: null
+          };
         }
+        errors.push(`Bybit Linear empty (${json?.retMsg || 'no data'})`);
+      } else {
+        errors.push(`Bybit Linear HTTP ${res.status}`);
       }
-    } catch {
-      // Fallback to Binance Spot mirrors
+    } catch (err: any) {
+      errors.push(`Bybit Linear: ${err?.message || err}`);
     }
 
-    // 3. Fallback: Binance Spot public mirrors
+    // 3. Fallback: OKX USDT-M Swap Klines
+    const okxInst = symbolToOkxSwapInstId(cleanSym);
+    if (okxInst) {
+      try {
+        const okxBar = interval === '5m' ? '5m' : interval === '15m' ? '15m' : interval === '1h' ? '1H' : '4H';
+        const okxLimit = Math.min(300, safeLimit);
+        const res = await this.fetchWithBackoff(
+          `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(okxInst)}&bar=${okxBar}&limit=${okxLimit}`
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          const raw = Array.isArray(json?.data) ? json.data : [];
+          if (raw.length > 0) {
+            this.stats.lastProvider = 'okx-swap';
+            return {
+              candles: [...raw].reverse().map((k: any[]) => {
+                const openTime = Number(k[0]);
+                return {
+                  openTime,
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Number(k[5]),
+                  closeTime: openTime + tfMs
+                };
+              }),
+              provider: 'okx-swap',
+              error: null
+            };
+          }
+          errors.push(`OKX Swap empty (${json?.msg || 'no data'})`);
+        } else {
+          errors.push(`OKX Swap HTTP ${res.status}`);
+        }
+      } catch (err: any) {
+        errors.push(`OKX Swap: ${err?.message || err}`);
+      }
+    }
+
+    // 4. Fallback: Binance Spot public mirrors
     for (const base of BINANCE_SPOT_BASES) {
       try {
         const res = await this.fetchWithBackoff(
@@ -329,23 +622,41 @@ export class ResilientExchangeClient {
         if (res.ok) {
           const raw = await res.json();
           if (Array.isArray(raw) && raw.length > 0) {
-            this.stats.lastProvider = base.replace(/^https?:\/\//, '');
-            return raw.map((k: any[]) => ({
-              openTime: Number(k[0]),
-              open: Number(k[1]),
-              high: Number(k[2]),
-              low: Number(k[3]),
-              close: Number(k[4]),
-              volume: Number(k[5]),
-              closeTime: Number(k[6])
-            }));
+            const prov = base.replace(/^https?:\/\//, '');
+            this.stats.lastProvider = prov;
+            return {
+              candles: raw.map((k: any[]) => ({
+                openTime: Number(k[0]),
+                open: Number(k[1]),
+                high: Number(k[2]),
+                low: Number(k[3]),
+                close: Number(k[4]),
+                volume: Number(k[5]),
+                closeTime: Number(k[6])
+              })),
+              provider: prov,
+              error: null
+            };
           }
+        } else {
+          errors.push(`${base} HTTP ${res.status}`);
         }
-      } catch {
-        // Continue mirror chain
+      } catch (err: any) {
+        errors.push(`${base}: ${err?.message || err}`);
       }
     }
 
-    return [];
+    const errMsg = errors.join(' | ') || `No klines returned for ${cleanSym}`;
+    this.stats.lastError = errMsg;
+    return { candles: [], provider: null, error: errMsg };
+  }
+
+  public async fetchKlines(
+    symbol: string,
+    interval: '5m' | '15m' | '1h' | '4h',
+    limit = 220
+  ): Promise<OhlcvCandle[]> {
+    const res = await this.fetchKlinesWithDiagnostics(symbol, interval, limit);
+    return res.candles;
   }
 }

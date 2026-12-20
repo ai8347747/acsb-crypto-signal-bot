@@ -17,11 +17,15 @@ export interface PythonEngineStatus {
 interface PythonEngineStatusBadgeProps {
   compact?: boolean;
   externalStatus?: PythonEngineStatus | null;
+  livePingMs?: number | null;
+  lastSyncedLabel?: string | null;
 }
 
 export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = ({
   compact = false,
-  externalStatus = null
+  externalStatus = null,
+  livePingMs = null,
+  lastSyncedLabel = null
 }) => {
   const [status, setStatus] = useState<PythonEngineStatus | null>(externalStatus);
   const [checking, setChecking] = useState<boolean>(!externalStatus);
@@ -60,13 +64,17 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
 
   useEffect(() => {
     fetchStatus(false);
-    const timer = setInterval(() => fetchStatus(false), 45_000);
+    const timer = setInterval(() => fetchStatus(false), 15_000);
     return () => clearInterval(timer);
   }, [fetchStatus]);
 
   const isOnline = Boolean(status?.online);
   const hostLabel = status?.host || 'acsb-crypto-signal-bot.onrender.com';
-  const latencyLabel = status?.latencyMs !== null && status?.latencyMs !== undefined ? `${status.latencyMs}ms` : '--';
+  const effectiveLatency =
+    livePingMs !== null && Number.isFinite(livePingMs) && livePingMs >= 0
+      ? Math.round(livePingMs)
+      : status?.latencyMs;
+  const latencyLabel = effectiveLatency !== null && effectiveLatency !== undefined ? `${effectiveLatency}ms` : '--';
 
   if (compact) {
     return (
@@ -124,7 +132,7 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
           {checking && !status
             ? `Connecting to ${hostLabel}...`
             : isOnline
-            ? `Python Quant Live • ${hostLabel}`
+            ? `Python Quant Live • ${hostLabel}${lastSyncedLabel ? ` • ${lastSyncedLabel}` : ''}`
             : `Python Quant Offline (${status?.error || 'Standby'}) • TS Backup Active`}
         </span>
       </div>

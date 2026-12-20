@@ -4,6 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
+import { appendPermanentSignal, appendPermanentTrade } from './permanentLog.js';
+import {
+  buildNewSignalTelegramMessage,
+  buildFollowUpTelegramMessage,
+  buildAppSignalDeepLink
+} from './telegramDeepLinks.js';
 
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 
@@ -863,6 +869,14 @@ function createSignalFromAnalysis(analysis, nowMs) {
     stoppedOut: false,
     stoppedOutAtMs: null,
     status: 'MONITORING',
+    telegramMessageId: null,
+    originalStopLossPrice: stopLossPrice,
+    breakevenActive: false,
+    newAlertSent: false,
+    tp1AlertSent: false,
+    tp2AlertSent: false,
+    beAlertSent: false,
+    slAlertSent: false,
     entryTelegramSent: false,
     slTelegramSent: false,
     slFcmSent: false
@@ -874,85 +888,83 @@ function createSignalFromAnalysis(analysis, nowMs) {
 // ---------------------------------------------------------------------------
 
 function formatTelegramNewSignalHtml(sig) {
-  const dirIcon = sig.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
-  const scalpLines = sig.targets
-    .slice(0, 3)
-    .map((tp) => `🎯 <b>Target ${tp.level}:</b> <code>${escapeHtml(tp.priceFormatted)}</code> (+${tp.expectedRoiPct.toFixed(1)}% ROI)`)
-    .join('\n');
-  const dayLines = sig.targets
-    .slice(3, 6)
-    .map((tp) => `🎯 <b>Target ${tp.level}:</b> <code>${escapeHtml(tp.priceFormatted)}</code> (+${tp.expectedRoiPct.toFixed(1)}% ROI)`)
-    .join('\n');
-  const swingLines = sig.targets
-    .slice(6, 8)
-    .map((tp) => `🎯 <b>Target ${tp.level}:</b> <code>${escapeHtml(tp.priceFormatted)}</code> (+${tp.expectedRoiPct.toFixed(1)}% ROI)`)
-    .join('\n');
-
-  return (
-    `🤖 <b>AMTOLA CRYPTO SIGNALS BOT (ACSB)</b>\n\n` +
-    `🪙 <b>Coin:</b> #${escapeHtml(sig.pair)}\n` +
-    `📈 <b>Direction:</b> <b>${dirIcon}</b>\n` +
-    `⚡ <b>Leverage:</b> ${escapeHtml(sig.leverageLabel)} (${escapeHtml(sig.timeframe)})\n` +
-    `★ <b>Entry:</b> <code>${escapeHtml(sig.entryRange)}</code> ★\n` +
-    `🔥<b>Stoploss :</b> <code>${escapeHtml(sig.stopLossFormatted)}</code> ${escapeHtml(sig.stopLossDetail)}🔥\n\n` +
-    `<b>ミ★ SCALPING ★彡</b>\n${scalpLines}\n` +
-    `<b>ミ★ DAY TRADING ★彡</b>\n${dayLines}\n` +
-    `<b>ミ★ SWING TRADING ★彡</b>\n${swingLines}\n\n` +
-    `💼 <b>Margin :</b> ${escapeHtml(sig.marginLabel)}\n` +
-    `📊 <b>Position Size :</b> ${escapeHtml(sig.positionSizeLabel)}\n` +
-    `🎯 <b>Risk / Reward (TP3) :</b> ${escapeHtml(sig.riskReward)} • <b>AI Score:</b> ${sig.score}% ${escapeHtml(sig.analysisSentiment)}\n` +
-    `🧠 <i>${escapeHtml(sig.reasonBreakdown)}</i>`
-  );
+  return buildNewSignalTelegramMessage({
+    signalId: sig.id,
+    signalCode: sig.signalCode,
+    pair: sig.pair,
+    timeframe: sig.timeframe || '1H',
+    direction: sig.direction,
+    leverageNum: sig.leverageNum,
+    entryRange: sig.entryRange,
+    entryPrice: sig.entryPrice,
+    stopLossFormatted: sig.stopLossFormatted,
+    stopLossPrice: sig.stopLossPrice,
+    stopLossDetail: sig.stopLossDetail,
+    targets: sig.targets || [],
+    score: sig.score,
+    riskReward: sig.riskReward,
+    analysisSentiment: sig.analysisSentiment,
+    reasonBreakdown: sig.reasonBreakdown,
+    marginLabel: sig.marginLabel,
+    positionSizeLabel: sig.positionSizeLabel
+  });
 }
 
-function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roiPct, periodText }) {
-  const cleanPair = escapeHtml(sig.pair);
-  const period = escapeHtml(periodText);
-
-  if (type === 'TP') {
-    const roiStr = Math.abs(roiPct).toFixed(2);
-    return (
-      `<b>Binance Futures</b>\n` +
-      `#${cleanPair} Take-Profit target ${targetLevel} ✅\n` +
-      `Profit: +${roiStr}% 📈\n` +
-      `Period: ${period} ⏰\n` +
-      `━━━━━━━━━━━━━━━━━━\n` +
-      `Direction: <b>${sig.direction} ${sig.leverageNum}x</b> | Entry: <code>$${escapeHtml(formatDynamicPrice(sig.entryPrice))}</code> | Hit: <code>$${escapeHtml(hitPriceFormatted)}</code>`
-    );
-  }
-
-  return (
-    `<b>Binance Futures</b>\n` +
-    `#${cleanPair} Stop-Loss Hit ❌ (STOPPED OUT)\n` +
-    `Loss: -${Math.abs(roiPct).toFixed(2)}% 📉\n` +
-    `Period: ${period} ⏰\n` +
-    `━━━━━━━━━━━━━━━━━━\n` +
-    `Direction: <b>${sig.direction} ${sig.leverageNum}x</b> | Entry: <code>$${escapeHtml(formatDynamicPrice(sig.entryPrice))}</code> | SL: <code>$${escapeHtml(hitPriceFormatted)}</code>`
-  );
+function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roiPct, periodText, chatId }) {
+  const eventType = type === 'BE' ? 'BE' : type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
+  return buildFollowUpTelegramMessage({
+    signalId: sig.id,
+    signalCode: sig.signalCode,
+    eventType,
+    targetLevel,
+    pair: sig.pair,
+    timeframe: sig.timeframe || '1H',
+    direction: sig.direction,
+    leverageNum: sig.leverageNum,
+    entryPrice: sig.entryPrice,
+    eventPriceFormatted: hitPriceFormatted,
+    stopLossPrice: sig.stopLossPrice,
+    stopLossFormatted: sig.stopLossFormatted,
+    breakevenActive: Boolean(sig.breakevenActive),
+    roiPct,
+    periodText,
+    chatId,
+    telegramMessageId: sig.telegramMessageId,
+    tab: type === 'SL' ? 'portfolio' : 'signals'
+  });
 }
 
-async function sendTelegramMessage(token, chatId, htmlText) {
+async function sendTelegramMessage(token, chatId, htmlText, options = {}) {
   if (!token || !chatId) {
     console.log('[Telegram] Skipping send (TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set).');
     return { ok: false, skipped: true };
+  }
+
+  const body = {
+    chat_id: chatId,
+    text: htmlText,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true
+  };
+  if (options.reply_markup) {
+    body.reply_markup = options.reply_markup;
+  }
+  if (Number.isFinite(Number(options.reply_to_message_id)) && Number(options.reply_to_message_id) > 0) {
+    body.reply_to_message_id = Math.floor(Number(options.reply_to_message_id));
+    body.allow_sending_without_reply = true;
   }
 
   const url = `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: htmlText,
-      parse_mode: 'HTML',
-      disable_web_page_preview: true
-    })
+    body: JSON.stringify(body)
   });
   const data = await res.json();
   if (!data.ok) {
     throw new Error(`Telegram API error: ${data.description || res.statusText}`);
   }
-  return { ok: true, messageId: data.result?.message_id };
+  return { ok: true, messageId: data.result?.message_id ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,21 +1185,29 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
         sig.status = 'STOPPED OUT';
         slHitsCount++;
 
-        if (!sig.slTelegramSent || !sig.slFcmSent) {
+        const slAlreadySent = Boolean(sig.slAlertSent || sig.slTelegramSent);
+        if (!slAlreadySent || !sig.slFcmSent) {
           const slRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
 
-          if (!sig.slTelegramSent) {
-            const html = formatTelegramTpSlHtml({
+          if (!slAlreadySent) {
+            const msg = formatTelegramTpSlHtml({
               sig,
               type: 'SL',
               hitPriceFormatted: sig.stopLossFormatted,
               roiPct: slRoi,
-              periodText
+              periodText,
+              chatId
             });
             try {
-              const res = await sendTelegramMessage(botToken, chatId, html);
-              if (res.ok || res.skipped) sig.slTelegramSent = true;
+              const res = await sendTelegramMessage(botToken, chatId, msg.html, {
+                reply_markup: msg.reply_markup,
+                reply_to_message_id: msg.reply_to_message_id
+              });
+              if (res.ok || res.skipped) {
+                sig.slTelegramSent = true;
+                sig.slAlertSent = true;
+              }
             } catch (err) {
               console.error(`[Telegram] SL alert failed for ${sig.pair}: ${err.message}`);
             }
@@ -1199,7 +1219,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
               body: `${sig.direction} ${sig.leverageNum}x hit SL at $${sig.stopLossFormatted} (-${Math.abs(slRoi).toFixed(1)}% ROI • ${periodText})`,
               type: 'sl',
               tag: `acsb-sl-${sig.id}`,
-              url: '/'
+              url: buildAppSignalDeepLink(sig.id, 'portfolio')
             });
             sig.slFcmSent = true;
           }
@@ -1223,18 +1243,71 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
 
           const exactRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, tp.price, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
-          const html = formatTelegramTpSlHtml({
-            sig,
-            type: 'TP',
-            targetLevel: tp.level,
-            hitPriceFormatted: tp.priceFormatted,
-            roiPct: exactRoi,
-            periodText
-          });
-          try {
-            await sendTelegramMessage(botToken, chatId, html);
-          } catch (err) {
-            console.error(`[Telegram] TP${tp.level} alert failed for ${sig.pair}: ${err.message}`);
+
+          // Move SL to Breakeven after TP1 hit
+          let justMovedToBe = false;
+          if (tp.level === 1 && !sig.breakevenActive) {
+            const shouldMoveBe = isLong
+              ? sig.stopLossPrice < sig.entryPrice
+              : sig.stopLossPrice > sig.entryPrice;
+            if (shouldMoveBe) {
+              sig.originalStopLossPrice = sig.originalStopLossPrice ?? sig.stopLossPrice;
+              sig.stopLossPrice = sig.entryPrice;
+              sig.stopLossFormatted = formatDynamicPrice(sig.entryPrice);
+              sig.breakevenActive = true;
+              justMovedToBe = true;
+            }
+          }
+
+          const shouldSendTp =
+            tp.level === 1
+              ? !sig.tp1AlertSent
+              : tp.level === 2
+              ? !sig.tp2AlertSent
+              : true;
+
+          if (shouldSendTp) {
+            const msg = formatTelegramTpSlHtml({
+              sig,
+              type: 'TP',
+              targetLevel: tp.level,
+              hitPriceFormatted: tp.priceFormatted,
+              roiPct: exactRoi,
+              periodText,
+              chatId
+            });
+            try {
+              const res = await sendTelegramMessage(botToken, chatId, msg.html, {
+                reply_markup: msg.reply_markup,
+                reply_to_message_id: msg.reply_to_message_id
+              });
+              if (res.ok || res.skipped) {
+                if (tp.level === 1) sig.tp1AlertSent = true;
+                if (tp.level === 2) sig.tp2AlertSent = true;
+              }
+            } catch (err) {
+              console.error(`[Telegram] TP${tp.level} alert failed for ${sig.pair}: ${err.message}`);
+            }
+          }
+
+          if (justMovedToBe && !sig.beAlertSent) {
+            const beMsg = formatTelegramTpSlHtml({
+              sig,
+              type: 'BE',
+              hitPriceFormatted: formatDynamicPrice(sig.entryPrice),
+              roiPct: 0,
+              periodText,
+              chatId
+            });
+            try {
+              const beRes = await sendTelegramMessage(botToken, chatId, beMsg.html, {
+                reply_markup: beMsg.reply_markup,
+                reply_to_message_id: beMsg.reply_to_message_id
+              });
+              if (beRes.ok || beRes.skipped) sig.beAlertSent = true;
+            } catch (err) {
+              console.error(`[Telegram] BE alert failed for ${sig.pair}: ${err.message}`);
+            }
           }
 
           await sendFcmMulticastAlert(fcmContext, {
@@ -1242,7 +1315,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
             body: `${sig.direction} ${sig.leverageNum}x hit $${tp.priceFormatted} in ${periodText}`,
             type: 'tp',
             tag: `acsb-tp-${sig.id}-${tp.level}`,
-            url: '/'
+            url: buildAppSignalDeepLink(sig.id, 'signals')
           });
 
           await sleep(300);
@@ -1271,7 +1344,14 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
   }
 
   state.activeSignals = stillActive;
-  state.closedSignals = [...newlyClosed, ...state.closedSignals].slice(0, MAX_CLOSED_HISTORY);
+  // Append-only: never truncate historical closedSignals
+  state.closedSignals = [...newlyClosed, ...state.closedSignals];
+  for (const closedSig of newlyClosed) {
+    await appendPermanentTrade(
+      { ...closedSig, isClosedHistory: true },
+      closedSig.stoppedOut ? 'TRADE_SL_CLOSED' : 'TRADE_TP_CLOSED'
+    );
+  }
   return { tpHitsCount, slHitsCount, closedCount: newlyClosed.length };
 }
 
@@ -1398,13 +1478,21 @@ async function runBot() {
 
   for (const analysis of selectedSetups) {
     const newSig = createSignalFromAnalysis(analysis, startedAt);
-    const html = formatTelegramNewSignalHtml(newSig);
+    const msg = formatTelegramNewSignalHtml(newSig);
 
-    try {
-      const res = await sendTelegramMessage(botToken, chatId, html);
-      newSig.entryTelegramSent = Boolean(res.ok);
-    } catch (err) {
-      console.error(`[Telegram] Failed sending signal ${newSig.pair}: ${err.message}`);
+    if (!newSig.newAlertSent && !newSig.entryTelegramSent) {
+      try {
+        const res = await sendTelegramMessage(botToken, chatId, msg.html, {
+          reply_markup: msg.reply_markup
+        });
+        if (res.ok) {
+          newSig.newAlertSent = true;
+          newSig.entryTelegramSent = true;
+          newSig.telegramMessageId = res.messageId ?? null;
+        }
+      } catch (err) {
+        console.error(`[Telegram] Failed sending signal ${newSig.pair}: ${err.message}`);
+      }
     }
 
     await sendFcmMulticastAlert(fcmContext, {
@@ -1412,11 +1500,13 @@ async function runBot() {
       body: `Entry: ${newSig.entryRange} | TP1: $${newSig.targets[0]?.priceFormatted || 'N/A'} | SL: $${newSig.stopLossFormatted} | Score: ${newSig.score}%`,
       type: 'signal',
       tag: `acsb-signal-${newSig.id}`,
-      url: '/'
+      url: buildAppSignalDeepLink(newSig.id, 'signals')
     });
 
     state.activeSignals.unshift(newSig);
     activeSymbols.add(newSig.symbol);
+    await appendPermanentSignal(newSig, 'SIGNAL_GENERATED');
+    await appendPermanentTrade({ ...newSig, isClosedHistory: false }, 'TRADE_OPENED');
     newSignalsCount++;
     console.log(
       `[ACSB Bot] Signal found & processed: ${newSig.pair} ${newSig.direction} (${newSig.score}%) | Entry ${newSig.entryRange} | SL $${newSig.stopLossFormatted} | R:R ${newSig.riskReward}`

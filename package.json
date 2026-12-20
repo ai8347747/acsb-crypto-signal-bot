@@ -8,6 +8,7 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "bot": "node bot.js",
+    "bot:worker": "node bot_worker.js --single-run",
     "scanner": "tsx worker/scannerMain.ts",
     "worker": "tsx worker/index.ts",
     "clean": "rm -rf dist server.js",

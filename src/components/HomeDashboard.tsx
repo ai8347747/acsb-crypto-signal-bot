@@ -6,6 +6,7 @@ import {
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { useAuth } from '../context/AuthContext';
+import { DEFAULT_PORTFOLIO_TIMEZONE, formatLiveTimestamp } from '../utils/tradeOutcome';
 import {
   isPushNotificationsEnabled,
   setPushNotificationsEnabled,
@@ -40,10 +41,12 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     getPriceData,
     refetchNow,
     syncedSignals,
-    allTpHitSignals,
-    allSlHitSignals,
-    todayProfit10Signals,
-    todayLoss10Signals,
+    todayAllSignals,
+    todayWin10Signals,
+    todayLossSignals,
+    todayPendingSignals,
+    todayBreakevenSignals,
+    syncFromGitHub,
     setPortfolioFilter,
     toAcsbSignalFormat
   } = useSignalSync();
@@ -57,6 +60,121 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   );
   const [alertStatusToast, setAlertStatusToast] = useState<{ ok: boolean; text: string } | null>(null);
   const [enablingAlerts, setEnablingAlerts] = useState(false);
+  const [scanFunnel, setScanFunnel] = useState<{
+    cycleNumber: number;
+    totalPairsLoaded: number;
+    pairsFetchedOk: number;
+    pairsFetchFailed: number;
+    rejectedHtf: number;
+    rejectedAdx: number;
+    rejectedVolumeVwap: number;
+    rejectedConfluence: number;
+    rejectedRrCooldownCap: number;
+    totalSignalsEmitted: number;
+    topNearMiss?: { pair: string; confluenceScore: number; minConfluenceScore: number } | null;
+  } | null>(null);
+
+  const [liveSummary, setLiveSummary] = useState<{
+    dateKey: string;
+    timeZone: string;
+    formattedTimestamp: string;
+    serverTimeMs: number;
+    latencyMs: number;
+    counts: {
+      totalCoins: number;
+      uniqueSymbols: number;
+      win10: number;
+      loss: number;
+      pending: number;
+      breakeven: number;
+    };
+  } | null>(null);
+  const [summaryError, setSummaryError] = useState<boolean>(false);
+  const [apiPingMs, setApiPingMs] = useState<number | null>(null);
+  const [nowClockMs, setNowClockMs] = useState<number>(() => Date.now());
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+
+  const fetchLiveSummary = React.useCallback(async () => {
+    const start = performance.now();
+    try {
+      const res = await fetch(
+        `/api/portfolio/live-summary?tz=${encodeURIComponent(DEFAULT_PORTFOLIO_TIMEZONE)}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (!json?.ok || !json?.counts) throw new Error('Invalid summary payload');
+      const rtt = Math.round(performance.now() - start);
+      setApiPingMs(rtt);
+      setSummaryError(false);
+      if (typeof json.serverTimeMs === 'number' && Number.isFinite(json.serverTimeMs)) {
+        setServerOffsetMs(json.serverTimeMs - Date.now());
+      }
+      setLiveSummary({
+        dateKey: String(json.dateKey || ''),
+        timeZone: String(json.timeZone || DEFAULT_PORTFOLIO_TIMEZONE),
+        formattedTimestamp: String(json.formattedTimestamp || formatLiveTimestamp(Date.now(), DEFAULT_PORTFOLIO_TIMEZONE)),
+        serverTimeMs: Number(json.serverTimeMs || Date.now()),
+        latencyMs: Number(json.latencyMs ?? rtt),
+        counts: {
+          totalCoins: Number(json.counts.totalCoins || 0),
+          uniqueSymbols: Number(json.counts.uniqueSymbols || 0),
+          win10: Number(json.counts.win10 || 0),
+          loss: Number(json.counts.loss || 0),
+          pending: Number(json.counts.pending || 0),
+          breakeven: Number(json.counts.breakeven || 0)
+        }
+      });
+    } catch {
+      setSummaryError(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLiveSummary();
+    const timer = setInterval(() => void fetchLiveSummary(), 7_000);
+    return () => clearInterval(timer);
+  }, [fetchLiveSummary]);
+
+  useEffect(() => {
+    const clock = setInterval(() => setNowClockMs(Date.now()), 1_000);
+    return () => clearInterval(clock);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const fetchFunnel = async () => {
+      try {
+        const res = await fetch('/api/scanner/diagnostics');
+        if (!res.ok) return;
+        const json = await res.json();
+        const f = json?.funnel;
+        if (active && f) {
+          setScanFunnel({
+            cycleNumber: Number(f.cycleNumber || 0),
+            totalPairsLoaded: Number(f.totalPairsLoaded || 0),
+            pairsFetchedOk: Number(f.pairsFetchedOk || 0),
+            pairsFetchFailed: Number(f.pairsFetchFailed || 0),
+            rejectedHtf: Number(f.rejectedHtf || 0),
+            rejectedAdx: Number(f.rejectedAdx || 0),
+            rejectedVolumeVwap: Number(f.rejectedVolumeVwap || 0),
+            rejectedConfluence: Number(f.rejectedConfluence || 0),
+            rejectedRrCooldownCap: Number(f.rejectedRrCooldownCap || 0),
+            totalSignalsEmitted: Number(f.totalSignalsEmitted || 0),
+            topNearMiss: Array.isArray(f.topNearMisses) && f.topNearMisses.length > 0 ? f.topNearMisses[0] : null
+          });
+        }
+      } catch {
+        // Non-blocking telemetry
+      }
+    };
+    fetchFunnel();
+    const t = setInterval(fetchFunnel, 20_000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
+  }, []);
 
   useEffect(() => {
     const syncNotifState = () => {
@@ -212,7 +330,20 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
 
       {/* Live Remote Python Quant Engine Connection Status */}
       <div className="mb-5">
-        <PythonEngineStatusBadge />
+        <PythonEngineStatusBadge
+          livePingMs={apiPingMs}
+          lastSyncedLabel={
+            liveSummary?.serverTimeMs
+              ? new Intl.DateTimeFormat('en-US', {
+                  timeZone: DEFAULT_PORTFOLIO_TIMEZONE,
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                  hour12: true
+                }).format(new Date(liveSummary.serverTimeMs))
+              : null
+          }
+        />
       </div>
 
       {alertStatusToast && (
@@ -225,159 +356,204 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         </div>
       )}
 
-      {/* Institutional Headline & Live Counter */}
-      <div className="bg-gradient-to-r from-[#111827] to-slate-900 border border-blue-500/30 rounded-3xl p-5 mb-6 relative overflow-hidden shadow-xl">
-        <div className="absolute -right-10 -bottom-10 w-32 h-32 bg-blue-600/10 rounded-full blur-2xl pointer-events-none" />
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 bg-emerald-400 rounded-full animate-pulse" />
-            <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">Institutional Terminal</span>
+      {/* Today's Portfolio Summary & Live Coin Performance Card */}
+      {(() => {
+        const isFeedDisconnected = Boolean(
+          summaryError || (pollError && !isConnected && !isWebSocketActive)
+        );
+        const liveTimestampText = formatLiveTimestamp(
+          nowClockMs + serverOffsetMs,
+          DEFAULT_PORTFOLIO_TIMEZONE
+        );
+        // Prefer live WebSocket-updated context lists (exact 1:1 parity with Portfolio tab);
+        // fall back to fresh backend /api/portfolio/live-summary counts on initial hydration.
+        const hasContextToday = todayAllSignals.length > 0 || syncedSignals.length > 0;
+        const totalTodayCount = hasContextToday
+          ? todayAllSignals.length
+          : liveSummary?.counts.totalCoins ?? 0;
+        const win10TodayCount = hasContextToday
+          ? todayWin10Signals.length
+          : liveSummary?.counts.win10 ?? 0;
+        const lossTodayCount = hasContextToday
+          ? todayLossSignals.length
+          : liveSummary?.counts.loss ?? 0;
+        const pendingTodayCount = hasContextToday
+          ? todayPendingSignals.length
+          : liveSummary?.counts.pending ?? 0;
+        const beTodayCount = hasContextToday
+          ? todayBreakevenSignals.length
+          : liveSummary?.counts.breakeven ?? 0;
+
+        return (
+          <div className="bg-gradient-to-b from-[#0C1424] to-[#080E18] border border-cyan-500/30 rounded-3xl p-5 mb-4 relative overflow-hidden shadow-xl">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 flex items-center justify-center shrink-0 mt-0.5">
+                <PieChart className="w-5 h-5 text-cyan-400" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-[17px] font-bold text-white leading-snug tracking-tight font-mono">
+                  Today&apos;s Portfolio Summary &amp; Live Coin Performance
+                </h1>
+                <p className="text-xs text-[#94A3B8] mt-1 leading-relaxed">
+                  Tap any number to view those crypto signals in detail in Portfolio
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-3.5 flex items-center justify-between gap-2 flex-wrap">
+              <span
+                className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border font-mono ${
+                  isFeedDisconnected
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                    : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isFeedDisconnected
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-emerald-400 animate-pulse'
+                  }`}
+                />
+                <span className="truncate">
+                  {isFeedDisconnected
+                    ? 'Reconnecting...'
+                    : `Real-Time Synced • ${liveTimestampText}`}
+                </span>
+              </span>
+
+              {isFeedDisconnected && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refetchNow();
+                    void fetchLiveSummary();
+                    void syncFromGitHub(false);
+                  }}
+                  className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded-lg text-[11px] font-bold text-amber-200 cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+
+            <div className="border-t border-slate-800/80 my-4" />
+
+            {/* 2x2 Interactive Stat Cards — Strictly Today's Live Signals */}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setPortfolioFilter('today_all');
+                  setCurrentScreen('portfolio');
+                }}
+                className="min-h-[112px] bg-[#111A2B] hover:bg-[#162136] border border-slate-700/60 hover:border-slate-500/70 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 font-mono">
+                  TOTAL COINS
+                </div>
+                <div className="text-3xl font-extrabold text-white font-mono tabular-nums leading-none my-1.5">
+                  {totalTodayCount}
+                </div>
+                <div className="text-xs text-slate-400">
+                  {beTodayCount > 0
+                    ? `${beTodayCount} BE <10% • View →`
+                    : totalTodayCount === 0
+                    ? 'No signals today'
+                    : 'View Today →'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortfolioFilter('today_tp');
+                  setCurrentScreen('portfolio');
+                }}
+                className="min-h-[112px] bg-[#0B1B24] hover:bg-[#0F242E] border border-emerald-500/45 hover:border-emerald-400/75 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 font-mono">
+                  10%+ ROI
+                </div>
+                <div className="text-3xl font-extrabold text-emerald-400 font-mono tabular-nums leading-none my-1.5">
+                  {win10TodayCount}
+                </div>
+                <div className="text-xs text-emerald-400/85">View Details →</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortfolioFilter('today_sl');
+                  setCurrentScreen('portfolio');
+                }}
+                className="min-h-[112px] bg-[#191220] hover:bg-[#23172B] border border-rose-500/45 hover:border-rose-400/75 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-rose-400 font-mono">
+                  LOSS COINS
+                </div>
+                <div className="text-3xl font-extrabold text-rose-400 font-mono tabular-nums leading-none my-1.5">
+                  {lossTodayCount}
+                </div>
+                <div className="text-xs text-rose-400/85">View Details →</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortfolioFilter('today_pending');
+                  setCurrentScreen('portfolio');
+                }}
+                className="min-h-[112px] bg-[#181620] hover:bg-[#221F2D] border border-amber-500/45 hover:border-amber-400/75 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400 font-mono">
+                  PENDING
+                </div>
+                <div className="text-3xl font-extrabold text-amber-400 font-mono tabular-nums leading-none my-1.5">
+                  {pendingTodayCount}
+                </div>
+                <div className="text-xs text-amber-400/85">View Active →</div>
+              </button>
+            </div>
+
+            {totalTodayCount === 0 && (
+              <div className="mt-3 text-center text-[11px] font-mono text-slate-400">
+                No signals triggered today yet ({liveSummary?.dateKey || 'Today'} • Asia/Dhaka)
+              </div>
+            )}
           </div>
-          <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-1 rounded-full border border-emerald-500/30 font-bold flex items-center gap-1">
-            <Radio className="w-3 h-3 animate-pulse" /> LIVE
+        );
+      })()}
+
+      {/* Compact 24/7 Scan Funnel Telemetry */}
+      <button
+        type="button"
+        onClick={() => setCurrentScreen('analytics')}
+        className="w-full mb-6 bg-[#0B121A] hover:bg-slate-900/90 border border-slate-800 hover:border-blue-500/40 rounded-2xl px-3.5 py-2.5 text-left transition-all cursor-pointer"
+      >
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="font-bold uppercase tracking-wider text-blue-400">
+            Scan Funnel {scanFunnel?.cycleNumber ? `#${scanFunnel.cycleNumber}` : ''}
+          </span>
+          <span className="font-mono text-slate-400">
+            {scanFunnel
+              ? `${scanFunnel.pairsFetchedOk}/${scanFunnel.totalPairsLoaded} OK · ${scanFunnel.totalSignalsEmitted} Emitted`
+              : 'Loading funnel...'}
           </span>
         </div>
-
-        <h1 className="text-xl font-black mb-2 tracking-tight">
-          Monitoring Global Crypto Markets 24/7
-        </h1>
-        <p className="text-xs text-[#94A3B8] mb-4">
-          Live public Binance WebSocket &amp; REST feed tracking real-time prices, order flow, and institutional signals.
-        </p>
-
-        {/* Live Counters */}
-        <div className="grid grid-cols-4 gap-2 pt-3 border-t border-slate-800/80 text-center">
-          <div>
-            <div className="text-[10px] text-[#94A3B8]">Tracked</div>
-            <div className="text-xs font-bold text-emerald-400">
-              {Object.keys(prices).length > 0 ? `${Object.keys(prices).length} Pairs` : '--'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] text-[#94A3B8]">Signals</div>
-            <div className="text-xs font-bold text-blue-400">{syncedSignals.length} Active</div>
-          </div>
-          <div>
-            <div className="text-[10px] text-[#94A3B8]">Feed</div>
-            <div className={`text-xs font-bold ${pollError && !isConnected && !isWebSocketActive ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {isWebSocketActive ? 'WS LIVE' : isConnected ? 'REST LIVE' : pollError ? 'API ERROR' : 'SYNCING'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[10px] text-[#94A3B8]">Bot</div>
-            <div className="text-xs font-bold text-purple-400">24/7 LIVE</div>
-          </div>
-        </div>
-
-        {pollError && !isConnected && !isWebSocketActive && (
-          <div className="mt-3 bg-rose-500/15 border border-rose-500/40 rounded-2xl px-3 py-2 flex items-center justify-between text-xs text-rose-300">
-            <span className="font-bold">API Connection Error</span>
-            <button
-              type="button"
-              onClick={() => refetchNow()}
-              className="px-2.5 py-1 bg-rose-500/25 hover:bg-rose-500/35 rounded-lg font-bold text-white cursor-pointer"
-            >
-              Retry
-            </button>
+        {scanFunnel && (
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-300">
+            <span>
+              HTF:{scanFunnel.rejectedHtf} ADX:{scanFunnel.rejectedAdx} Vol:{scanFunnel.rejectedVolumeVwap} Score:{scanFunnel.rejectedConfluence}
+            </span>
+            {scanFunnel.topNearMiss && (
+              <span className="text-amber-300 truncate">
+                Best: {scanFunnel.topNearMiss.pair} ({scanFunnel.topNearMiss.confluenceScore}/{scanFunnel.topNearMiss.minConfluenceScore})
+              </span>
+            )}
           </div>
         )}
-
-        {/* TP (Wins) & SL (Losses) Interactive Click-to-Filter Cards */}
-        <div className="grid grid-cols-2 gap-2.5 mt-3.5 pt-3.5 border-t border-slate-800/80">
-          <button
-            type="button"
-            onClick={() => {
-              setPortfolioFilter('tp');
-              setCurrentScreen('portfolio');
-            }}
-            className="min-h-[44px] bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/35 hover:border-emerald-400/70 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
-          >
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                <Award className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span>TP (Wins)</span>
-              </span>
-              <span className="flex items-center gap-0.5 text-[10px] text-emerald-400">
-                <Filter className="w-3 h-3" />
-                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-              </span>
-            </div>
-            <div className="text-xl font-black text-emerald-400 font-mono tabular-nums leading-tight">
-              {allTpHitSignals.length} {allTpHitSignals.length === 1 ? 'Trade' : 'Trades'}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Filter TP Hit in Portfolio →</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPortfolioFilter('sl');
-              setCurrentScreen('portfolio');
-            }}
-            className="min-h-[44px] bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/35 hover:border-rose-400/70 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
-          >
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
-                <Activity className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>SL (Losses)</span>
-              </span>
-              <span className="flex items-center gap-0.5 text-[10px] text-rose-400">
-                <Filter className="w-3 h-3" />
-                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-              </span>
-            </div>
-            <div className="text-xl font-black text-rose-400 font-mono tabular-nums leading-tight">
-              {allSlHitSignals.length} {allSlHitSignals.length === 1 ? 'Trade' : 'Trades'}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-0.5">Filter SL Hit in Portfolio →</div>
-          </button>
-        </div>
-
-        {/* Today 10%+ Profit / Loss Clickable Counters */}
-        <div className="grid grid-cols-2 gap-2.5 mt-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setPortfolioFilter('profit10');
-              setCurrentScreen('portfolio');
-            }}
-            className="min-h-[44px] bg-[#0B121A] hover:bg-emerald-500/10 border border-slate-800 hover:border-emerald-400/50 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
-          >
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Today 10%+ Profit</span>
-              </span>
-              <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
-            </div>
-            <div className="text-lg font-black text-emerald-400 font-mono tabular-nums leading-tight">
-              {todayProfit10Signals.length} {todayProfit10Signals.length === 1 ? 'Coin' : 'Coins'}
-            </div>
-            <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPortfolioFilter('loss10');
-              setCurrentScreen('portfolio');
-            }}
-            className="min-h-[44px] bg-[#0B121A] hover:bg-rose-500/10 border border-slate-800 hover:border-rose-400/50 rounded-2xl p-3 text-left transition-all active:scale-[0.98] cursor-pointer group"
-          >
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1">
-                <TrendingDown className="w-3.5 h-3.5 text-rose-400" />
-                <span>Today 10%+ Loss</span>
-              </span>
-              <ArrowUpRight className="w-3.5 h-3.5 text-rose-400 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
-            </div>
-            <div className="text-lg font-black text-rose-400 font-mono tabular-nums leading-tight">
-              {todayLoss10Signals.length} {todayLoss10Signals.length === 1 ? 'Coin' : 'Coins'}
-            </div>
-            <div className="text-[10px] text-[#94A3B8] mt-0.5">View in Portfolio →</div>
-          </button>
-        </div>
-      </div>
+      </button>
 
       {/* Quick Features Grid */}
       <div className="mb-6">

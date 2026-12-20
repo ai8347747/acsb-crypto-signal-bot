@@ -13,12 +13,21 @@ import {
   Loader2,
   AlertCircle,
   LogIn,
-  History
+  History,
+  Database,
+  Download,
+  CheckCircle2
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useSignalSync } from '../context/SignalSyncContext';
 import { PWAInstallButton } from './PWAInstallButton';
+import { classifyTradeOutcome, computeDecidedWinRatePct } from '../utils/tradeOutcome';
+import {
+  fetchBackupStatus,
+  downloadFullBackup,
+  type PermanentBackupStatus
+} from '../services/permanentPersistence';
 
 interface ProfileProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -38,6 +47,39 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
   const { syncedSignals, closedSignals, getLivePrice } = useSignalSync();
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backupStatus, setBackupStatus] = useState<PermanentBackupStatus | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'json' | 'csv' | null>(null);
+  const [exportToast, setExportToast] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    fetchBackupStatus().then((st) => {
+      if (active) setBackupStatus(st);
+    });
+    return () => {
+      active = false;
+    };
+  }, [syncedSignals.length, closedSignals.length]);
+
+  const handleExportBackup = async (format: 'json' | 'csv') => {
+    setExportingFormat(format);
+    setExportToast(null);
+    try {
+      const res = await downloadFullBackup(format);
+      if (res.ok) {
+        setExportToast(
+          res.source === 'server'
+            ? `Saved ${res.filename}`
+            : `Saved ${res.filename} (offline cache)`
+        );
+      }
+    } catch {
+      setErrorMsg('Failed to export backup. Please try again.');
+    } finally {
+      setExportingFormat(null);
+      setTimeout(() => setExportToast(null), 4000);
+    }
+  };
 
   const displayName = user
     ? user.displayName || user.email?.split('@')[0] || 'ACSB Trader'
@@ -62,33 +104,29 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       return { totalCount: 0, winRateLabel: '--', netPnlLabel: '$0.00', isPositive: true };
     }
 
-    let wins = 0;
+    const summary = computeDecidedWinRatePct(all);
     let totalPnlUsd = 0;
 
     all.forEach(sig => {
+      const outcome = classifyTradeOutcome(sig);
       const live = getLivePrice(sig.symbol);
       const isLong = sig.direction === 'LONG';
       let roiPct = 0;
 
-      if (sig.stoppedOut && sig.stoppedOutRoiPct !== undefined) {
-        roiPct = sig.stoppedOutRoiPct;
+      if (outcome.isTenPercentWin || outcome.isBreakevenSmall || outcome.isStrictLoss) {
+        roiPct = outcome.displayRoiPct;
       } else if (live > 0 && sig.entryPrice > 0) {
         roiPct = ((isLong ? live - sig.entryPrice : sig.entryPrice - live) / sig.entryPrice) * 100 * (sig.leverageNum || 20);
-      } else if (sig.highestTpHit > 0) {
-        const tp = sig.targets.find(t => t.level === sig.highestTpHit && t.hit);
-        roiPct = tp?.hitRoiPct ?? tp?.expectedRoiPct ?? 0;
+      } else {
+        roiPct = outcome.displayRoiPct;
       }
 
-      if (sig.highestTpHit > 0 || (!sig.stoppedOut && roiPct > 0)) {
-        wins++;
-      }
       totalPnlUsd += (sig.margin * roiPct) / 100;
     });
 
-    const winRate = (wins / all.length) * 100;
     return {
       totalCount: all.length,
-      winRateLabel: `${winRate.toFixed(1)}%`,
+      winRateLabel: summary.decided > 0 ? `${summary.winRatePct.toFixed(1)}%` : '--',
       netPnlLabel: `${totalPnlUsd >= 0 ? '+' : '-'}$${Math.abs(totalPnlUsd).toFixed(2)}`,
       isPositive: totalPnlUsd >= 0
     };
@@ -198,6 +236,69 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       {/* Install Mobile App (PWA) */}
       <div className="mb-4">
         <PWAInstallButton variant="card" />
+      </div>
+
+      {/* Permanent Append-Only Backup & Manual Export */}
+      <div className="mb-6 bg-[#111827] border border-slate-800 rounded-2xl p-4">
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 shrink-0 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+              <Database className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-sm text-white truncate">Permanent Data Backup</div>
+              <div className="text-[11px] text-[#94A3B8] truncate">
+                {backupStatus
+                  ? `${backupStatus.uniqueSignals} signals • ${backupStatus.uniqueTrades} trades`
+                  : 'Loading append-only archive...'}
+              </div>
+            </div>
+          </div>
+          <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-md shrink-0">
+            APPEND-ONLY
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleExportBackup('json')}
+            disabled={exportingFormat !== null}
+            className="py-2.5 px-3 bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 text-blue-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-all"
+          >
+            {exportingFormat === 'json' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>Export JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportBackup('csv')}
+            disabled={exportingFormat !== null}
+            className="py-2.5 px-3 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 transition-all"
+          >
+            {exportingFormat === 'csv' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>Export CSV</span>
+          </button>
+        </div>
+
+        {exportToast && (
+          <div className="mt-2.5 text-[11px] text-emerald-400 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{exportToast}</span>
+          </div>
+        )}
+        {backupStatus?.offlineCached && backupStatus.offlineCached.queuedWrites > 0 && (
+          <div className="mt-2 text-[10px] text-amber-400">
+            {backupStatus.offlineCached.queuedWrites} offline write(s) queued for Firestore sync on reconnect.
+          </div>
+        )}
       </div>
 
       {/* Menu options */}

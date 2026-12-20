@@ -7,6 +7,11 @@ import {
   formatTelegramSignalHtml,
   formatTelegramTpSlAlertHtml,
   normalizeTelegramChatId,
+  buildAppSignalDeepLink,
+  buildTelegramPostUrl,
+  buildNewSignalInlineKeyboard,
+  buildFollowUpInlineKeyboard,
+  BOT_BRAND_NAME,
   TelegramSendResult
 } from '../services/telegramApi';
 import {
@@ -16,6 +21,19 @@ import {
   hasDailySummaryTriggeredToday,
   markDailySummaryTriggeredToday
 } from '../services/notifications';
+import {
+  classifyTradeOutcome,
+  classifyTodayLiveTrade,
+  getBestTpHit,
+  DEFAULT_PORTFOLIO_TIMEZONE,
+  getTimezoneDateKey,
+  getTimezoneDayBoundsMs,
+  isSignalWithinDayBounds,
+  getSignalLatestActivityMs
+} from '../utils/tradeOutcome';
+import { persistTradePortfolio, ensureOnlineSyncListener, COLLECTION_TRADES_PORTFOLIO } from '../services/permanentPersistence';
+import { collection, onSnapshot, query, limit } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 
 export type SyncedTradeStatus =
   | 'MONITORING'
@@ -78,7 +96,16 @@ export interface SyncedSignalItem {
   stoppedOutRoiPct?: number;
   anchoredToLive: boolean;
   isClosedHistory?: boolean;
+  closedRoiPct?: number;
   source: 'GITHUB_BOT';
+  signalCode?: string;
+  telegramMessageId?: number | null;
+  breakevenActive?: boolean;
+  newAlertSent?: boolean;
+  tp1AlertSent?: boolean;
+  tp2AlertSent?: boolean;
+  beAlertSent?: boolean;
+  slAlertSent?: boolean;
 }
 
 export interface TelegramFeedPost {
@@ -98,18 +125,41 @@ export interface TelegramFeedPost {
 
 export type TelegramConnectionStatus = 'CONNECTED' | 'ERROR' | 'DISCONNECTED';
 
-export type PortfolioFilterMode = 'all' | 'tp' | 'sl' | 'profit10' | 'loss10';
+export type PortfolioFilterMode =
+  | 'all'
+  | 'tp'
+  | 'sl'
+  | 'breakeven'
+  | 'profit10'
+  | 'loss10'
+  | 'pending'
+  | 'today_all'
+  | 'today_tp'
+  | 'today_sl'
+  | 'today_pending'
+  | 'today_breakeven';
 
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
   closedSignals: SyncedSignalItem[];
+  allPortfolioSignals: SyncedSignalItem[];
+  roi10Signals: SyncedSignalItem[];
+  breakevenSignals: SyncedSignalItem[];
+  pendingSignals: SyncedSignalItem[];
   allTpHitSignals: SyncedSignalItem[];
   allSlHitSignals: SyncedSignalItem[];
+  todayDateKey: string;
+  todayAllSignals: SyncedSignalItem[];
+  todayWin10Signals: SyncedSignalItem[];
+  todayLossSignals: SyncedSignalItem[];
+  todayPendingSignals: SyncedSignalItem[];
+  todayBreakevenSignals: SyncedSignalItem[];
   todayProfit10Signals: SyncedSignalItem[];
   todayLoss10Signals: SyncedSignalItem[];
   portfolioFilter: PortfolioFilterMode;
   setPortfolioFilter: (mode: PortfolioFilterMode) => void;
   isSyncingGitHub: boolean;
+  firestoreReady: boolean;
   lastGitHubSyncAt: string | null;
   gitHubSyncError: string | null;
   syncFromGitHub: (forceReplace?: boolean) => Promise<number>;
@@ -266,10 +316,7 @@ function parseSignalTimestampMs(value: unknown): number | null {
 }
 
 function getLocalDateKey(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return getTimezoneDateKey(date.getTime(), DEFAULT_PORTFOLIO_TIMEZONE);
 }
 
 function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignalItem | null {
@@ -423,7 +470,18 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
       ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
       : undefined,
     anchoredToLive: true,
-    source: 'GITHUB_BOT'
+    source: 'GITHUB_BOT',
+    signalCode: typeof raw.signalCode === 'string' ? raw.signalCode : undefined,
+    telegramMessageId:
+      typeof raw.telegramMessageId === 'number' && Number.isFinite(raw.telegramMessageId) && raw.telegramMessageId > 0
+        ? Math.floor(raw.telegramMessageId)
+        : null,
+    breakevenActive: Boolean(raw.breakevenActive),
+    newAlertSent: Boolean(raw.newAlertSent ?? raw.entryTelegramSent),
+    tp1AlertSent: Boolean(raw.tp1AlertSent),
+    tp2AlertSent: Boolean(raw.tp2AlertSent),
+    beAlertSent: Boolean(raw.beAlertSent),
+    slAlertSent: Boolean(raw.slAlertSent ?? raw.slTelegramSent)
   };
 }
 
@@ -439,6 +497,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [portfolioFilter, setPortfolioFilter] = useState<PortfolioFilterMode>('all');
   const [todayDateKey, setTodayDateKey] = useState<string>(() => getLocalDateKey());
   const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(true);
+  const [firestoreReady, setFirestoreReady] = useState<boolean>(false);
   const [lastGitHubSyncAt, setLastGitHubSyncAt] = useState<string | null>(null);
   const [gitHubSyncError, setGitHubSyncError] = useState<string | null>(null);
 
@@ -712,19 +771,78 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Clear old cached localStorage signal keys, fetch immediately on app open, and poll every 30s
+  // Clear old cached localStorage signal keys, fetch immediately on app open, and poll every 10s
   useEffect(() => {
     clearLegacySignalStorage();
+    ensureOnlineSyncListener();
     syncFromGitHub(true);
 
     const pollTimer = setInterval(() => {
       const currentKey = getLocalDateKey();
       setTodayDateKey(prev => (prev === currentKey ? prev : currentKey));
       syncFromGitHub(false);
-    }, 30_000);
+    }, 10_000);
 
     return () => clearInterval(pollTimer);
   }, [syncFromGitHub]);
+
+  // Real-time Firestore onSnapshot sync from GitHub Actions worker (trades_portfolio)
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    try {
+      const q = query(collection(db, COLLECTION_TRADES_PORTFOLIO), limit(250));
+      unsub = onSnapshot(
+        q,
+        (snapshot) => {
+          const liveActive: SyncedSignalItem[] = [];
+          const liveClosed: SyncedSignalItem[] = [];
+
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, unknown>;
+            if (!raw) return;
+            const mapped = mapGitHubSignalToSyncedItem({ ...raw, id: typeof raw.id === 'string' ? raw.id : docSnap.id });
+            if (!mapped) return;
+            const isClosed = Boolean(raw.isClosedHistory || raw.archived || mapped.stoppedOut || mapped.highestTpHit >= 8);
+            if (isClosed) {
+              liveClosed.push({ ...mapped, isClosedHistory: true });
+            } else {
+              liveActive.push(mapped);
+            }
+          });
+
+          if (liveActive.length > 0) {
+            setSyncedSignals((prev) => {
+              const map = new Map<string, SyncedSignalItem>();
+              prev.forEach((s) => map.set(s.id, s));
+              liveActive.forEach((s) => map.set(s.id, s));
+              return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+            });
+          }
+
+          if (liveClosed.length > 0) {
+            setClosedSignals((prev) => {
+              const map = new Map<string, SyncedSignalItem>();
+              prev.forEach((s) => map.set(s.id, s));
+              liveClosed.forEach((s) => map.set(s.id, s));
+              return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+            });
+          }
+
+          setFirestoreReady(true);
+        },
+        () => {
+          // Graceful fallback when Firestore rules/network are unavailable
+          setFirestoreReady(true);
+        }
+      );
+    } catch {
+      setFirestoreReady(true);
+    }
+
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
 
   // Collect all symbols from GitHub syncedSignals + closedSignals + Spot Holdings / Market Overview / Top 50 Scanner
   const trackedSymbols = useMemo(() => {
@@ -749,110 +867,144 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     refetchNow
   } = useBinancePrices(trackedSymbols);
 
-  // Shared Today 10%+ Profit & Today 10%+ Loss computation (1:1 parity between Home Dashboard and Portfolio Tab)
-  // Strict Rule: Include ONLY signals whose creation/generation timestamp falls within today's local calendar date (00:00:00.000 - 23:59:59.999).
-  // Signals generated yesterday or earlier are strictly excluded even if they hit TP, SL, or +/-10% today.
-  const { todayProfit10Signals, todayLoss10Signals } = useMemo(() => {
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
-    const startOfTodayMs = startOfDay.getTime();
-
-    const endOfDay = new Date();
-    endOfDay.setHours(23, 59, 59, 999);
-    const endOfTodayMs = endOfDay.getTime();
-
-    const isCreatedToday = (sig: SyncedSignalItem): boolean =>
-      Number.isFinite(sig.createdAtMs) &&
-      sig.createdAtMs > 0 &&
-      sig.createdAtMs >= startOfTodayMs &&
-      sig.createdAtMs <= endOfTodayMs;
+  // Shared Today's Live Portfolio Summary computation (strictly Asia/Dhaka date boundary 00:00:00–23:59:59)
+  // Includes ONLY signals created OR updated within today's real-time date range, classified dynamically by live mark price & canonical rules.
+  const {
+    todayAllSignals,
+    todayWin10Signals,
+    todayLossSignals,
+    todayPendingSignals,
+    todayBreakevenSignals,
+    todayProfit10Signals,
+    todayLoss10Signals
+  } = useMemo(() => {
+    const { startOfDayMs, endOfDayMs } = getTimezoneDayBoundsMs(Date.now(), DEFAULT_PORTFOLIO_TIMEZONE);
 
     const candidateMap = new Map<string, SyncedSignalItem>();
-    syncedSignals.forEach(sig => {
-      if (isCreatedToday(sig)) {
-        candidateMap.set(sig.id, sig);
-      }
-    });
     closedSignals.forEach(sig => {
-      if (candidateMap.has(sig.id)) return;
-      if (isCreatedToday(sig)) {
+      if (isSignalWithinDayBounds(sig, startOfDayMs, endOfDayMs)) {
+        candidateMap.set(sig.id, sig);
+      }
+    });
+    syncedSignals.forEach(sig => {
+      if (isSignalWithinDayBounds(sig, startOfDayMs, endOfDayMs)) {
         candidateMap.set(sig.id, sig);
       }
     });
 
-    const profitList: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
+    const allToday = Array.from(candidateMap.values()).sort(
+      (a, b) => getSignalLatestActivityMs(b) - getSignalLatestActivityMs(a)
+    );
+
+    const win10List: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
     const lossList: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
+    const pendingList: SyncedSignalItem[] = [];
+    const breakevenList: SyncedSignalItem[] = [];
+    const profit10Strict: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
+    const loss10Strict: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
 
-    candidateMap.forEach(sig => {
+    allToday.forEach(sig => {
       const livePrice = getLivePrice(sig.symbol);
-      const liveRoiPct =
-        livePrice > 0
-          ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
-          : null;
+      const { bucket, liveRoiPct, outcome } = classifyTodayLiveTrade(sig, livePrice > 0 ? livePrice : null);
 
-      const hitTpRois = sig.targets
-        .filter(t => t.hit)
-        .map(t => t.hitRoiPct ?? t.expectedRoiPct);
-      const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
-
-      const ensuredProfitRoi = Math.max(
-        maxHitTpRoi,
-        !sig.stoppedOut && liveRoiPct !== null ? liveRoiPct : -Infinity
-      );
-
-      if (!sig.stoppedOut && ensuredProfitRoi >= 10) {
-        profitList.push({ sig, scoreRoi: ensuredProfitRoi });
-        return;
-      }
-
-      const slRoi = sig.stoppedOut
-        ? sig.stoppedOutRoiPct ??
-          computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum)
-        : null;
-
-      if (slRoi !== null && slRoi <= -10) {
-        lossList.push({ sig, scoreRoi: slRoi });
-      } else if (!sig.stoppedOut && maxHitTpRoi < 10 && liveRoiPct !== null && liveRoiPct <= -10) {
-        lossList.push({ sig, scoreRoi: liveRoiPct });
+      if (bucket === 'win10') {
+        const displayScore = outcome.isTenPercentWin ? outcome.displayRoiPct : liveRoiPct ?? 0;
+        win10List.push({ sig, scoreRoi: displayScore });
+        if (outcome.isTenPercentWin || (liveRoiPct !== null && liveRoiPct >= 10)) {
+          profit10Strict.push({ sig, scoreRoi: displayScore });
+        }
+      } else if (bucket === 'loss') {
+        const displayScore = outcome.isStrictLoss ? outcome.displayRoiPct : liveRoiPct ?? 0;
+        lossList.push({ sig, scoreRoi: displayScore });
+        if (outcome.isStrictLoss || (liveRoiPct !== null && liveRoiPct <= -10)) {
+          loss10Strict.push({ sig, scoreRoi: displayScore });
+        }
+      } else if (bucket === 'breakeven') {
+        breakevenList.push(sig);
+      } else {
+        pendingList.push(sig);
       }
     });
 
-    profitList.sort((a, b) => b.scoreRoi - a.scoreRoi);
+    win10List.sort((a, b) => b.scoreRoi - a.scoreRoi);
     lossList.sort((a, b) => a.scoreRoi - b.scoreRoi);
+    profit10Strict.sort((a, b) => b.scoreRoi - a.scoreRoi);
+    loss10Strict.sort((a, b) => a.scoreRoi - b.scoreRoi);
 
     return {
-      todayProfit10Signals: profitList.map(x => x.sig),
-      todayLoss10Signals: lossList.map(x => x.sig)
+      todayAllSignals: allToday,
+      todayWin10Signals: win10List.map(x => x.sig),
+      todayLossSignals: lossList.map(x => x.sig),
+      todayPendingSignals: pendingList,
+      todayBreakevenSignals: breakevenList,
+      todayProfit10Signals: profit10Strict.map(x => x.sig),
+      todayLoss10Signals: loss10Strict.map(x => x.sig)
     };
   }, [syncedSignals, closedSignals, prices, getLivePrice, todayDateKey]);
 
-  const { allTpHitSignals, allSlHitSignals } = useMemo(() => {
+  // Append-only persistence for every synced active & closed trade (deduplicated internally)
+  useEffect(() => {
+    const merged = new Map<string, SyncedSignalItem>();
+    closedSignals.forEach(sig => merged.set(sig.id, sig));
+    syncedSignals.forEach(sig => merged.set(sig.id, sig));
+    merged.forEach(sig => {
+      const live = getLivePrice(sig.symbol);
+      void persistTradePortfolio(sig, live > 0 ? live : undefined);
+    });
+  }, [syncedSignals, closedSignals, getLivePrice]);
+
+  const {
+    allPortfolioSignals,
+    roi10Signals,
+    breakevenSignals,
+    pendingSignals,
+    allTpHitSignals,
+    allSlHitSignals
+  } = useMemo(() => {
     const union = new Map<string, SyncedSignalItem>();
     closedSignals.forEach(s => union.set(s.id, s));
     syncedSignals.forEach(s => union.set(s.id, s));
 
-    const tpList: SyncedSignalItem[] = [];
-    const slList: SyncedSignalItem[] = [];
+    const allList = Array.from(union.values()).sort(
+      (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+    );
 
-    union.forEach(sig => {
-      const isSl = sig.stoppedOut || sig.status === 'STOPPED OUT';
-      const hasTp = sig.highestTpHit >= 1 || sig.targets.some(t => t.hit);
-      if (isSl) {
-        slList.push(sig);
-      } else if (hasTp) {
+    const tpList: SyncedSignalItem[] = [];
+    const roiList: SyncedSignalItem[] = [];
+    const breakevenList: SyncedSignalItem[] = [];
+    const slList: SyncedSignalItem[] = [];
+    const pendingList: SyncedSignalItem[] = [];
+
+    allList.forEach(sig => {
+      const outcome = classifyTradeOutcome(sig);
+      if (outcome.isTenPercentWin) {
+        roiList.push(sig);
         tpList.push(sig);
+      } else if (outcome.isStrictLoss) {
+        slList.push(sig);
+      } else if (outcome.isBreakevenSmall) {
+        breakevenList.push(sig);
+      } else {
+        pendingList.push(sig);
       }
     });
 
     const getLastTpMs = (s: SyncedSignalItem) => {
+      const best = getBestTpHit(s);
       const hitTimes = s.targets.filter(t => t.hit && t.hitAt).map(t => t.hitAt || 0);
-      return Math.max(s.createdAtMs || 0, ...hitTimes);
+      return Math.max(s.createdAtMs || 0, best?.hitAt || 0, ...hitTimes);
     };
 
     tpList.sort((a, b) => getLastTpMs(b) - getLastTpMs(a));
+    roiList.sort((a, b) => getLastTpMs(b) - getLastTpMs(a));
+    breakevenList.sort((a, b) => (b.stoppedOutAt || getLastTpMs(b)) - (a.stoppedOutAt || getLastTpMs(a)));
     slList.sort((a, b) => (b.stoppedOutAt || b.createdAtMs) - (a.stoppedOutAt || a.createdAtMs));
 
     return {
+      allPortfolioSignals: allList,
+      roi10Signals: roiList,
+      breakevenSignals: breakevenList,
+      pendingSignals: pendingList,
       allTpHitSignals: tpList,
       allSlHitSignals: slList
     };
@@ -1086,6 +1238,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       profitText: string;
       periodText: string;
       html: string;
+      signalId: string;
+      telegramMessageId?: number | null;
+      tab: 'signals' | 'portfolio';
     }> = [];
     let didChange = false;
 
@@ -1159,7 +1314,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           });
         }
 
-        if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && wasNotSent) {
+        const slAlreadySent = Boolean(sig.slAlertSent);
+        if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && wasNotSent && !slAlreadySent) {
           sentAlertsRef.current.add(alertKey);
           pendingTelegramAlerts.push({
             alertKey,
@@ -1168,15 +1324,25 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             messageText: `#${sig.pair} Stop-Loss Hit ❌ (STOPPED OUT)`,
             profitText: `Loss: ${slRoiPct.toFixed(4)}% 📉`,
             periodText: `Period: ${periodStr} ⏰`,
+            signalId: sig.id,
+            telegramMessageId: sig.telegramMessageId,
+            tab: 'portfolio',
             html: formatTelegramTpSlAlertHtml({
+              signalId: sig.id,
+              signalCode: sig.signalCode,
               pair: sig.pair,
+              timeframe: sig.timeframe,
               direction: sig.direction,
               leverageNum: sig.leverageNum,
               type: 'SL',
               targetPriceFormatted: sig.stopLossFormatted,
               entryPriceFormatted: formatDynamicPrice(sig.entryPrice),
+              stopLossFormatted: sig.stopLossFormatted,
+              breakevenActive: sig.breakevenActive,
               roiPct: slRoiPct,
-              periodText: periodStr
+              periodText: periodStr,
+              chatId: normalizeTelegramChatId(connectedChannel),
+              telegramMessageId: sig.telegramMessageId
             })
           });
         } else if (wasNotSent) {
@@ -1201,6 +1367,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           stoppedOut: true,
           stoppedOutAt: now,
           stoppedOutRoiPct: slRoiPct,
+          slAlertSent: true,
           status: 'STOPPED OUT' as SyncedTradeStatus
         };
       }
@@ -1235,7 +1402,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             });
           }
 
-          if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && tpWasNotSent) {
+          const tpAlreadySent =
+            (t.level === 1 && Boolean(sig.tp1AlertSent)) ||
+            (t.level === 2 && Boolean(sig.tp2AlertSent));
+          if (autoForwardTpSl && telegramBotToken.trim() && connectedChannel.trim() && tpWasNotSent && !tpAlreadySent) {
             sentAlertsRef.current.add(alertKey);
             pendingTelegramAlerts.push({
               alertKey,
@@ -1244,16 +1414,26 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               messageText: `#${sig.pair} Take-Profit target ${t.level} ✅`,
               profitText: `Profit: ${exactTargetRoi.toFixed(4)}% 📈`,
               periodText: `Period: ${periodStr} ⏰`,
+              signalId: sig.id,
+              telegramMessageId: sig.telegramMessageId,
+              tab: 'signals',
               html: formatTelegramTpSlAlertHtml({
+                signalId: sig.id,
+                signalCode: sig.signalCode,
                 pair: sig.pair,
+                timeframe: sig.timeframe,
                 direction: sig.direction,
                 leverageNum: sig.leverageNum,
                 type: 'TP',
                 targetLevel: t.level,
                 targetPriceFormatted: t.priceFormatted,
                 entryPriceFormatted: formatDynamicPrice(sig.entryPrice),
+                stopLossFormatted: sig.stopLossFormatted,
+                breakevenActive: sig.breakevenActive,
                 roiPct: exactTargetRoi,
-                periodText: periodStr
+                periodText: periodStr,
+                chatId: normalizeTelegramChatId(connectedChannel),
+                telegramMessageId: sig.telegramMessageId
               })
             });
           } else if (tpWasNotSent) {
@@ -1293,6 +1473,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           entryHit: nextEntryHit,
           entryHitAt: nextEntryHitAt,
           highestTpHit: highestHit,
+          tp1AlertSent: sig.tp1AlertSent || highestHit >= 1,
+          tp2AlertSent: sig.tp2AlertSent || highestHit >= 2,
           status: nextStatus
         };
       }
@@ -1311,7 +1493,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const targetCh = normalizeTelegramChatId(connectedChannel);
       const token = telegramBotToken.trim();
       pendingTelegramAlerts.forEach(async (alert) => {
-        const res = await sendTelegramHtmlMessage(token, targetCh, alert.html);
+        const signalUrl = buildAppSignalDeepLink(alert.signalId, alert.tab);
+        const telegramMsgUrl = buildTelegramPostUrl(targetCh, alert.telegramMessageId);
+        const res = await sendTelegramHtmlMessage(token, targetCh, alert.html, {
+          replyMarkup: buildFollowUpInlineKeyboard(signalUrl, telegramMsgUrl),
+          replyToMessageId: alert.telegramMessageId,
+          allowSendingWithoutReply: true
+        });
         const post: TelegramFeedPost = {
           id: `tg-${alert.alertKey}-${Date.now()}`,
           pair: alert.pair,
@@ -1441,7 +1629,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         id: `tg-test-${Date.now()}`,
         pair: '#TEST',
         message: res.ok
-          ? 'Connected to Asraful Crypto Signal ✅'
+          ? `Connected to ${BOT_BRAND_NAME} ✅`
           : `Test Connection Failed: ${res.error || 'Unknown error'}`,
         profitText: res.ok
           ? `Verified Bot: ${res.botUsername || 'Bot API'} • Msg #${res.messageId || 'OK'}`
@@ -1478,8 +1666,21 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     async (acsbSig: AcsbSignal): Promise<TelegramSendResult> => {
       const token = telegramBotToken.trim();
       const targetCh = normalizeTelegramChatId(connectedChannel);
+      const signalUrl = buildAppSignalDeepLink(acsbSig.id, 'signals');
       const html = formatTelegramSignalHtml(acsbSig, { includeRiskMetrics });
-      const res = await sendTelegramHtmlMessage(token, targetCh, html);
+      const res = await sendTelegramHtmlMessage(token, targetCh, html, {
+        replyMarkup: buildNewSignalInlineKeyboard(signalUrl)
+      });
+
+      if (res.ok && res.messageId) {
+        setSyncedSignals(prev =>
+          prev.map(item =>
+            item.id === acsbSig.id
+              ? { ...item, telegramMessageId: res.messageId, newAlertSent: true }
+              : item
+          )
+        );
+      }
 
       const manualLog: TelegramFeedPost = {
         id: `tg-manual-${acsbSig.id}-${Date.now()}`,
@@ -1518,13 +1719,24 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const value: SignalSyncContextValue = {
     syncedSignals,
     closedSignals,
+    allPortfolioSignals,
+    roi10Signals,
+    breakevenSignals,
+    pendingSignals,
     allTpHitSignals,
     allSlHitSignals,
+    todayDateKey,
+    todayAllSignals,
+    todayWin10Signals,
+    todayLossSignals,
+    todayPendingSignals,
+    todayBreakevenSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     portfolioFilter,
     setPortfolioFilter,
     isSyncingGitHub,
+    firestoreReady,
     lastGitHubSyncAt,
     gitHubSyncError,
     syncFromGitHub,

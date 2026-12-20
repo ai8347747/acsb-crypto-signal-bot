@@ -4,12 +4,3606 @@
   "failedSignalsLog": [],
   "cardSchemas": [],
   "voteWeights": {},
+  "calibrationMap": {
+    "tr_ichimoku": {
+      "indicatorId": "tr_ichimoku",
+      "name": "Ichimoku Cloud (9/26/52)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_psar": {
+      "indicatorId": "tr_psar",
+      "name": "Parabolic SAR (0.02/0.2)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "vol_atr_pct": {
+      "indicatorId": "vol_atr_pct",
+      "name": "ATR% Volatility Ratio",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "vol_hist_vol": {
+      "indicatorId": "vol_hist_vol",
+      "name": "Historical Volatility (20)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_obv": {
+      "indicatorId": "of_obv",
+      "name": "On-Balance Volume (OBV)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_force_index": {
+      "indicatorId": "of_force_index",
+      "name": "Force Index (13)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_fvg": {
+      "indicatorId": "smc_fvg",
+      "name": "Unmitigated Fair Value Gaps",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 67,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 0.79,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.79x → 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_mtf_align": {
+      "indicatorId": "smc_mtf_align",
+      "name": "MTF 1H & 4H Alignment",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        false,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.50x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_supertrend": {
+      "indicatorId": "tr_supertrend",
+      "name": "Supertrend (ATR 10, 3)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_spot_perp_basis": {
+      "indicatorId": "ml_spot_perp_basis",
+      "name": "Spot-Perp Basis Spread",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        true,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_order_blocks": {
+      "indicatorId": "smc_order_blocks",
+      "name": "Unmitigated Order Blocks",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        false,
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.78,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.50x → 0.78x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "ml_lorentzian_knn": {
+      "indicatorId": "ml_lorentzian_knn",
+      "name": "Lorentzian KNN Classifier",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        true,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_ema_ribbon": {
+      "indicatorId": "tr_ema_ribbon",
+      "name": "EMA Ribbon (8/13/21/34/55/89/200)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 67,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 0.79,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.79x → 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_vol_sma20": {
+      "indicatorId": "of_vol_sma20",
+      "name": "Volume vs 20-SMA",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 0,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 0,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 0.50x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "tr_aroon": {
+      "indicatorId": "tr_aroon",
+      "name": "Aroon (25) Oscillator",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_mfi_14": {
+      "indicatorId": "osc_mfi_14",
+      "name": "Money Flow Index (MFI 14)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_session_vwap": {
+      "indicatorId": "of_session_vwap",
+      "name": "Session VWAP & ±2σ Bands",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_cci_20": {
+      "indicatorId": "osc_cci_20",
+      "name": "CCI (20)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_alligator": {
+      "indicatorId": "tr_alligator",
+      "name": "Williams Alligator (13/8/5)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "vol_donchian": {
+      "indicatorId": "vol_donchian",
+      "name": "Donchian Channels (20)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_oi_regime": {
+      "indicatorId": "ml_oi_regime",
+      "name": "Open Interest Regime",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 0,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 0,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 0.50x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "ml_wavelet_mom": {
+      "indicatorId": "ml_wavelet_mom",
+      "name": "Haar Wavelet Momentum",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_pivots": {
+      "indicatorId": "smc_pivots",
+      "name": "Daily Institutional Pivots",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_delta_slope": {
+      "indicatorId": "of_delta_slope",
+      "name": "Net Delta 5-Bar Slope",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_fib_gp": {
+      "indicatorId": "smc_fib_gp",
+      "name": "Fibonacci Golden Pocket (0.618-0.65)",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "vol_keltner": {
+      "indicatorId": "vol_keltner",
+      "name": "Keltner Channels (20, 1.5)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_cmf_20": {
+      "indicatorId": "of_cmf_20",
+      "name": "Chaikin Money Flow (20)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.61,
+      "previousWeightMultiplier": 0.5,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+      "lastUpdatedAt": 1797526272144
+    },
+    "tr_adx": {
+      "indicatorId": "tr_adx",
+      "name": "ADX (14) +DI/-DI",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_kalman_filter": {
+      "indicatorId": "ml_kalman_filter",
+      "name": "Kalman Filter Trend",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_spectral_fft": {
+      "indicatorId": "ml_spectral_fft",
+      "name": "Spectral Cycle (FFT)",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.32,
+      "previousWeightMultiplier": 1.32,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.32x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_pdh_pdl": {
+      "indicatorId": "smc_pdh_pdl",
+      "name": "PDH / PDL Sweep Guard",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_wick_sweep": {
+      "indicatorId": "smc_wick_sweep",
+      "name": "Wick / Body Liquidity Ratio",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.32,
+      "previousWeightMultiplier": 1.34,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_ict_killzone": {
+      "indicatorId": "smc_ict_killzone",
+      "name": "ICT Killzone Session (UTC)",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        false,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_chandelier_exit": {
+      "indicatorId": "tr_chandelier_exit",
+      "name": "Chandelier Exit (ATR 22, 3.0)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_eom_14": {
+      "indicatorId": "of_eom_14",
+      "name": "Ease of Movement (14)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        true,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.32,
+      "previousWeightMultiplier": 1.34,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_cvd": {
+      "indicatorId": "of_cvd",
+      "name": "Cumulative Volume Delta (CVD)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        true,
+        false,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_macd": {
+      "indicatorId": "osc_macd",
+      "name": "MACD (12, 26, 9)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.78,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_linreg_slope": {
+      "indicatorId": "tr_linreg_slope",
+      "name": "Linear Regression Slope (14)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_roc_12": {
+      "indicatorId": "osc_roc_12",
+      "name": "Rate of Change (ROC 12)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.78,
+      "previousWeightMultiplier": 1.31,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "tr_vortex": {
+      "indicatorId": "tr_vortex",
+      "name": "Vortex Indicator (14)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_vpvr": {
+      "indicatorId": "of_vpvr",
+      "name": "VPVR (POC / VAH / VAL)",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_vpin": {
+      "indicatorId": "of_vpin",
+      "name": "VPIN Informed Flow",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        true,
+        false,
+        false,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 2,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.77,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_btc_beta": {
+      "indicatorId": "ml_btc_beta",
+      "name": "Cross-Asset Beta vs BTC",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true,
+        false,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_hurst_exponent": {
+      "indicatorId": "ml_hurst_exponent",
+      "name": "Hurst Exponent (R/S)",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.31,
+      "previousWeightMultiplier": 1,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+      "lastUpdatedAt": 1797524782066
+    },
+    "osc_ultimate": {
+      "indicatorId": "osc_ultimate",
+      "name": "Ultimate Oscillator (7/14/28)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.78,
+      "previousWeightMultiplier": 1.31,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "ml_btc_dump_guard": {
+      "indicatorId": "ml_btc_dump_guard",
+      "name": "BTC Dump Guard Veto",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true,
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 50,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.78,
+      "previousWeightMultiplier": 1.31,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "ml_fractal_dim": {
+      "indicatorId": "ml_fractal_dim",
+      "name": "Fractal Dimension (FD)",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true,
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 2,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.34,
+      "previousWeightMultiplier": 1.31,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 1.31x → 1.34x",
+      "lastUpdatedAt": 1797526272144
+    },
+    "smc_bos_choch": {
+      "indicatorId": "smc_bos_choch",
+      "name": "Swing BOS & CHoCH",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_ttm_squeeze": {
+      "indicatorId": "osc_ttm_squeeze",
+      "name": "TTM Squeeze (BB vs KC)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_sma_stack": {
+      "indicatorId": "tr_sma_stack",
+      "name": "SMA (20/50/200)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_chop_14": {
+      "indicatorId": "smc_chop_14",
+      "name": "Choppiness Index (CHOP 14)",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_stoch_rsi": {
+      "indicatorId": "osc_stoch_rsi",
+      "name": "Stochastic RSI (14,3,3)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.78,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "tr_hull_ma": {
+      "indicatorId": "tr_hull_ma",
+      "name": "Hull MA (14)",
+      "cluster": "Trend & Moving Averages",
+      "recentOutcomes": [
+        true,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.78,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_rsi_14": {
+      "indicatorId": "osc_rsi_14",
+      "name": "RSI (14)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "smc_weis_wave": {
+      "indicatorId": "smc_weis_wave",
+      "name": "Weis Wave Volume",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true,
+        false,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 3,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 25,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 0.61,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "osc_williams_r": {
+      "indicatorId": "osc_williams_r",
+      "name": "Williams %R (14)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        false,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 75,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.06,
+      "previousWeightMultiplier": 1.06,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Calibrated: 1.06x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "of_vol_climax": {
+      "indicatorId": "of_vol_climax",
+      "name": "Volume Climax Detector",
+      "cluster": "Volume, VPVR & Orderflow",
+      "recentOutcomes": [
+        false
+      ],
+      "recentFalseVetoes": [],
+      "wins": 0,
+      "losses": 1,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 0,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.5,
+      "previousWeightMultiplier": 1,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "ml_obi_dom": {
+      "indicatorId": "ml_obi_dom",
+      "name": "Orderbook Imbalance (OBI)",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        false,
+        true,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.79,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.79x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "vol_mean_rev_z": {
+      "indicatorId": "vol_mean_rev_z",
+      "name": "Mean-Reversion Z-Score (20)",
+      "cluster": "Oscillators & Volatility",
+      "recentOutcomes": [
+        true,
+        true,
+        true
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 3,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.32,
+      "previousWeightMultiplier": 1.34,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_hmm_regime": {
+      "indicatorId": "ml_hmm_regime",
+      "name": "Hidden Markov Model (3-State HMM)",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true,
+        false,
+        false
+      ],
+      "recentFalseVetoes": [
+        false
+      ],
+      "wins": 1,
+      "losses": 2,
+      "falseVetoes": 0,
+      "tpOpportunities": 1,
+      "rollingWinRatePct": 33,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 0.59,
+      "previousWeightMultiplier": 0.79,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Weight Adjusted: 0.79x → 0.59x",
+      "lastUpdatedAt": 1797526526128
+    },
+    "ml_hybrid_weighting": {
+      "indicatorId": "ml_hybrid_weighting",
+      "name": "Dynamic Hybrid Weighting",
+      "cluster": "Quantitative & Statistical ML",
+      "recentOutcomes": [
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.32,
+      "previousWeightMultiplier": 1,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 1.00x → 1.32x",
+      "lastUpdatedAt": 1797526227226
+    },
+    "smc_wyckoff": {
+      "indicatorId": "smc_wyckoff",
+      "name": "Wyckoff Spring / UTAD",
+      "cluster": "SMC, Price Action & Session",
+      "recentOutcomes": [
+        true
+      ],
+      "recentFalseVetoes": [],
+      "wins": 1,
+      "losses": 0,
+      "falseVetoes": 0,
+      "tpOpportunities": 0,
+      "rollingWinRatePct": 100,
+      "falseVetoRatePct": 0,
+      "weightMultiplier": 1.34,
+      "previousWeightMultiplier": 1,
+      "vetoMode": "HARD_VETO",
+      "adjustmentLabel": "Boosted: 1.00x → 1.34x",
+      "lastUpdatedAt": 1797526272144
+    }
+  },
+  "calibrationAuditedIds": [
+    "acsb-hbarusdt-1797402803766",
+    "acsb-wldusdt-1797139215108",
+    "BTCUSDT_SHORT_SL_1797526265255",
+    "ETHUSDT_LONG_TP1_1797526521666"
+  ],
+  "perTradeCalibrationSnapshots": {
+    "acsb-hbarusdt-1797402803766": {
+      "tr_ichimoku": {
+        "indicatorId": "tr_ichimoku",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_psar": {
+        "indicatorId": "tr_psar",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "vol_atr_pct": {
+        "indicatorId": "vol_atr_pct",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "vol_hist_vol": {
+        "indicatorId": "vol_hist_vol",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_obv": {
+        "indicatorId": "of_obv",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_force_index": {
+        "indicatorId": "of_force_index",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_fvg": {
+        "indicatorId": "smc_fvg",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_mtf_align": {
+        "indicatorId": "smc_mtf_align",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_supertrend": {
+        "indicatorId": "tr_supertrend",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_spot_perp_basis": {
+        "indicatorId": "ml_spot_perp_basis",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_order_blocks": {
+        "indicatorId": "smc_order_blocks",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_lorentzian_knn": {
+        "indicatorId": "ml_lorentzian_knn",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_ema_ribbon": {
+        "indicatorId": "tr_ema_ribbon",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_vol_sma20": {
+        "indicatorId": "of_vol_sma20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_aroon": {
+        "indicatorId": "tr_aroon",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "osc_mfi_14": {
+        "indicatorId": "osc_mfi_14",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_session_vwap": {
+        "indicatorId": "of_session_vwap",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "osc_cci_20": {
+        "indicatorId": "osc_cci_20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_alligator": {
+        "indicatorId": "tr_alligator",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "vol_donchian": {
+        "indicatorId": "vol_donchian",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_oi_regime": {
+        "indicatorId": "ml_oi_regime",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_wavelet_mom": {
+        "indicatorId": "ml_wavelet_mom",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_pivots": {
+        "indicatorId": "smc_pivots",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_delta_slope": {
+        "indicatorId": "of_delta_slope",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_fib_gp": {
+        "indicatorId": "smc_fib_gp",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "vol_keltner": {
+        "indicatorId": "vol_keltner",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "of_cmf_20": {
+        "indicatorId": "of_cmf_20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "tr_adx": {
+        "indicatorId": "tr_adx",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_kalman_filter": {
+        "indicatorId": "ml_kalman_filter",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "ml_spectral_fft": {
+        "indicatorId": "ml_spectral_fft",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_pdh_pdl": {
+        "indicatorId": "smc_pdh_pdl",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_wick_sweep": {
+        "indicatorId": "smc_wick_sweep",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_ict_killzone": {
+        "indicatorId": "smc_ict_killzone",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "tr_chandelier_exit": {
+        "indicatorId": "tr_chandelier_exit",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "of_eom_14": {
+        "indicatorId": "of_eom_14",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "of_cvd": {
+        "indicatorId": "of_cvd",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_macd": {
+        "indicatorId": "osc_macd",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "tr_linreg_slope": {
+        "indicatorId": "tr_linreg_slope",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_roc_12": {
+        "indicatorId": "osc_roc_12",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "tr_vortex": {
+        "indicatorId": "tr_vortex",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "of_vpvr": {
+        "indicatorId": "of_vpvr",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "of_vpin": {
+        "indicatorId": "of_vpin",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "ml_btc_beta": {
+        "indicatorId": "ml_btc_beta",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "ml_hurst_exponent": {
+        "indicatorId": "ml_hurst_exponent",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_ultimate": {
+        "indicatorId": "osc_ultimate",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "ml_btc_dump_guard": {
+        "indicatorId": "ml_btc_dump_guard",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "ml_fractal_dim": {
+        "indicatorId": "ml_fractal_dim",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_bos_choch": {
+        "indicatorId": "smc_bos_choch",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_ttm_squeeze": {
+        "indicatorId": "osc_ttm_squeeze",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "tr_sma_stack": {
+        "indicatorId": "tr_sma_stack",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_chop_14": {
+        "indicatorId": "smc_chop_14",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_stoch_rsi": {
+        "indicatorId": "osc_stoch_rsi",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "tr_hull_ma": {
+        "indicatorId": "tr_hull_ma",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_rsi_14": {
+        "indicatorId": "osc_rsi_14",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "smc_weis_wave": {
+        "indicatorId": "smc_weis_wave",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      },
+      "osc_williams_r": {
+        "indicatorId": "osc_williams_r",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.31,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.31x",
+        "samples": 1
+      }
+    },
+    "acsb-wldusdt-1797139215108": {
+      "tr_sma_stack": {
+        "indicatorId": "tr_sma_stack",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_hull_ma": {
+        "indicatorId": "tr_hull_ma",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_supertrend": {
+        "indicatorId": "tr_supertrend",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "tr_psar": {
+        "indicatorId": "tr_psar",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "tr_chandelier_exit": {
+        "indicatorId": "tr_chandelier_exit",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "osc_cci_20": {
+        "indicatorId": "osc_cci_20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "osc_williams_r": {
+        "indicatorId": "osc_williams_r",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "vol_keltner": {
+        "indicatorId": "vol_keltner",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_vol_sma20": {
+        "indicatorId": "of_vol_sma20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_force_index": {
+        "indicatorId": "of_force_index",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_weis_wave": {
+        "indicatorId": "smc_weis_wave",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "osc_roc_12": {
+        "indicatorId": "osc_roc_12",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "vol_hist_vol": {
+        "indicatorId": "vol_hist_vol",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "tr_linreg_slope": {
+        "indicatorId": "tr_linreg_slope",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "vol_donchian": {
+        "indicatorId": "vol_donchian",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_bos_choch": {
+        "indicatorId": "smc_bos_choch",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_vortex": {
+        "indicatorId": "tr_vortex",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "ml_oi_regime": {
+        "indicatorId": "ml_oi_regime",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "osc_mfi_14": {
+        "indicatorId": "osc_mfi_14",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "osc_macd": {
+        "indicatorId": "osc_macd",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "osc_stoch_rsi": {
+        "indicatorId": "osc_stoch_rsi",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_ichimoku": {
+        "indicatorId": "tr_ichimoku",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_chop_14": {
+        "indicatorId": "smc_chop_14",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "ml_wavelet_mom": {
+        "indicatorId": "ml_wavelet_mom",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_pdh_pdl": {
+        "indicatorId": "smc_pdh_pdl",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "of_obv": {
+        "indicatorId": "of_obv",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "ml_btc_beta": {
+        "indicatorId": "ml_btc_beta",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "of_cvd": {
+        "indicatorId": "of_cvd",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "of_delta_slope": {
+        "indicatorId": "of_delta_slope",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_mtf_align": {
+        "indicatorId": "smc_mtf_align",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_cmf_20": {
+        "indicatorId": "of_cmf_20",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "osc_rsi_14": {
+        "indicatorId": "osc_rsi_14",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "ml_kalman_filter": {
+        "indicatorId": "ml_kalman_filter",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "smc_pivots": {
+        "indicatorId": "smc_pivots",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_vol_climax": {
+        "indicatorId": "of_vol_climax",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "osc_ultimate": {
+        "indicatorId": "osc_ultimate",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "osc_ttm_squeeze": {
+        "indicatorId": "osc_ttm_squeeze",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "vol_atr_pct": {
+        "indicatorId": "vol_atr_pct",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_session_vwap": {
+        "indicatorId": "of_session_vwap",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "tr_alligator": {
+        "indicatorId": "tr_alligator",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "ml_btc_dump_guard": {
+        "indicatorId": "ml_btc_dump_guard",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_aroon": {
+        "indicatorId": "tr_aroon",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "ml_obi_dom": {
+        "indicatorId": "ml_obi_dom",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.00x → 0.50x",
+        "samples": 1
+      },
+      "smc_fib_gp": {
+        "indicatorId": "smc_fib_gp",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_vpin": {
+        "indicatorId": "of_vpin",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "smc_ict_killzone": {
+        "indicatorId": "smc_ict_killzone",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "tr_adx": {
+        "indicatorId": "tr_adx",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 2
+      },
+      "of_vpvr": {
+        "indicatorId": "of_vpvr",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.31x → 0.78x",
+        "samples": 2
+      },
+      "vol_mean_rev_z": {
+        "indicatorId": "vol_mean_rev_z",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.32x",
+        "samples": 1
+      },
+      "ml_spot_perp_basis": {
+        "indicatorId": "ml_spot_perp_basis",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.78x",
+        "samples": 2
+      },
+      "smc_order_blocks": {
+        "indicatorId": "smc_order_blocks",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.78x",
+        "samples": 2
+      },
+      "ml_hmm_regime": {
+        "indicatorId": "ml_hmm_regime",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.32x",
+        "samples": 1
+      },
+      "ml_lorentzian_knn": {
+        "indicatorId": "ml_lorentzian_knn",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.78,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.78x",
+        "samples": 2
+      },
+      "ml_spectral_fft": {
+        "indicatorId": "ml_spectral_fft",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.32x",
+        "samples": 2
+      },
+      "ml_hybrid_weighting": {
+        "indicatorId": "ml_hybrid_weighting",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.32x",
+        "samples": 1
+      }
+    },
+    "BTCUSDT_SHORT_SL_1797526265255": {
+      "tr_psar": {
+        "indicatorId": "tr_psar",
+        "rollingWinRatePct": 0,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 3
+      },
+      "smc_ict_killzone": {
+        "indicatorId": "smc_ict_killzone",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "ml_hmm_regime": {
+        "indicatorId": "ml_hmm_regime",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.32,
+        "weightAfter": 0.79,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.32x → 0.79x",
+        "samples": 2
+      },
+      "ml_btc_beta": {
+        "indicatorId": "ml_btc_beta",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "ml_spot_perp_basis": {
+        "indicatorId": "ml_spot_perp_basis",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "of_vpin": {
+        "indicatorId": "of_vpin",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "ml_lorentzian_knn": {
+        "indicatorId": "ml_lorentzian_knn",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "smc_weis_wave": {
+        "indicatorId": "smc_weis_wave",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "of_cvd": {
+        "indicatorId": "of_cvd",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.61x",
+        "samples": 3
+      },
+      "tr_supertrend": {
+        "indicatorId": "tr_supertrend",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_ichimoku": {
+        "indicatorId": "tr_ichimoku",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_alligator": {
+        "indicatorId": "tr_alligator",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_chandelier_exit": {
+        "indicatorId": "tr_chandelier_exit",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "of_vpvr": {
+        "indicatorId": "of_vpvr",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "ml_obi_dom": {
+        "indicatorId": "ml_obi_dom",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.79,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.79x",
+        "samples": 2
+      },
+      "of_session_vwap": {
+        "indicatorId": "of_session_vwap",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_sma_stack": {
+        "indicatorId": "tr_sma_stack",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "vol_keltner": {
+        "indicatorId": "vol_keltner",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_ema_ribbon": {
+        "indicatorId": "tr_ema_ribbon",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.79,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.79x",
+        "samples": 2
+      },
+      "osc_mfi_14": {
+        "indicatorId": "osc_mfi_14",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "smc_fvg": {
+        "indicatorId": "smc_fvg",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.79,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.79x",
+        "samples": 2
+      },
+      "smc_pdh_pdl": {
+        "indicatorId": "smc_pdh_pdl",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "smc_chop_14": {
+        "indicatorId": "smc_chop_14",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "osc_williams_r": {
+        "indicatorId": "osc_williams_r",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "ml_kalman_filter": {
+        "indicatorId": "ml_kalman_filter",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "smc_pivots": {
+        "indicatorId": "smc_pivots",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_adx": {
+        "indicatorId": "tr_adx",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "vol_donchian": {
+        "indicatorId": "vol_donchian",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "osc_ttm_squeeze": {
+        "indicatorId": "osc_ttm_squeeze",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "osc_cci_20": {
+        "indicatorId": "osc_cci_20",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "of_obv": {
+        "indicatorId": "of_obv",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_aroon": {
+        "indicatorId": "tr_aroon",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "osc_rsi_14": {
+        "indicatorId": "osc_rsi_14",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "vol_mean_rev_z": {
+        "indicatorId": "vol_mean_rev_z",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.32,
+        "weightAfter": 1.34,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.32x → 1.34x",
+        "samples": 2
+      },
+      "tr_vortex": {
+        "indicatorId": "tr_vortex",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "of_eom_14": {
+        "indicatorId": "of_eom_14",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 1.34,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.31x → 1.34x",
+        "samples": 2
+      },
+      "ml_wavelet_mom": {
+        "indicatorId": "ml_wavelet_mom",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "vol_atr_pct": {
+        "indicatorId": "vol_atr_pct",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "vol_hist_vol": {
+        "indicatorId": "vol_hist_vol",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "of_force_index": {
+        "indicatorId": "of_force_index",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "smc_bos_choch": {
+        "indicatorId": "smc_bos_choch",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "smc_fib_gp": {
+        "indicatorId": "smc_fib_gp",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "of_cmf_20": {
+        "indicatorId": "of_cmf_20",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "smc_wick_sweep": {
+        "indicatorId": "smc_wick_sweep",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 1.34,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.31x → 1.34x",
+        "samples": 2
+      },
+      "ml_fractal_dim": {
+        "indicatorId": "ml_fractal_dim",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.31,
+        "weightAfter": 1.34,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.31x → 1.34x",
+        "samples": 2
+      },
+      "of_delta_slope": {
+        "indicatorId": "of_delta_slope",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.61,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.61x",
+        "samples": 3
+      },
+      "tr_linreg_slope": {
+        "indicatorId": "tr_linreg_slope",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.78x → 1.06x",
+        "samples": 3
+      },
+      "smc_wyckoff": {
+        "indicatorId": "smc_wyckoff",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1,
+        "weightAfter": 1.34,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 1.00x → 1.34x",
+        "samples": 1
+      }
+    },
+    "ETHUSDT_LONG_TP1_1797526521666": {
+      "smc_ict_killzone": {
+        "indicatorId": "smc_ict_killzone",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+        "samples": 4
+      },
+      "ml_hmm_regime": {
+        "indicatorId": "ml_hmm_regime",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.79,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.79x → 0.59x",
+        "samples": 3
+      },
+      "ml_obi_dom": {
+        "indicatorId": "ml_obi_dom",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.79,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.79x → 0.59x",
+        "samples": 3
+      },
+      "ml_btc_beta": {
+        "indicatorId": "ml_btc_beta",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+        "samples": 4
+      },
+      "smc_weis_wave": {
+        "indicatorId": "smc_weis_wave",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+        "samples": 4
+      },
+      "of_delta_slope": {
+        "indicatorId": "of_delta_slope",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+        "samples": 4
+      },
+      "osc_stoch_rsi": {
+        "indicatorId": "osc_stoch_rsi",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+        "samples": 3
+      },
+      "ml_spot_perp_basis": {
+        "indicatorId": "ml_spot_perp_basis",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.61x → 0.50x",
+        "samples": 4
+      },
+      "osc_macd": {
+        "indicatorId": "osc_macd",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+        "samples": 3
+      },
+      "tr_hull_ma": {
+        "indicatorId": "tr_hull_ma",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.78,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 0.78x → 0.59x",
+        "samples": 3
+      },
+      "tr_supertrend": {
+        "indicatorId": "tr_supertrend",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_ichimoku": {
+        "indicatorId": "tr_ichimoku",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_psar": {
+        "indicatorId": "tr_psar",
+        "rollingWinRatePct": 25,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.5,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 0.50x",
+        "samples": 4
+      },
+      "tr_adx": {
+        "indicatorId": "tr_adx",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_alligator": {
+        "indicatorId": "tr_alligator",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_chandelier_exit": {
+        "indicatorId": "tr_chandelier_exit",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "vol_keltner": {
+        "indicatorId": "vol_keltner",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "of_vpvr": {
+        "indicatorId": "of_vpvr",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "smc_fvg": {
+        "indicatorId": "smc_fvg",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.79,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.79x → 1.06x",
+        "samples": 3
+      },
+      "osc_mfi_14": {
+        "indicatorId": "osc_mfi_14",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_sma_stack": {
+        "indicatorId": "tr_sma_stack",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "tr_ema_ribbon": {
+        "indicatorId": "tr_ema_ribbon",
+        "rollingWinRatePct": 67,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.79,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.79x → 1.06x",
+        "samples": 3
+      },
+      "smc_chop_14": {
+        "indicatorId": "smc_chop_14",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "of_session_vwap": {
+        "indicatorId": "of_session_vwap",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "smc_pdh_pdl": {
+        "indicatorId": "smc_pdh_pdl",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "ml_kalman_filter": {
+        "indicatorId": "ml_kalman_filter",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "osc_rsi_14": {
+        "indicatorId": "osc_rsi_14",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "osc_williams_r": {
+        "indicatorId": "osc_williams_r",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "vol_donchian": {
+        "indicatorId": "vol_donchian",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "osc_ttm_squeeze": {
+        "indicatorId": "osc_ttm_squeeze",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "smc_pivots": {
+        "indicatorId": "smc_pivots",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "smc_mtf_align": {
+        "indicatorId": "smc_mtf_align",
+        "rollingWinRatePct": 33,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.5,
+        "weightAfter": 0.59,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.50x → 0.59x",
+        "samples": 3
+      },
+      "vol_atr_pct": {
+        "indicatorId": "vol_atr_pct",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_aroon": {
+        "indicatorId": "tr_aroon",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "vol_mean_rev_z": {
+        "indicatorId": "vol_mean_rev_z",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.34,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+        "samples": 3
+      },
+      "osc_cci_20": {
+        "indicatorId": "osc_cci_20",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "of_cvd": {
+        "indicatorId": "of_cvd",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_vortex": {
+        "indicatorId": "tr_vortex",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "vol_hist_vol": {
+        "indicatorId": "vol_hist_vol",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "smc_wick_sweep": {
+        "indicatorId": "smc_wick_sweep",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.34,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+        "samples": 3
+      },
+      "of_vpin": {
+        "indicatorId": "of_vpin",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "ml_lorentzian_knn": {
+        "indicatorId": "ml_lorentzian_knn",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "of_eom_14": {
+        "indicatorId": "of_eom_14",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.34,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Weight Adjusted: 1.34x → 1.32x",
+        "samples": 3
+      },
+      "smc_bos_choch": {
+        "indicatorId": "smc_bos_choch",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "ml_wavelet_mom": {
+        "indicatorId": "ml_wavelet_mom",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "of_force_index": {
+        "indicatorId": "of_force_index",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "smc_fib_gp": {
+        "indicatorId": "smc_fib_gp",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "tr_linreg_slope": {
+        "indicatorId": "tr_linreg_slope",
+        "rollingWinRatePct": 75,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.06,
+        "weightAfter": 1.06,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.06x",
+        "samples": 4
+      },
+      "of_obv": {
+        "indicatorId": "of_obv",
+        "rollingWinRatePct": 50,
+        "falseVetoRatePct": 0,
+        "weightBefore": 0.61,
+        "weightAfter": 0.77,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Boosted: 0.61x → 0.77x",
+        "samples": 4
+      },
+      "ml_spectral_fft": {
+        "indicatorId": "ml_spectral_fft",
+        "rollingWinRatePct": 100,
+        "falseVetoRatePct": 0,
+        "weightBefore": 1.32,
+        "weightAfter": 1.32,
+        "vetoMode": "HARD_VETO",
+        "adjustmentLabel": "Calibrated: 1.32x",
+        "samples": 3
+      }
+    }
+  },
   "allTimeStats": {
     "wins": 0,
     "losses": 0,
     "winRatePct": 0,
     "totalClosed": 0
   },
-  "updatedAt": 1797408824365,
-  "appliedFixes": {}
+  "updatedAt": 1797526526129
 }

@@ -10,7 +10,8 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sliders
+  Sliders,
+  Zap
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -22,6 +23,9 @@ import {
   IndicatorSparkline,
   KlineBar,
   AutoTuneLogEntry,
+  ObiEngineTelemetry,
+  SuperTenPayload,
+  SUPER_TEN_IDS,
   loadLocalIndicatorState,
   loadIndicatorStateFromFirestore,
   saveIndicatorStateToFirestore,
@@ -36,6 +40,14 @@ import type { MultiAgentPipelineResult } from '../engine/multiAgentEngine';
 import type { Quant65EvaluationResult } from '../engine/quant65Engine';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 import { PythonEngineStatusBadge, type PythonEngineStatus } from './PythonEngineStatusBadge';
+import {
+  persistSignalHistory,
+  persistPostMortemLogs,
+  COLLECTION_SIGNALS_HISTORY,
+  COLLECTION_INDICATOR_SETTINGS
+} from '../services/permanentPersistence';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 
 interface InstitutionalTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -54,6 +66,7 @@ const FILTER_CHIPS: FilterChip[] = [
 ];
 
 const UI_GROUPS: IndicatorUiGroup[] = [
+  'SUPER TEN',
   'TREND & MOVING AVERAGES',
   'OSCILLATORS & VOLATILITY',
   'VOLUME, VPVR & ORDERFLOW',
@@ -159,6 +172,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [masterConfluence, setMasterConfluence] = useState<MasterConfluenceResult | null>(null);
   const [multiAgent, setMultiAgent] = useState<MultiAgentPipelineResult | null>(null);
   const [quant65, setQuant65] = useState<Quant65EvaluationResult | null>(null);
+  const [obiEngine, setObiEngine] = useState<ObiEngineTelemetry | null>(null);
+  const [superTen, setSuperTen] = useState<SuperTenPayload | null>(null);
   const [pythonWorkerOnline, setPythonWorkerOnline] = useState<boolean>(false);
   const [pythonEngineStatus, setPythonEngineStatus] = useState<PythonEngineStatus | null>(null);
   const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
@@ -250,6 +265,12 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         if (hybridJson?.quant65) {
           setQuant65(hybridJson.quant65 as Quant65EvaluationResult);
         }
+        if (hybridJson?.obiEngine) {
+          setObiEngine(hybridJson.obiEngine as ObiEngineTelemetry);
+        }
+        if (hybridJson?.superTen) {
+          setSuperTen(hybridJson.superTen as SuperTenPayload);
+        }
       }
     } catch {
       setFeedsError(true);
@@ -264,6 +285,125 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     return () => clearInterval(interval);
   }, [activeSymbol, fetchScannerData]);
 
+  // Lightweight live SUPER TEN Master Confluence polling
+  useEffect(() => {
+    let active = true;
+    const pollSuperTen = async () => {
+      try {
+        const res = await fetch(`/api/super-ten/live?symbol=${encodeURIComponent(activeSymbol)}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active) return;
+        if (json?.superTen) {
+          setSuperTen(json.superTen as SuperTenPayload);
+          if (json.superTen.obi) {
+            setObiEngine(json.superTen.obi as ObiEngineTelemetry);
+          }
+        }
+      } catch {
+        // Keep last good snapshot on transient network hiccup
+      }
+    };
+    void pollSuperTen();
+    const timer = setInterval(() => void pollSuperTen(), 8_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [activeSymbol]);
+
+  // Real-time Firestore onSnapshot sync for GitHub Actions worker SUPER TEN snapshots & dyn_weights
+  useEffect(() => {
+    let unsubSig: (() => void) | null = null;
+    let unsubWeights: (() => void) | null = null;
+
+    try {
+      const q = query(
+        collection(db, COLLECTION_SIGNALS_HISTORY),
+        where('symbol', '==', activeSymbol.toUpperCase()),
+        limit(5)
+      );
+      unsubSig = onSnapshot(
+        q,
+        (snapshot) => {
+          if (snapshot.empty) return;
+          const docs = snapshot.docs
+            .map((d) => d.data() as Record<string, unknown>)
+            .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+          const latest = docs[0];
+          if (latest && latest.super_ten_indicators && typeof latest.super_ten_indicators === 'object') {
+            setSuperTen((prev) => {
+              if (prev && prev.symbol === activeSymbol.toUpperCase()) {
+                // Keep live bridge response if fresher than Firestore doc
+                const remoteMs = Date.parse(String(latest.updated_at || '')) || 0;
+                const localMs = prev.ts ? (prev.ts < 1e12 ? prev.ts * 1000 : prev.ts) : 0;
+                if (localMs > remoteMs) return prev;
+              }
+              return {
+                symbol: String(latest.symbol || activeSymbol).toUpperCase(),
+                ts: Date.parse(String(latest.updated_at || '')) || Date.now(),
+                master: {
+                  signal: (latest.direction as 'LONG' | 'SHORT' | 'NEUTRAL') || 'NEUTRAL',
+                  status_label: (latest.status_label as 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED') || 'NEUTRAL',
+                  score_pct: Number(latest.master_score_pct || 0),
+                  agree_long: Number(latest.agree_long || 0),
+                  agree_short: Number(latest.agree_short || 0),
+                  directional_total: Number(latest.directional_total || 0),
+                  veto_reasons: Array.isArray(latest.veto_reasons) ? (latest.veto_reasons as string[]) : []
+                },
+                risk: (latest.risk as SuperTenPayload['risk']) || {
+                  direction: 'LONG',
+                  entry: 0,
+                  stop_loss: 0,
+                  tp1: 0,
+                  tp2: 0,
+                  tp3: 0,
+                  atr: 0,
+                  risk_pct: 0
+                },
+                indicators: latest.super_ten_indicators as SuperTenPayload['indicators']
+              };
+            });
+          }
+        },
+        () => {
+          // Non-fatal fallback if offline
+        }
+      );
+
+      unsubWeights = onSnapshot(
+        doc(db, COLLECTION_INDICATOR_SETTINGS, 'super_ten_weights'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const weights = snap.data()?.dyn_weights as Record<string, number> | undefined;
+          if (!weights || typeof weights !== 'object') return;
+          setSuperTen((prev) => {
+            if (!prev || !prev.indicators) return prev;
+            const nextInds = { ...prev.indicators };
+            let modified = false;
+            for (const [id, w] of Object.entries(weights)) {
+              if (nextInds[id] && typeof w === 'number') {
+                nextInds[id] = { ...nextInds[id], dyn_weight: w };
+                modified = true;
+              }
+            }
+            return modified ? { ...prev, indicators: nextInds } : prev;
+          });
+        },
+        () => {
+          // Non-fatal fallback if offline
+        }
+      );
+    } catch {
+      // Non-fatal fallback if Firestore listener unavailable
+    }
+
+    return () => {
+      if (unsubSig) unsubSig();
+      if (unsubWeights) unsubWeights();
+    };
+  }, [activeSymbol]);
+
   // Combined live & closed signals
   const allSignals = useMemo(() => {
     const map = new Map<string, SyncedSignalItem>();
@@ -272,8 +412,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   }, [syncedSignals, closedSignals]);
 
   const telemetry = useMemo(
-    () => computeIndicatorTelemetryFromKlines(activeSymbol, klines, quant65),
-    [activeSymbol, klines, quant65]
+    () => computeIndicatorTelemetryFromKlines(activeSymbol, klines, quant65, obiEngine, superTen),
+    [activeSymbol, klines, quant65, obiEngine, superTen]
   );
 
   const btcGuardActive = Math.abs(btc5mMovePct) > 1.5;
@@ -298,6 +438,32 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     () => buildFailedSignalPostMortems(allSignals, btc5mMovePct),
     [allSignals, btc5mMovePct]
   );
+
+  // Persist generated Super Ten signal snapshots (LONG / SHORT / NEUTRAL / VETOED)
+  useEffect(() => {
+    if (!superTen || !superTen.master) return;
+    void persistSignalHistory({
+      symbol: superTen.symbol || activeSymbol,
+      timeframe: '15m',
+      statusLabel: superTen.master.status_label,
+      direction: superTen.master.signal,
+      scorePct: superTen.master.score_pct,
+      agreeLong: superTen.master.agree_long,
+      agreeShort: superTen.master.agree_short,
+      directionalTotal: superTen.master.directional_total,
+      vetoReasons: superTen.master.veto_reasons,
+      timestampMs: superTen.ts ? (superTen.ts < 1e12 ? superTen.ts * 1000 : superTen.ts) : Date.now(),
+      risk: superTen.risk ? { ...superTen.risk } : null,
+      indicators: superTen.indicators ? { ...superTen.indicators } : null,
+      source: 'SUPER_TEN_LIVE'
+    });
+  }, [superTen, activeSymbol]);
+
+  // Persist Failed Signals & Root Cause post-mortem entries permanently
+  useEffect(() => {
+    if (postMortems.length === 0) return;
+    void persistPostMortemLogs(postMortems);
+  }, [postMortems]);
 
   const todayGlobalSummary = useMemo(() => {
     const todayKey = getLocalDateKey(Date.now());
@@ -388,6 +554,19 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
   };
 
+  // One-click preset: enable ONLY the 10 SUPER TEN indicators, disable all others
+  const handleUseOnlySuperTen = () => {
+    const next = indicators.map((ind) => ({
+      ...ind,
+      enabled: SUPER_TEN_IDS.includes(ind.id)
+    }));
+    setIndicators(next);
+    setCollapsedGroups((prev) => ({ ...prev, 'SUPER TEN': false }));
+    persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
+    setTuneFeedback('SUPER TEN preset active (10/10 ON, all others OFF)');
+    setTimeout(() => setTuneFeedback(null), 3500);
+  };
+
   // Save tuned parameters from Detail Screen
   const handleSaveTuning = (
     id: IndicatorId,
@@ -452,6 +631,11 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         autoTuneLogs={autoTuneLogs}
         btcGuardActive={btcGuardActive}
         btc5mMovePct={btc5mMovePct}
+        quant65={quant65}
+        obiEngine={obiEngine}
+        superTen={superTen}
+        onObiUpdate={(next) => setObiEngine(next)}
+        onSuperTenUpdate={(next) => setSuperTen(next)}
         onSelectIndicator={(id) => setSelectedDetailId(id)}
         onToggleEnabled={handleToggleIndicator}
         onSaveTuning={handleSaveTuning}
@@ -503,7 +687,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
             <ArrowLeft className="w-4 h-4" />
           </button>
           <span className="text-sm font-bold tracking-tight text-white truncate">
-            Asraful Crypto Signal
+            Amtola Crypto Signal Bot (ACSB)
           </span>
           <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black tracking-wide shrink-0">
             VIP
@@ -989,24 +1173,123 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
           }).length;
           const isCollapsed = Boolean(collapsedGroups[group]);
 
+          const isSuperTen = group === 'SUPER TEN';
+          const master = superTen?.master;
+          const risk = superTen?.risk;
+          const masterLabel = master?.status_label || 'NEUTRAL';
+          const masterScore = master ? master.score_pct : 0;
+          const agreeCount = master
+            ? Math.max(master.agree_long, master.agree_short)
+            : 0;
+          const masterBadgeClass =
+            masterLabel === 'LONG'
+              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+              : masterLabel === 'SHORT'
+              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+              : masterLabel === 'VETOED'
+              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+              : 'bg-slate-700/40 text-slate-300 border-slate-600/50';
+          const isOnlySuperTenActive =
+            isSuperTen &&
+            indicators.every((i) =>
+              SUPER_TEN_IDS.includes(i.id) ? i.enabled : !i.enabled
+            );
+
           return (
             <section key={group}>
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
-                }
-                className="w-full flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-slate-300 mb-2 cursor-pointer py-1"
-              >
-                <span>
-                  {group} ({activeInGroup}/{groupItems.length} ON)
-                </span>
-                {isCollapsed ? (
-                  <ChevronDown className="w-4 h-4 text-slate-400" />
-                ) : (
-                  <ChevronUp className="w-4 h-4 text-slate-400" />
-                )}
-              </button>
+              {isSuperTen ? (
+                <div className="rounded-2xl border border-emerald-500/45 bg-gradient-to-r from-emerald-500/12 via-cyan-500/10 to-[#0F1821] p-2.5 mb-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+                      }
+                      className="flex items-center gap-1.5 text-left min-w-0 flex-1 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-emerald-500/20 border border-emerald-400/40 shrink-0">
+                        <Zap className="w-3 h-3 text-emerald-300" />
+                      </span>
+                      <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-200 truncate">
+                        {group} ({activeInGroup}/{groupItems.length} ON)
+                      </span>
+                      {isCollapsed ? (
+                        <ChevronDown className="w-4 h-4 text-emerald-300/80 shrink-0" />
+                      ) : (
+                        <ChevronUp className="w-4 h-4 text-emerald-300/80 shrink-0" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleUseOnlySuperTen}
+                      className={`shrink-0 min-h-[30px] px-2.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                        isOnlySuperTenActive
+                          ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
+                          : 'bg-[#0B1218] border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/15'
+                      }`}
+                    >
+                      {isOnlySuperTenActive ? 'Super Ten Only ✓' : 'Use Only Super Ten'}
+                    </button>
+                  </div>
+
+                  {/* Live Master Confluence Score & Dynamic Risk Preview */}
+                  <div className="mt-2 pt-2 border-t border-emerald-500/20 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border ${masterBadgeClass}`}
+                      >
+                        {master
+                          ? masterLabel === 'VETOED'
+                            ? `VETOED (${masterScore >= 0 ? '+' : ''}${masterScore.toFixed(0)}%)`
+                            : `${masterScore >= 0 ? '+' : ''}${masterScore.toFixed(0)}% ${masterLabel}`
+                          : 'LOADING...'}
+                      </span>
+                      {master && (
+                        <span className="text-[10px] text-slate-300 font-semibold">
+                          {agreeCount}/{master.directional_total} agree
+                        </span>
+                      )}
+                      {master?.veto_reasons && master.veto_reasons.length > 0 && (
+                        <span className="text-[9px] text-amber-300 font-mono truncate max-w-[130px]">
+                          {master.veto_reasons[0]}
+                        </span>
+                      )}
+                    </div>
+
+                    {risk && risk.sl_price > 0 && (
+                      <div className="flex items-center gap-2 text-[9px] font-mono text-slate-300">
+                        <span className="text-rose-300">
+                          SL {formatDynamicPrice(risk.sl_price)}
+                        </span>
+                        <span className="text-emerald-300">
+                          TP1 {formatDynamicPrice(risk.tp1_price)}
+                        </span>
+                        <span className="text-cyan-300">
+                          TP2 {formatDynamicPrice(risk.tp2_price)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+                  }
+                  className="w-full flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-slate-300 mb-2 cursor-pointer py-1"
+                >
+                  <span>
+                    {group} ({activeInGroup}/{groupItems.length} ON)
+                  </span>
+                  {isCollapsed ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400" />
+                  ) : (
+                    <ChevronUp className="w-4 h-4 text-slate-400" />
+                  )}
+                </button>
+              )}
 
               {!isCollapsed && (
                 <div className="space-y-2.5">
@@ -1117,7 +1400,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             </div>
 
                             <div className="text-[10px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
-                              {todayDisplay} · DynWt {(reading?.dynamicWeight ?? 0.5).toFixed(2)} · {tpCount} TP / {slCount} SL ({totalTriggered})
+                              {todayDisplay} · DynWt {(reading?.dynamicWeight ?? (ind.id === 'ml_obi_dom' ? 1.0 : 0.5)).toFixed(2)} · {tpCount} TP / {slCount} SL ({totalTriggered})
                             </div>
                           </div>
 

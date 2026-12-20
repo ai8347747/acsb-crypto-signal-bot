@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Award, TrendingUp, TrendingDown } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync, SyncedSignalItem } from '../context/SignalSyncContext';
+import { classifyTradeOutcome } from '../utils/tradeOutcome';
 
 interface LeaderboardProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -26,17 +27,17 @@ export const LeaderboardScreen: React.FC<LeaderboardProps> = ({ setCurrentScreen
     });
 
     const scored = Array.from(merged.values()).map(sig => {
+      const outcome = classifyTradeOutcome(sig);
       const livePrice = getLivePrice(sig.symbol);
       const isLong = sig.direction === 'LONG';
       let roiPct = 0;
 
-      if (sig.stoppedOut && sig.stoppedOutRoiPct !== undefined) {
-        roiPct = sig.stoppedOutRoiPct;
+      if (outcome.isTenPercentWin || outcome.isStrictLoss || outcome.isBreakevenSmall) {
+        roiPct = outcome.displayRoiPct;
       } else if (livePrice > 0 && sig.entryPrice > 0) {
         roiPct = ((isLong ? livePrice - sig.entryPrice : sig.entryPrice - livePrice) / sig.entryPrice) * 100 * (sig.leverageNum || 20);
-      } else if (sig.highestTpHit > 0) {
-        const hitTarget = sig.targets.find(t => t.level === sig.highestTpHit && t.hit);
-        roiPct = hitTarget?.hitRoiPct ?? hitTarget?.expectedRoiPct ?? 0;
+      } else {
+        roiPct = outcome.displayRoiPct;
       }
 
       const pnlUsd = (sig.margin * roiPct) / 100;
@@ -45,7 +46,7 @@ export const LeaderboardScreen: React.FC<LeaderboardProps> = ({ setCurrentScreen
         signal: sig,
         roiPct,
         pnlUsd,
-        statusLabel: sig.status
+        statusLabel: outcome.isPending ? sig.status : outcome.badgeText
       };
     });
 

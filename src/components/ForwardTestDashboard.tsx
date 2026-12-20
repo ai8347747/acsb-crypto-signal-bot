@@ -9,7 +9,9 @@ import {
   TrendingUp,
   TrendingDown,
   Layers,
-  CheckCircle2
+  CheckCircle2,
+  Send,
+  Filter
 } from 'lucide-react';
 
 interface CooldownItem {
@@ -37,7 +39,74 @@ interface CoinScanVerdict {
   cooldownRemainingMs: number;
   statusLabel: string;
   blockReasons: string[];
+  missingCriteria?: string[];
   evaluatedAt: number;
+}
+
+interface NearMissSummary {
+  symbol: string;
+  pair: string;
+  direction: 'LONG' | 'SHORT' | null;
+  confluenceScore: number;
+  minConfluenceScore: number;
+  missingScore: number;
+  adx14: number;
+  volumeRatio: number;
+  rrRatio: number;
+  htf1hBias: string;
+  htf4hBias: string;
+  missingCriteria: string[];
+  blockReasons: string[];
+}
+
+interface ScanFunnelDiagnostics {
+  cycleNumber: number;
+  startedAt: number | null;
+  completedAt: number | null;
+  durationMs: number | null;
+  totalPairsLoaded: number;
+  pairsFetchedOk: number;
+  pairsFetchFailed: number;
+  fetchErrors: Array<{ symbol: string; error: string }>;
+  rejectedHtf: number;
+  rejectedAdx: number;
+  rejectedVolumeVwap: number;
+  rejectedConfluence: number;
+  rejectedRr: number;
+  rejectedCooldown: number;
+  rejectedMaxActiveCap: number;
+  rejectedRrCooldownCap: number;
+  passedCandidates: number;
+  totalSignalsEmitted: number;
+  cumulativeSignalsEmitted: number;
+  topNearMisses: NearMissSummary[];
+  discovery: {
+    mode: 'ALL' | 'CUSTOM';
+    source: string;
+    pairCount: number;
+    totalEligible: number;
+    minVolumeUsd: number;
+    lastRefreshedAt: number | null;
+    error: string | null;
+  };
+  quantEngine: {
+    mode: string;
+    pythonUrl: string;
+    lastPythonOk: boolean;
+    lastPythonError: string | null;
+    lastLatencyMs: number | null;
+  };
+  telegramStatus: {
+    configured: boolean;
+    tokenPresent: boolean;
+    chatIdPresent: boolean;
+    adminChatIdPresent: boolean;
+    lastSuccessAt: number | null;
+    lastAttemptAt: number | null;
+    lastStatusCode: number | null;
+    lastMessageId: number | null;
+    lastError: string | null;
+  };
 }
 
 interface ScannerStatusResponse {
@@ -47,6 +116,8 @@ interface ScannerStatusResponse {
   uptimeMs: number;
   uptimeLabel: string;
   config: {
+    scanSymbolsMode?: 'ALL' | 'CUSTOM';
+    symbols?: string[];
     entryTimeframe: '5m' | '15m';
     scanIntervalMs: number;
     coinCooldownHours: number;
@@ -54,6 +125,8 @@ interface ScannerStatusResponse {
     minConfluenceScore: number;
     minRiskReward: number;
     minAdx: number;
+    volumeSpikeMultiplier?: number;
+    htfAlignmentMode?: 'STRICT' | 'SOFT';
     heartbeatIntervalHours: number;
     roundTripFeePct: number;
   };
@@ -67,9 +140,11 @@ interface ScannerStatusResponse {
     lastHeartbeatAt: number | null;
     lastErrorMessage: string | null;
     activeSignalsCount: number;
+    atRiskSignalsCount?: number;
     closedTradesCount: number;
     activeCooldownsCount: number;
   };
+  diagnostics?: ScanFunnelDiagnostics;
   activeCooldowns: CooldownItem[];
   exchangeHealth: {
     totalRequests: number;
@@ -152,6 +227,17 @@ interface ForwardTestPerfResponse {
   strategyBreakdown: StrategyPillarRow[];
 }
 
+interface TelegramTestResponse {
+  ok: boolean;
+  tokenPresent: boolean;
+  chatIdPresent: boolean;
+  adminChatIdPresent: boolean;
+  botInfo?: { ok?: boolean; result?: { username?: string }; description?: string } | null;
+  chatDelivery?: { ok?: boolean; result?: { message_id?: number }; description?: string; skipped?: boolean } | null;
+  adminDelivery?: { ok?: boolean; description?: string; skipped?: boolean } | null;
+  error?: string | null;
+}
+
 function fmtPrice(p: number): string {
   if (!Number.isFinite(p) || p <= 0) return '--';
   if (p >= 1000) return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -162,41 +248,68 @@ function fmtPrice(p: number): string {
 
 export const ForwardTestDashboard: React.FC = () => {
   const [scannerStatus, setScannerStatus] = useState<ScannerStatusResponse | null>(null);
+  const [diagnostics, setDiagnostics] = useState<ScanFunnelDiagnostics | null>(null);
   const [performance, setPerformance] = useState<ForwardTestPerfResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [scanningNow, setScanningNow] = useState(false);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+  const [telegramTestResult, setTelegramTestResult] = useState<TelegramTestResponse | null>(null);
+  const [manualScanNotice, setManualScanNotice] = useState<string | null>(null);
   const [showConfig, setShowConfig] = useState(false);
   const [tradeTab, setTradeTab] = useState<'active' | 'closed'>('active');
   const [breakdownTab, setBreakdownTab] = useState<'pillars' | 'indicators'>('pillars');
   const [savingConfig, setSavingConfig] = useState(false);
+  const [closingTradeId, setClosingTradeId] = useState<string | null>(null);
   const [configMsg, setConfigMsg] = useState<string | null>(null);
 
   // Editable config fields
+  const [cfgUniverseMode, setCfgUniverseMode] = useState<'ALL' | 'CUSTOM'>('ALL');
+  const [cfgCustomSymbols, setCfgCustomSymbols] = useState('BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT');
   const [cfgTf, setCfgTf] = useState<'5m' | '15m'>('15m');
+  const [cfgHtfMode, setCfgHtfMode] = useState<'SOFT' | 'STRICT'>('SOFT');
   const [cfgIntervalSec, setCfgIntervalSec] = useState(60);
-  const [cfgCooldownHours, setCfgCooldownHours] = useState(4);
-  const [cfgMaxActive, setCfgMaxActive] = useState(5);
-  const [cfgMinScore, setCfgMinScore] = useState(75);
-  const [cfgMinRr, setCfgMinRr] = useState(2.0);
+  const [cfgCooldownHours, setCfgCooldownHours] = useState(3);
+  const [cfgMaxActive, setCfgMaxActive] = useState(6);
+  const [cfgMinScore, setCfgMinScore] = useState(62);
+  const [cfgMinAdx, setCfgMinAdx] = useState(18);
+  const [cfgVolMult, setCfgVolMult] = useState(1.15);
+  const [cfgMinRr, setCfgMinRr] = useState(1.6);
   const [configHydrated, setConfigHydrated] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
-      const [statusRes, perfRes] = await Promise.all([
+      const [statusRes, diagRes, perfRes] = await Promise.all([
         fetch('/api/scanner/status'),
+        fetch('/api/scanner/diagnostics'),
         fetch('/api/forward-test/performance')
       ]);
       if (statusRes.ok) {
         const sJson = (await statusRes.json()) as ScannerStatusResponse;
         setScannerStatus(sJson);
+        if (sJson.diagnostics) {
+          setDiagnostics(sJson.diagnostics);
+        }
         if (!configHydrated && sJson?.config) {
-          setCfgTf(sJson.config.entryTimeframe);
+          setCfgUniverseMode(sJson.config.scanSymbolsMode === 'CUSTOM' ? 'CUSTOM' : 'ALL');
+          if (Array.isArray(sJson.config.symbols) && sJson.config.symbols.length > 0 && sJson.config.scanSymbolsMode === 'CUSTOM') {
+            setCfgCustomSymbols(sJson.config.symbols.join(','));
+          }
+          setCfgTf(sJson.config.entryTimeframe || '15m');
+          setCfgHtfMode(sJson.config.htfAlignmentMode === 'STRICT' ? 'STRICT' : 'SOFT');
           setCfgIntervalSec(Math.round((sJson.config.scanIntervalMs || 60_000) / 1000));
-          setCfgCooldownHours(sJson.config.coinCooldownHours || 4);
-          setCfgMaxActive(sJson.config.maxActiveSignals || 5);
-          setCfgMinScore(sJson.config.minConfluenceScore || 75);
-          setCfgMinRr(sJson.config.minRiskReward || 2.0);
+          setCfgCooldownHours(sJson.config.coinCooldownHours ?? 3);
+          setCfgMaxActive(sJson.config.maxActiveSignals ?? 6);
+          setCfgMinScore(sJson.config.minConfluenceScore ?? 62);
+          setCfgMinAdx(sJson.config.minAdx ?? 18);
+          setCfgVolMult(sJson.config.volumeSpikeMultiplier ?? 1.15);
+          setCfgMinRr(sJson.config.minRiskReward ?? 1.6);
           setConfigHydrated(true);
+        }
+      }
+      if (diagRes.ok) {
+        const dJson = await diagRes.json();
+        if (dJson?.funnel) {
+          setDiagnostics(dJson.funnel as ScanFunnelDiagnostics);
         }
       }
       if (perfRes.ok) {
@@ -216,11 +329,44 @@ export const ForwardTestDashboard: React.FC = () => {
 
   const handleScanNow = async () => {
     setScanningNow(true);
+    setManualScanNotice('Running live multi-exchange scan across liquid perpetuals...');
     try {
-      await fetch('/api/scanner/run-now', { method: 'POST' });
+      const res = await fetch('/api/scanner/run-now', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.diagnostics) {
+        const d = data.diagnostics as ScanFunnelDiagnostics;
+        setDiagnostics(d);
+        setManualScanNotice(
+          `Cycle #${d.cycleNumber} done in ${((d.durationMs || 0) / 1000).toFixed(1)}s: ` +
+            `${d.pairsFetchedOk}/${d.totalPairsLoaded} fetched, ${d.totalSignalsEmitted} emitted ` +
+            `(Rej: HTF=${d.rejectedHtf}, ADX=${d.rejectedAdx}, Vol=${d.rejectedVolumeVwap}, Score=${d.rejectedConfluence}, RR/CD=${d.rejectedRrCooldownCap})`
+        );
+      } else {
+        setManualScanNotice(data?.error || 'Scan trigger failed');
+      }
       await loadAll();
     } finally {
       setScanningNow(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    setTestingTelegram(true);
+    try {
+      const res = await fetch('/api/telegram/test', { method: 'POST' });
+      const data = (await res.json()) as TelegramTestResponse;
+      setTelegramTestResult(data);
+      await loadAll();
+    } catch (err: any) {
+      setTelegramTestResult({
+        ok: false,
+        tokenPresent: false,
+        chatIdPresent: false,
+        adminChatIdPresent: false,
+        error: err?.message || 'Network error calling /api/telegram/test'
+      });
+    } finally {
+      setTestingTelegram(false);
     }
   };
 
@@ -233,23 +379,45 @@ export const ForwardTestDashboard: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          scanSymbolsMode: cfgUniverseMode,
+          customSymbols: cfgUniverseMode === 'CUSTOM' ? cfgCustomSymbols : undefined,
           entryTimeframe: cfgTf,
+          htfAlignmentMode: cfgHtfMode,
           scanIntervalMs: cfgIntervalSec * 1000,
           coinCooldownHours: cfgCooldownHours,
           maxActiveSignals: cfgMaxActive,
           minConfluenceScore: cfgMinScore,
+          minAdx: cfgMinAdx,
+          volumeSpikeMultiplier: cfgVolMult,
           minRiskReward: cfgMinRr
         })
       });
       if (res.ok) {
-        setConfigMsg('Scanner parameters updated');
+        setConfigMsg('Scanner parameters saved & persisted');
         await loadAll();
       } else {
-        setConfigMsg('Failed updating settings');
+        const err = await res.json().catch(() => null);
+        setConfigMsg(err?.error || 'Failed updating settings');
       }
     } finally {
       setSavingConfig(false);
-      setTimeout(() => setConfigMsg(null), 3500);
+      setTimeout(() => setConfigMsg(null), 4000);
+    }
+  };
+
+  const handleCloseTrade = async (tradeId: string) => {
+    setClosingTradeId(tradeId);
+    try {
+      const res = await fetch('/api/forward-test/close-trade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tradeId })
+      });
+      if (res.ok) {
+        await loadAll();
+      }
+    } finally {
+      setClosingTradeId(null);
     }
   };
 
@@ -266,6 +434,12 @@ export const ForwardTestDashboard: React.FC = () => {
   const activeTrades = performance?.activeTrades || [];
   const closedTrades = performance?.closedTrades || [];
   const verdicts = scannerStatus?.verdicts || [];
+  const atRiskCount = stats?.atRiskSignalsCount ?? activeTrades.filter((t) => !t.tp1Hit).length;
+  const maxActiveCfg = scannerStatus?.config?.maxActiveSignals ?? 5;
+  const minAdxCfg = scannerStatus?.config?.minAdx ?? 18;
+  const minScoreCfg = scannerStatus?.config?.minConfluenceScore ?? 62;
+  const minRrCfg = scannerStatus?.config?.minRiskReward ?? 1.6;
+  const htfModeCfg = scannerStatus?.config?.htfAlignmentMode || 'SOFT';
 
   const totalClosed = performance?.totalClosed ?? 0;
   const winRatePct = performance?.winRatePct ?? 0;
@@ -289,32 +463,85 @@ export const ForwardTestDashboard: React.FC = () => {
             </div>
             <p className="text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
               {scannerStatus?.running ? 'RUNNING' : 'STANDBY'} · Uptime {scannerStatus?.uptimeLabel || '0s'} ·{' '}
-              {scannerStatus?.config?.entryTimeframe || '15m'} on 1H+4H
+              {scannerStatus?.config?.entryTimeframe || '15m'} ({htfModeCfg} HTF)
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowConfig((v) => !v)}
-              className="min-h-[40px] px-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
-              title="Scanner Strategy Parameters"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>Config</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleScanNow}
-              disabled={scanningNow || scannerStatus?.scanInFlight}
-              className="min-h-[40px] px-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25 flex items-center gap-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${scanningNow || scannerStatus?.scanInFlight ? 'animate-spin' : ''}`} />
-              <span>{scanningNow || scannerStatus?.scanInFlight ? 'Scanning' : 'Scan Now'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowConfig((v) => !v)}
+            className="min-h-[44px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer shrink-0"
+            title="Scanner Strategy Parameters"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Config</span>
+          </button>
         </div>
+
+        {/* Action Row: Force Scan Now & Test Telegram */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleScanNow}
+            disabled={scanningNow || scannerStatus?.scanInFlight}
+            className="min-h-[44px] px-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25 flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${scanningNow || scannerStatus?.scanInFlight ? 'animate-spin' : ''}`} />
+            <span>{scanningNow || scannerStatus?.scanInFlight ? 'Scanning...' : 'Force Scan Now'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTestTelegram}
+            disabled={testingTelegram}
+            className="min-h-[44px] px-3 rounded-xl bg-blue-500/15 border border-blue-500/35 text-blue-300 hover:bg-blue-500/25 flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Send className={`w-3.5 h-3.5 ${testingTelegram ? 'animate-pulse' : ''}`} />
+            <span>{testingTelegram ? 'Testing...' : 'Test Telegram'}</span>
+          </button>
+        </div>
+
+        {manualScanNotice && (
+          <div className="bg-[#0B0E14] border border-emerald-500/30 rounded-xl px-3 py-2 text-[11px] font-mono text-emerald-300">
+            {manualScanNotice}
+          </div>
+        )}
+
+        {telegramTestResult && (
+          <div
+            className={`bg-[#0B0E14] border rounded-xl px-3 py-2 text-[11px] space-y-1 ${
+              telegramTestResult.ok ? 'border-emerald-500/40 text-emerald-300' : 'border-rose-500/40 text-rose-300'
+            }`}
+          >
+            <div className="font-bold flex items-center justify-between gap-2">
+              <span>
+                {telegramTestResult.ok
+                  ? `Telegram Verified (@${telegramTestResult.botInfo?.result?.username || 'bot'})`
+                  : 'Telegram Check Failed'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTelegramTestResult(null)}
+                className="text-[10px] text-slate-400 hover:text-white cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+            <div className="font-mono text-[10px] text-slate-300">
+              Token: {telegramTestResult.tokenPresent ? 'OK' : 'MISSING'} · ChatID:{' '}
+              {telegramTestResult.chatIdPresent ? 'OK' : 'MISSING'} · AdminID:{' '}
+              {telegramTestResult.adminChatIdPresent ? 'OK' : 'OPTIONAL'}
+            </div>
+            {telegramTestResult.chatDelivery?.result?.message_id && (
+              <div className="font-mono text-[10px] text-emerald-400">
+                Delivered test message #{telegramTestResult.chatDelivery.result.message_id}
+              </div>
+            )}
+            {telegramTestResult.error && (
+              <div className="font-mono text-[10px] text-rose-300">Error: {telegramTestResult.error}</div>
+            )}
+          </div>
+        )}
 
         {/* Telemetry Strip */}
         <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-center">
@@ -361,7 +588,46 @@ export const ForwardTestDashboard: React.FC = () => {
 
         {showConfig && (
           <form onSubmit={handleSaveConfig} className="pt-3 border-t border-slate-800 space-y-2.5">
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[10px] text-slate-300 block">
+                Universe Mode
+                <select
+                  value={cfgUniverseMode}
+                  onChange={(e) => setCfgUniverseMode(e.target.value === 'CUSTOM' ? 'CUSTOM' : 'ALL')}
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="ALL">ALL Liquid Perps (&ge;$15M)</option>
+                  <option value="CUSTOM">Custom Symbol List</option>
+                </select>
+              </label>
+
+              <label className="text-[10px] text-slate-300 block">
+                HTF Alignment
+                <select
+                  value={cfgHtfMode}
+                  onChange={(e) => setCfgHtfMode(e.target.value === 'STRICT' ? 'STRICT' : 'SOFT')}
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+                >
+                  <option value="SOFT">SOFT (Reversal Allowed)</option>
+                  <option value="STRICT">STRICT (1H == 4H)</option>
+                </select>
+              </label>
+            </div>
+
+            {cfgUniverseMode === 'CUSTOM' && (
+              <label className="text-[10px] text-slate-300 block">
+                Custom Symbols (comma-separated)
+                <input
+                  type="text"
+                  value={cfgCustomSymbols}
+                  onChange={(e) => setCfgCustomSymbols(e.target.value)}
+                  placeholder="BTCUSDT,ETHUSDT,SOLUSDT"
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
+                />
+              </label>
+            )}
+
+            <div className="grid grid-cols-4 gap-2">
               <label className="text-[10px] text-slate-300 block">
                 Entry TF
                 <select
@@ -375,19 +641,57 @@ export const ForwardTestDashboard: React.FC = () => {
               </label>
 
               <label className="text-[10px] text-slate-300 block">
-                Interval (sec)
+                Min Score
                 <input
                   type="number"
-                  min={15}
-                  max={3600}
-                  value={cfgIntervalSec}
-                  onChange={(e) => setCfgIntervalSec(Number(e.target.value))}
+                  min={40}
+                  max={99}
+                  value={cfgMinScore}
+                  onChange={(e) => setCfgMinScore(Number(e.target.value))}
                   className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                 />
               </label>
 
               <label className="text-[10px] text-slate-300 block">
-                Cooldown (hrs)
+                Min ADX
+                <input
+                  type="number"
+                  min={8}
+                  max={45}
+                  value={cfgMinAdx}
+                  onChange={(e) => setCfgMinAdx(Number(e.target.value))}
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
+                />
+              </label>
+
+              <label className="text-[10px] text-slate-300 block">
+                Vol Mult
+                <input
+                  type="number"
+                  step="0.05"
+                  min={0.5}
+                  max={5}
+                  value={cfgVolMult}
+                  onChange={(e) => setCfgVolMult(Number(e.target.value))}
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
+                />
+              </label>
+
+              <label className="text-[10px] text-slate-300 block">
+                Min RR
+                <input
+                  type="number"
+                  step="0.1"
+                  min={1.1}
+                  max={6}
+                  value={cfgMinRr}
+                  onChange={(e) => setCfgMinRr(Number(e.target.value))}
+                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
+                />
+              </label>
+
+              <label className="text-[10px] text-slate-300 block">
+                Cooldown(h)
                 <input
                   type="number"
                   min={1}
@@ -411,46 +715,214 @@ export const ForwardTestDashboard: React.FC = () => {
               </label>
 
               <label className="text-[10px] text-slate-300 block">
-                Min Score
+                Cycle (sec)
                 <input
                   type="number"
-                  min={50}
-                  max={99}
-                  value={cfgMinScore}
-                  onChange={(e) => setCfgMinScore(Number(e.target.value))}
-                  className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
-                />
-              </label>
-
-              <label className="text-[10px] text-slate-300 block">
-                Min RR (1:X)
-                <input
-                  type="number"
-                  step="0.1"
-                  min={1.2}
-                  max={6}
-                  value={cfgMinRr}
-                  onChange={(e) => setCfgMinRr(Number(e.target.value))}
+                  min={15}
+                  max={3600}
+                  value={cfgIntervalSec}
+                  onChange={(e) => setCfgIntervalSec(Number(e.target.value))}
                   className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
                 />
               </label>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] text-emerald-400">{configMsg || 'ADX < 20 & HTF Conflict always blocked'}</span>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-[10px] text-emerald-400">
+                {configMsg || 'Saved persistently across restarts'}
+              </span>
               <button
                 type="submit"
                 disabled={savingConfig}
-                className="min-h-[38px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
-                {savingConfig ? 'Saving...' : 'Apply Parameters'}
+                {savingConfig ? 'Saving...' : 'Apply & Persist'}
               </button>
             </div>
           </form>
         )}
       </div>
 
-      {/* 2. Forward-Test Live Performance KPIs */}
+      {/* 2. Real-Time Scan Funnel & Rejection Diagnostics */}
+      <div className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Filter className="w-4 h-4 text-amber-400" />
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+              Scan Funnel Diagnostics
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+            {diagnostics?.cycleNumber ? `Cycle #${diagnostics.cycleNumber}` : 'Awaiting Cycle'} ·{' '}
+            {diagnostics?.durationMs ? `${(diagnostics.durationMs / 1000).toFixed(1)}s` : '--'}
+          </span>
+        </div>
+
+        {/* Universe & Fetch Health */}
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="bg-[#0B0E14] border border-slate-800/90 rounded-xl p-2">
+            <div className="text-[10px] text-slate-400">Pairs Loaded</div>
+            <div className="text-sm font-extrabold font-mono tabular-nums text-white mt-0.5">
+              {diagnostics?.totalPairsLoaded ?? 0}
+            </div>
+            <div className="text-[9px] font-mono text-slate-500 truncate">
+              {diagnostics?.discovery?.source || 'binance'} ({diagnostics?.discovery?.mode || 'ALL'})
+            </div>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/90 rounded-xl p-2">
+            <div className="text-[10px] text-slate-400">Fetched OK</div>
+            <div className="text-sm font-extrabold font-mono tabular-nums text-emerald-400 mt-0.5">
+              {diagnostics?.pairsFetchedOk ?? 0}
+            </div>
+            <div className="text-[9px] font-mono text-slate-500">Multi-TF Klines</div>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/90 rounded-xl p-2">
+            <div className="text-[10px] text-slate-400">Fetch Failed</div>
+            <div
+              className={`text-sm font-extrabold font-mono tabular-nums mt-0.5 ${
+                (diagnostics?.pairsFetchFailed ?? 0) > 0 ? 'text-rose-400' : 'text-slate-300'
+              }`}
+            >
+              {diagnostics?.pairsFetchFailed ?? 0}
+            </div>
+            <div className="text-[9px] font-mono text-slate-500">Exchange Errors</div>
+          </div>
+        </div>
+
+        {/* Stage-by-Stage Rejection Funnel */}
+        <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums">
+          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-slate-400">HTF Block</span>
+            <span className="text-slate-200 font-bold">{diagnostics?.rejectedHtf ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-slate-400">ADX&lt;{minAdxCfg}</span>
+            <span className="text-slate-200 font-bold">{diagnostics?.rejectedAdx ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-slate-400">Vol/VWAP</span>
+            <span className="text-slate-200 font-bold">{diagnostics?.rejectedVolumeVwap ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-slate-400">Score&lt;{minScoreCfg}</span>
+            <span className="text-amber-300 font-bold">{diagnostics?.rejectedConfluence ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-slate-800/80 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-slate-400">RR/Cooldown</span>
+            <span className="text-slate-200 font-bold">
+              {(diagnostics?.rejectedRr ?? 0) + (diagnostics?.rejectedCooldown ?? 0)}
+            </span>
+          </div>
+          <div className="bg-[#0B0E14] border border-emerald-500/30 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-emerald-400 font-bold">Emitted</span>
+            <span className="text-emerald-400 font-extrabold">
+              {diagnostics?.totalSignalsEmitted ?? 0}
+              {(diagnostics?.passedCandidates ?? 0) > (diagnostics?.totalSignalsEmitted ?? 0)
+                ? ` / ${diagnostics?.passedCandidates}`
+                : ''}
+            </span>
+          </div>
+        </div>
+
+        {/* Capacity-Full Explanation Banner */}
+        {diagnostics && diagnostics.rejectedMaxActiveCap > 0 && diagnostics.totalSignalsEmitted === 0 && (
+          <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-3 py-2 text-[11px] text-amber-200">
+            <span className="font-bold">{diagnostics.rejectedMaxActiveCap} qualified setups held</span> —{' '}
+            {atRiskCount}/{maxActiveCfg} at-risk slots are open. Hit TP1 automatically moves SL to Break-Even &amp; frees a slot, or raise <span className="font-mono">Max Active</span> in Config.
+          </div>
+        )}
+
+        {/* Fetch Error Sample (if any) */}
+        {diagnostics && diagnostics.fetchErrors.length > 0 && (
+          <div className="bg-rose-950/20 border border-rose-500/30 rounded-xl p-2.5 space-y-1">
+            <div className="text-[10px] font-bold text-rose-300 uppercase">Latest Fetch Errors</div>
+            {diagnostics.fetchErrors.slice(0, 3).map((fe, idx) => (
+              <div key={`${fe.symbol}-${idx}`} className="text-[10px] font-mono text-rose-200/90 truncate">
+                {fe.symbol}: {fe.error}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Top 5 Closest Near-Misses */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Top 5 Closest Near-Misses (Threshold: {minScoreCfg})
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">
+              {diagnostics?.quantEngine?.lastPythonOk
+                ? `Python OK (${diagnostics.quantEngine.lastLatencyMs || 0}ms)`
+                : 'TS 65-Engine Active'}
+            </span>
+          </div>
+
+          {!diagnostics || diagnostics.topNearMisses.length === 0 ? (
+            <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5 text-[11px] text-slate-400 text-center">
+              No near-miss telemetry recorded yet — tap Force Scan Now or wait for cycle completion.
+            </div>
+          ) : (
+            diagnostics.topNearMisses.map((nm) => (
+              <div
+                key={`${nm.symbol}-${nm.direction || 'N'}`}
+                className="bg-[#0B0E14] border border-slate-800/80 rounded-xl px-3 py-2 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-extrabold text-white">{nm.pair}</span>
+                    <span
+                      className={`text-[10px] font-bold ${
+                        nm.direction === 'LONG'
+                          ? 'text-emerald-400'
+                          : nm.direction === 'SHORT'
+                          ? 'text-rose-400'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {nm.direction || 'NEUTRAL'}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      1H:{nm.htf1hBias.slice(0, 4)} / 4H:{nm.htf4hBias.slice(0, 4)}
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums font-bold text-amber-300 shrink-0">
+                    {nm.confluenceScore}/{nm.minConfluenceScore}
+                  </span>
+                </div>
+                <div className="text-[10px] font-mono tabular-nums text-slate-400 flex items-center justify-between gap-2">
+                  <span>
+                    ADX {nm.adx14.toFixed(1)} · Vol {nm.volumeRatio.toFixed(2)}x · RR 1:{nm.rrRatio.toFixed(2)}
+                  </span>
+                  <span className="text-rose-300 truncate max-w-[180px]">
+                    {nm.missingCriteria[0] || nm.blockReasons[0] || `-${nm.missingScore} pts`}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Telegram Status Footer */}
+        <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[10px] font-mono">
+          <span className="text-slate-400">
+            Telegram:{' '}
+            <span className={diagnostics?.telegramStatus?.configured ? 'text-emerald-400' : 'text-amber-300'}>
+              {diagnostics?.telegramStatus?.configured ? 'Configured' : 'Missing Env'}
+            </span>
+            {diagnostics?.telegramStatus?.lastSuccessAt
+              ? ` · Last OK ${new Date(diagnostics.telegramStatus.lastSuccessAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit'
+                })}`
+              : ''}
+          </span>
+          {diagnostics?.telegramStatus?.lastError && (
+            <span className="text-rose-400 truncate max-w-[170px]">{diagnostics.telegramStatus.lastError}</span>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Forward-Test Live Performance KPIs */}
       <div className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -462,7 +934,7 @@ export const ForwardTestDashboard: React.FC = () => {
             </p>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-blue-400 font-bold">
-            {activeTrades.length}/{scannerStatus?.config?.maxActiveSignals ?? 5} Open
+            {atRiskCount}/{maxActiveCfg} At-Risk · {activeTrades.length} Open
           </span>
         </div>
 
@@ -520,7 +992,7 @@ export const ForwardTestDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. Active & Closed Paper-Trade Tracker */}
+      {/* 4. Active & Closed Paper-Trade Tracker */}
       <div className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
@@ -556,7 +1028,7 @@ export const ForwardTestDashboard: React.FC = () => {
                 : 'No closed forward-test trades recorded yet'}
             </p>
             <p className="text-[11px] text-slate-500 mt-1">
-              Emits strictly when 1H+4H align, ADX ≥ 20, Score ≥ {scannerStatus?.config?.minConfluenceScore ?? 75}, and RR ≥ 1:{scannerStatus?.config?.minRiskReward ?? 2.0}.
+              Emits when {htfModeCfg} HTF passes, ADX ≥ {minAdxCfg}, Score ≥ {minScoreCfg}, and RR ≥ 1:{minRrCfg}.
             </p>
           </div>
         ) : (
@@ -584,16 +1056,29 @@ export const ForwardTestDashboard: React.FC = () => {
                       <div className="text-[10px] text-slate-400 truncate mt-0.5">{t.reasoning}</div>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`text-xs font-extrabold font-mono tabular-nums ${
-                          isProfit ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {isProfit ? '+' : ''}
-                        {t.netPnlPct.toFixed(2)}%
+                    <div className="text-right shrink-0 flex items-center gap-2">
+                      <div>
+                        <div
+                          className={`text-xs font-extrabold font-mono tabular-nums ${
+                            isProfit ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {isProfit ? '+' : ''}
+                          {t.netPnlPct.toFixed(2)}%
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400">{t.status}</div>
                       </div>
-                      <div className="text-[10px] font-mono text-slate-400">{t.status}</div>
+                      {tradeTab === 'active' && (
+                        <button
+                          type="button"
+                          onClick={() => handleCloseTrade(t.id)}
+                          disabled={closingTradeId === t.id}
+                          className="min-h-[32px] px-2 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-bold text-slate-300 hover:text-white hover:border-rose-500/50 cursor-pointer disabled:opacity-50"
+                          title="Close & Archive Forward-Test Trade"
+                        >
+                          {closingTradeId === t.id ? '...' : 'Close'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -632,7 +1117,7 @@ export const ForwardTestDashboard: React.FC = () => {
         )}
       </div>
 
-      {/* 4. Breakdown by Indicator & Strategy Pillar */}
+      {/* 5. Breakdown by Indicator & Strategy Pillar */}
       <div className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -716,7 +1201,7 @@ export const ForwardTestDashboard: React.FC = () => {
         )}
       </div>
 
-      {/* 5. Live 24/7 Confluence Scan Matrix */}
+      {/* 6. Live 24/7 Confluence Scan Matrix */}
       <div className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
@@ -733,7 +1218,7 @@ export const ForwardTestDashboard: React.FC = () => {
               First 24/7 scan cycle collecting 5M/15M/1H/4H klines...
             </div>
           ) : (
-            verdicts.map((v) => {
+            verdicts.slice(0, 30).map((v) => {
               const isBull = v.htfBias === 'BULLISH';
               const isBear = v.htfBias === 'BEARISH';
               return (
@@ -760,9 +1245,9 @@ export const ForwardTestDashboard: React.FC = () => {
 
                     <span
                       className={`text-xs font-extrabold font-mono tabular-nums shrink-0 ${
-                        v.confluenceScore >= 75
+                        v.confluenceScore >= minScoreCfg
                           ? 'text-emerald-400'
-                          : v.confluenceScore >= 60
+                          : v.confluenceScore >= minScoreCfg - 12
                           ? 'text-amber-300'
                           : 'text-slate-400'
                       }`}
@@ -781,7 +1266,7 @@ export const ForwardTestDashboard: React.FC = () => {
                           ? 'text-emerald-400'
                           : v.cooldownRemainingMs > 0
                           ? 'text-amber-300'
-                          : v.adx14 < 20
+                          : v.adx14 < minAdxCfg
                           ? 'text-rose-400'
                           : 'text-slate-400'
                       }`}
@@ -790,7 +1275,7 @@ export const ForwardTestDashboard: React.FC = () => {
                         <CheckCircle2 className="w-3 h-3" />
                       ) : v.cooldownRemainingMs > 0 ? (
                         <Clock className="w-3 h-3" />
-                      ) : v.adx14 < 20 ? (
+                      ) : v.adx14 < minAdxCfg ? (
                         <AlertTriangle className="w-3 h-3" />
                       ) : isBull ? (
                         <TrendingUp className="w-3 h-3" />

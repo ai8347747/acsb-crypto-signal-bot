@@ -25,7 +25,8 @@ import {
   CheckCircle2,
   Sliders,
   Sparkles,
-  TrendingUp
+  TrendingUp,
+  Zap
 } from 'lucide-react';
 import {
   IndicatorConfig,
@@ -34,6 +35,9 @@ import {
   FailedSignalPostMortem,
   AutoTuneLogEntry,
   KlineBar,
+  ObiEngineTelemetry,
+  SuperTenPayload,
+  SUPER_TEN_IDS,
   DEFAULT_INDICATORS,
   calcEmaSeries,
   calcSupertrendSeries,
@@ -41,6 +45,7 @@ import {
   computeIndicatorTelemetryFromKlines,
   runQuickBacktest
 } from '../services/indicatorEngine';
+import type { Quant65EvaluationResult } from '../engine/quant65Engine';
 import { SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
 
 interface IndicatorDetailViewProps {
@@ -53,6 +58,11 @@ interface IndicatorDetailViewProps {
   autoTuneLogs: AutoTuneLogEntry[];
   btcGuardActive: boolean;
   btc5mMovePct: number;
+  quant65?: Quant65EvaluationResult | null;
+  obiEngine?: ObiEngineTelemetry | null;
+  superTen?: SuperTenPayload | null;
+  onObiUpdate?: (data: ObiEngineTelemetry) => void;
+  onSuperTenUpdate?: (data: SuperTenPayload) => void;
   onSelectIndicator: (id: IndicatorId) => void;
   onToggleEnabled: (id: IndicatorId) => void;
   onSaveTuning: (
@@ -82,6 +92,11 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   autoTuneLogs,
   btcGuardActive,
   btc5mMovePct,
+  quant65 = null,
+  obiEngine = null,
+  superTen = null,
+  onObiUpdate,
+  onSuperTenUpdate,
   onSelectIndicator,
   onToggleEnabled,
   onSaveTuning,
@@ -96,12 +111,87 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   const [chartError, setChartError] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [backtestTrigger, setBacktestTrigger] = useState<number>(0);
+  const [liveObi, setLiveObi] = useState<ObiEngineTelemetry | null>(obiEngine);
+  const [liveSuperTen, setLiveSuperTen] = useState<SuperTenPayload | null>(superTen);
+  const [obiSource, setObiSource] = useState<string>('');
+  const [obiPollError, setObiPollError] = useState<string | null>(null);
+  const [superTenPollError, setSuperTenPollError] = useState<string | null>(null);
 
   // Local editable tuning sliders synced with current indicator
   const [lengthPeriod, setLengthPeriod] = useState<number>(indicator.params.lengthPeriod);
   const [deltaThreshold, setDeltaThreshold] = useState<number>(indicator.params.minVolumeMultiplier);
   const [smoothing, setSmoothing] = useState<number>(indicator.params.smoothing);
   const [voteWeight, setVoteWeight] = useState<number>(indicator.voteMultiplier);
+
+  useEffect(() => {
+    if (obiEngine) setLiveObi(obiEngine);
+  }, [obiEngine]);
+
+  useEffect(() => {
+    if (superTen) setLiveSuperTen(superTen);
+  }, [superTen]);
+
+  const isObi = indicator.id === 'ml_obi_dom';
+  const isSuperTen = SUPER_TEN_IDS.includes(indicator.id);
+
+  // Stream live Python AccurateOBIEngine evaluations when viewing Orderbook Imbalance (OBI)
+  useEffect(() => {
+    if (!isObi) return;
+    let active = true;
+    const pollObi = async () => {
+      try {
+        const res = await fetch(
+          `/api/obi/live?symbol=${encodeURIComponent(symbol)}&emaPeriod=${encodeURIComponent(String(smoothing))}&zThreshold=${encodeURIComponent(String(deltaThreshold))}`
+        );
+        if (!res.ok) throw new Error('OBI feed offline');
+        const json = await res.json();
+        if (active && json?.obi) {
+          setLiveObi(json.obi as ObiEngineTelemetry);
+          setObiSource(String(json.sourceExchange || ''));
+          setObiPollError(null);
+          if (onObiUpdate) onObiUpdate(json.obi as ObiEngineTelemetry);
+        }
+      } catch (err: unknown) {
+        if (active) {
+          setObiPollError(err instanceof Error ? err.message : 'OBI stream unavailable');
+        }
+      }
+    };
+    void pollObi();
+    const timer = setInterval(() => void pollObi(), 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [isObi, symbol, smoothing, deltaThreshold, onObiUpdate]);
+
+  // Stream live Python SuperTenEngine telemetry when viewing any SUPER TEN indicator
+  useEffect(() => {
+    if (!isSuperTen) return;
+    let active = true;
+    const pollSuperTen = async () => {
+      try {
+        const res = await fetch(`/api/super-ten/live?symbol=${encodeURIComponent(symbol)}`);
+        if (!res.ok) throw new Error('Super Ten engine offline');
+        const json = await res.json();
+        if (active && json?.superTen) {
+          setLiveSuperTen(json.superTen as SuperTenPayload);
+          setSuperTenPollError(null);
+          if (onSuperTenUpdate) onSuperTenUpdate(json.superTen as SuperTenPayload);
+        }
+      } catch (err: unknown) {
+        if (active) {
+          setSuperTenPollError(err instanceof Error ? err.message : 'Super Ten stream unavailable');
+        }
+      }
+    };
+    void pollSuperTen();
+    const timer = setInterval(() => void pollSuperTen(), 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [isSuperTen, symbol, onSuperTenUpdate]);
 
   useEffect(() => {
     setLengthPeriod(indicator.params.lengthPeriod);
@@ -127,8 +217,15 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   const priceLinesRef = useRef<Array<ReturnType<ISeriesApi<'Candlestick'>['createPriceLine']>>>([]);
 
   const telemetry = useMemo(
-    () => computeIndicatorTelemetryFromKlines(symbol, klines),
-    [symbol, klines]
+    () =>
+      computeIndicatorTelemetryFromKlines(
+        symbol,
+        klines,
+        quant65,
+        isObi ? liveObi : null,
+        isSuperTen ? liveSuperTen : null
+      ),
+    [symbol, klines, quant65, isObi, liveObi, isSuperTen, liveSuperTen]
   );
 
   // Draft config for live preview on quick backtest
@@ -689,7 +786,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   };
 
   const activeReading = telemetry?.perIndicatorState[indicator.id];
-  const winRate = performance?.allTimeWinRatePct ?? 78.5;
+  const winRate = isObi
+    ? performance?.allTimeWinRatePct ?? liveObi?.win_rate ?? 0
+    : performance?.allTimeWinRatePct ?? 78.5;
   const ringCircumference = 2 * Math.PI * 14;
   const ringOffset = ringCircumference * (1 - Math.min(100, Math.max(0, winRate)) / 100);
   const cardPostMortems = postMortems.filter((pm) => pm.indicatorId === indicator.id);
@@ -903,15 +1002,22 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
               ? 'BEARISH ↓'
               : 'NEUTRAL'}
           </span>
+          {isObi && (
+            <span className="text-[9px] font-mono text-slate-400 tabular-nums mt-0.5">
+              Conf {liveObi?.confidence ?? activeReading?.confidencePct ?? 0}%
+            </span>
+          )}
         </div>
 
         <div className="rounded-xl border border-emerald-500/45 bg-[#0F1821] p-2.5 flex items-center justify-between gap-1.5">
           <div>
             <div className="text-[9px] font-bold text-slate-400 tracking-wider uppercase">
-              Win Rate:
+              {isObi ? 'Conf / W/R:' : 'Win Rate:'}
             </div>
             <div className="text-sm font-black font-mono text-white tabular-nums mt-0.5">
-              {winRate.toFixed(1)}%
+              {isObi && performance?.allTimeWinRatePct === null && liveObi?.win_rate === null
+                ? `${liveObi?.confidence ?? 0}%`
+                : `${winRate.toFixed(1)}%`}
             </div>
           </div>
           <svg className="w-8 h-8 -rotate-90 shrink-0" viewBox="0 0 36 36">
@@ -932,17 +1038,21 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
               strokeWidth="3.5"
               strokeLinecap="round"
               strokeDasharray={ringCircumference}
-              strokeDashoffset={ringOffset}
+              strokeDashoffset={
+                isObi && performance?.allTimeWinRatePct === null && liveObi?.win_rate === null
+                  ? ringCircumference * (1 - Math.min(100, Math.max(0, liveObi?.confidence ?? 0)) / 100)
+                  : ringOffset
+              }
             />
           </svg>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-[#0F1821] p-2.5 flex flex-col justify-between">
           <span className="text-[9px] font-bold text-slate-400 tracking-wider uppercase">
-            Vote Weight:
+            {isObi ? 'DynWt:' : 'Vote Weight:'}
           </span>
           <span className="text-sm font-black font-mono text-white tabular-nums mt-0.5">
-            {voteWeight}x
+            {isObi ? `${(liveObi?.dyn_weight ?? 1.0).toFixed(2)}x` : `${voteWeight}x`}
           </span>
         </div>
       </div>
@@ -1022,7 +1132,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
             {/* Delta / Volume Threshold */}
             <div>
               <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="text-slate-300 font-medium">Delta / Vol Threshold</span>
+                <span className="text-slate-300 font-medium">
+                  Delta / Vol Threshold {isObi ? '(Z-Score eq.)' : ''}
+                </span>
                 <span className="bg-[#091017] border border-slate-700/80 rounded-md px-2.5 py-0.5 font-mono font-bold text-white tabular-nums">
                   {deltaThreshold.toFixed(1)}x
                 </span>
@@ -1041,7 +1153,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
             {/* Smoothing */}
             <div>
               <div className="flex items-center justify-between text-[11px] mb-1">
-                <span className="text-slate-300 font-medium">Smoothing</span>
+                <span className="text-slate-300 font-medium">
+                  Smoothing {isObi ? '(EMA Period)' : ''}
+                </span>
                 <span className="bg-[#091017] border border-slate-700/80 rounded-md px-2.5 py-0.5 font-mono font-bold text-white tabular-nums">
                   {smoothing}
                 </span>
@@ -1060,7 +1174,14 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
 
           {/* Vote Influence Weight */}
           <div className="pt-3 border-t border-slate-800/80 mb-4">
-            <div className="text-xs font-extrabold text-white mb-2">Vote Influence Weight</div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="text-xs font-extrabold text-white">Vote Influence Weight</div>
+              {isObi && (
+                <span className="text-[10px] font-mono text-cyan-300">
+                  dyn_weight: {(liveObi?.dyn_weight ?? 1.0).toFixed(2)}x
+                </span>
+              )}
+            </div>
             <input
               type="range"
               min={1}
@@ -1141,6 +1262,274 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
               </span>
             </div>
           </div>
+
+          {/* Dual-Layer Python AccurateOBIEngine Live Metrics */}
+          {isObi && (
+            <div className="bg-[#0F1821] border border-cyan-500/35 rounded-2xl p-3.5">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>AccurateOBIEngine (Python L2)</span>
+                </span>
+                <span
+                  className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${
+                    obiPollError
+                      ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                      : liveObi?.spoof_detected
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  }`}
+                >
+                  {obiPollError
+                    ? 'BRIDGE ERR'
+                    : liveObi?.spoof_detected
+                    ? 'SPOOF FILTERED'
+                    : obiSource
+                    ? obiSource.replace('_', ' ').toUpperCase()
+                    : 'LIVE 2S'}
+                </span>
+              </div>
+
+              {liveObi ? (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums text-[10px] mb-2">
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">obi_weighted</span>
+                      <span className={liveObi.obi_weighted >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                        {liveObi.obi_weighted >= 0 ? '+' : ''}
+                        {liveObi.obi_weighted.toFixed(4)}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">obi_ema</span>
+                      <span className={liveObi.obi_ema >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                        {liveObi.obi_ema >= 0 ? '+' : ''}
+                        {liveObi.obi_ema.toFixed(4)}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">z_score</span>
+                      <span className={Math.abs(liveObi.z_score) >= liveObi.z_threshold ? 'text-cyan-300 font-bold' : 'text-slate-200 font-bold'}>
+                        {liveObi.z_score >= 0 ? '+' : ''}
+                        {liveObi.z_score.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">ofi</span>
+                      <span className={liveObi.ofi >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                        {liveObi.ofi >= 0 ? '+' : ''}
+                        {liveObi.ofi.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">micro_price</span>
+                      <span className="text-white font-bold">${formatDynamicPrice(liveObi.micro_price)}</span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">mid_price</span>
+                      <span className="text-slate-200 font-bold">${formatDynamicPrice(liveObi.mid_price)}</span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">spread_pct</span>
+                      <span className={liveObi.spread_pct > 0.05 ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'}>
+                        {liveObi.spread_pct.toFixed(4)}%
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">spoof_detected</span>
+                      <span className={liveObi.spoof_detected ? 'text-amber-300 font-bold' : 'text-emerald-400 font-bold'}>
+                        {String(liveObi.spoof_detected)}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">confidence</span>
+                      <span className="text-cyan-300 font-bold">
+                        {liveObi.confidence}%{liveObi.confidence_boosted ? ' (+15)' : ''}
+                      </span>
+                    </div>
+                    <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-400">dyn_weight</span>
+                      <span className="text-white font-bold">{liveObi.dyn_weight.toFixed(2)}x</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 pt-1.5 border-t border-slate-800/80">
+                    <span>
+                      Streak: {liveObi.persistence_streak}/{liveObi.persistence_required} · EMA({liveObi.ema_period})
+                    </span>
+                    <span className={liveObi.veto_applied ? 'text-rose-300 font-bold' : 'text-slate-300'}>
+                      {liveObi.reason}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-[11px] font-mono text-slate-400 py-2">
+                  Connecting to Python obi_engine.py bridge...
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUPER TEN Institutional Engine Telemetry & Master Risk Levels */}
+          {isSuperTen && (() => {
+            const stInd = liveSuperTen?.indicators?.[indicator.id];
+            const stMaster = liveSuperTen?.master;
+            const stRisk = liveSuperTen?.risk;
+            const hiddenKeys = new Set([
+              'id',
+              'status',
+              'summary',
+              'confidence',
+              'dyn_weight',
+              'signal',
+              'vote',
+              'obi_signal'
+            ]);
+            const formatMetricValue = (key: string, val: unknown): string => {
+              if (val === null || val === undefined) return '--';
+              if (typeof val === 'boolean') return val ? 'YES' : 'NO';
+              if (typeof val === 'number') {
+                if (Number.isInteger(val)) return String(val);
+                return Math.abs(val) >= 100 ? formatDynamicPrice(val) : val.toFixed(4).replace(/\.?0+$/, '');
+              }
+              if (typeof val === 'string') return val;
+              if (typeof val === 'object') {
+                const o = val as Record<string, unknown>;
+                if (key === 'nearest_fvg') {
+                  return `${String(o.type || '')} ${Number(o.distance_pct ?? 0).toFixed(2)}%`;
+                }
+                if (key === 'tf_1h' || key === 'tf_4h') {
+                  return `${String(o.trend || 'NEUTRAL')} (ST:${String(o.supertrend || '--')})`;
+                }
+                return JSON.stringify(val);
+              }
+              return String(val);
+            };
+
+            const metricEntries = stInd && !isObi
+              ? Object.entries(stInd)
+                  .filter(([k]) => !hiddenKeys.has(k))
+                  .slice(0, 12)
+              : [];
+
+            return (
+              <div className="bg-[#0F1821] border border-emerald-500/35 rounded-2xl p-3.5">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                    <Zap className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>SUPER TEN Python Engine</span>
+                  </span>
+                  <span
+                    className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${
+                      superTenPollError
+                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                        : stMaster?.status_label === 'LONG'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : stMaster?.status_label === 'SHORT'
+                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                        : stMaster?.status_label === 'VETOED'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-slate-700/40 border-slate-600/50 text-slate-300'
+                    }`}
+                  >
+                    {superTenPollError
+                      ? 'BRIDGE ERR'
+                      : stMaster
+                      ? `${stMaster.score_pct >= 0 ? '+' : ''}${stMaster.score_pct.toFixed(0)}% ${stMaster.status_label}`
+                      : 'LIVE 4S'}
+                  </span>
+                </div>
+
+                {stInd ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums text-[10px] mb-2">
+                      <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-slate-400">confidence</span>
+                        <span className="text-cyan-300 font-bold">{stInd.confidence}%</span>
+                      </div>
+                      <div className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-slate-400">dyn_weight</span>
+                        <span className="text-white font-bold">{Number(stInd.dyn_weight).toFixed(2)}x</span>
+                      </div>
+                      {metricEntries.map(([k, v]) => {
+                        const isFlagWarn =
+                          (k.includes('veto') ||
+                            k.includes('block') ||
+                            k.includes('caution') ||
+                            k.includes('divergence') ||
+                            k === 'guard_flag' ||
+                            k === 'state') &&
+                          v !== false &&
+                          v !== 'NONE' &&
+                          v !== 'CLEAR' &&
+                          v !== 'NEUTRAL';
+                        return (
+                          <div
+                            key={k}
+                            className="bg-[#091017] border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1.5 min-w-0"
+                          >
+                            <span className="text-slate-400 truncate">{k}</span>
+                            <span
+                              className={`font-bold truncate ${
+                                isFlagWarn ? 'text-amber-300' : 'text-slate-100'
+                              }`}
+                            >
+                              {formatMetricValue(k, v)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {stRisk && stRisk.sl_price > 0 && (
+                      <div className="bg-[#091017] border border-slate-800/90 rounded-xl px-2.5 py-2 mb-2">
+                        <div className="flex items-center justify-between text-[9px] text-slate-400 uppercase tracking-wider font-bold mb-1">
+                          <span>Master Risk Engine ({stRisk.direction})</span>
+                          <span>ATR14: {formatDynamicPrice(stRisk.atr14)}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums">
+                          <div>
+                            <div className="text-[9px] text-slate-500">SL (1.5x ATR)</div>
+                            <div className="text-rose-300 font-bold">${formatDynamicPrice(stRisk.sl_price)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[9px] text-slate-500">TP1 (1:1.5)</div>
+                            <div className="text-emerald-300 font-bold">${formatDynamicPrice(stRisk.tp1_price)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[9px] text-slate-500">TP2 (1:2.5)</div>
+                            <div className="text-cyan-300 font-bold">${formatDynamicPrice(stRisk.tp2_price)}</div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 pt-1.5 border-t border-slate-800/80 gap-2">
+                      <span>
+                        Confluence: {Math.max(stMaster?.agree_long ?? 0, stMaster?.agree_short ?? 0)}/
+                        {stMaster?.directional_total ?? 8} agree
+                        {stMaster?.mtf_boost_applied ? ' · MTF+' : ''}
+                      </span>
+                      <span
+                        className={
+                          stMaster?.veto_reasons && stMaster.veto_reasons.length > 0
+                            ? 'text-amber-300 font-bold truncate'
+                            : 'text-emerald-400'
+                        }
+                      >
+                        {stMaster?.veto_reasons && stMaster.veto_reasons.length > 0
+                          ? stMaster.veto_reasons.join(', ')
+                          : 'GUARDS CLEAR'}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[11px] font-mono text-slate-400 py-2">
+                    Connecting to Python super_ten_engine.py bridge...
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* EP / TP1 / TP2 / SL Levels */}
           {tradeLevels && (
@@ -1322,25 +1711,34 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
         >
           Quick {backtest.candleCount}-Candle Backtest
         </button>
-        <div className="flex items-center justify-center gap-2 text-[10px] font-mono tabular-nums text-slate-400">
-          <span>
-            Win Rate:{' '}
-            <strong className="text-emerald-400">{backtest.winRatePct.toFixed(1)}%</strong>
-          </span>
-          <span className="text-slate-600">|</span>
-          <span>
-            Net PnL:{' '}
-            <strong className={backtest.netPnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-              {backtest.netPnlPct >= 0 ? '+' : ''}
-              {backtest.netPnlPct.toFixed(1)}%
-            </strong>
-          </span>
-          <span className="text-slate-600">|</span>
-          <span>
-            Max Drawdown:{' '}
-            <strong className="text-rose-400">-{backtest.maxDrawdownPct.toFixed(1)}%</strong>
-          </span>
-        </div>
+        {backtest.dataUnavailable ? (
+          <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 text-[10px] text-amber-200 leading-relaxed">
+            <div className="font-bold text-amber-300 mb-0.5">
+              L2 Depth History Unavailable (No Silent 0.0% W/R)
+            </div>
+            <div>{backtest.explanation}</div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-center gap-2 text-[10px] font-mono tabular-nums text-slate-400">
+            <span>
+              Win Rate:{' '}
+              <strong className="text-emerald-400">{backtest.winRatePct.toFixed(1)}%</strong>
+            </span>
+            <span className="text-slate-600">|</span>
+            <span>
+              Net PnL:{' '}
+              <strong className={backtest.netPnlPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                {backtest.netPnlPct >= 0 ? '+' : ''}
+                {backtest.netPnlPct.toFixed(1)}%
+              </strong>
+            </span>
+            <span className="text-slate-600">|</span>
+            <span>
+              Max Drawdown:{' '}
+              <strong className="text-rose-400">-{backtest.maxDrawdownPct.toFixed(1)}%</strong>
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

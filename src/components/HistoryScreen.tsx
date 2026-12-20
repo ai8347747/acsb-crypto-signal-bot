@@ -19,6 +19,7 @@ import {
   formatDynamicPrice
 } from '../context/SignalSyncContext';
 import { TOP_50_SCANNED_COINS } from '../data/scannerData';
+import { classifyTradeOutcome } from '../utils/tradeOutcome';
 
 interface HistoryScreenProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -41,7 +42,7 @@ interface NormalizedHistorySignal {
   createdAtMs: number;
   dateKey: string;
   timeLabel: string;
-  outcome: 'win' | 'loss' | 'pending';
+  outcome: 'win' | 'loss' | 'breakeven' | 'pending';
   outcomeLabel: string;
   roiPct: number | null;
   sparklineValues: number[];
@@ -130,31 +131,27 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
       const livePrice = getLivePrice(sig.symbol);
       const isLong = sig.direction === 'LONG';
 
-      let outcome: 'win' | 'loss' | 'pending' = 'pending';
-      let outcomeLabel = 'MONITORING';
+      const outcomeInfo = classifyTradeOutcome(sig);
+      let outcome: 'win' | 'loss' | 'breakeven' | 'pending' = 'pending';
+      let outcomeLabel = outcomeInfo.badgeText;
       let roiPct: number | null = null;
       let exitRefPrice = livePrice > 0 ? livePrice : sig.entryPrice;
 
-      if (sig.stoppedOut) {
+      if (outcomeInfo.isTenPercentWin) {
+        outcome = 'win';
+        roiPct = outcomeInfo.displayRoiPct;
+        outcomeLabel = outcomeInfo.badgeText;
+        exitRefPrice = outcomeInfo.bestTpHit?.price || sig.entryPrice;
+      } else if (outcomeInfo.isStrictLoss) {
         outcome = 'loss';
-        roiPct = -Math.abs(
-          computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum)
-        );
+        roiPct = outcomeInfo.displayRoiPct;
         outcomeLabel = 'SL HIT (Loss)';
         exitRefPrice = sig.stopLossPrice;
-      } else if (sig.highestTpHit > 0) {
-        const hitTargets = sig.targets.filter((t) => t.hit);
-        const topHit =
-          hitTargets[hitTargets.length - 1] ||
-          sig.targets.find((t) => t.level === sig.highestTpHit) ||
-          sig.targets[0];
-        const targetPrice = topHit ? topHit.price : sig.entryPrice;
-        outcome = 'win';
-        roiPct = Math.abs(
-          computeLevelRoiPct(sig.direction, sig.entryPrice, targetPrice, sig.leverageNum)
-        );
-        outcomeLabel = `TP${sig.highestTpHit} HIT (Win)`;
-        exitRefPrice = targetPrice;
+      } else if (outcomeInfo.isBreakevenSmall) {
+        outcome = 'breakeven';
+        roiPct = outcomeInfo.displayRoiPct;
+        outcomeLabel = outcomeInfo.badgeText;
+        exitRefPrice = outcomeInfo.bestTpHit?.price || sig.entryPrice;
       } else if (livePrice > 0) {
         roiPct = computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum);
         outcomeLabel = sig.status || 'MONITORING';
@@ -864,7 +861,9 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
               <div className="divide-y divide-slate-800/80">
                 {selectedDayStats.dayList.map((item) => {
                   const isWinOrPositive =
-                    item.outcome === 'win' || (item.outcome === 'pending' && (item.roiPct ?? 0) >= 0);
+                    item.outcome === 'win' ||
+                    item.outcome === 'breakeven' ||
+                    (item.outcome === 'pending' && (item.roiPct ?? 0) >= 0);
                   const isLoss = item.outcome === 'loss';
                   const roiText =
                     item.roiPct === null
@@ -874,7 +873,13 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
                       : `${item.roiPct >= 0 ? '+' : ''}${item.roiPct.toFixed(1)}% ROI`;
                   const spark = buildSparklinePoints(item.sparklineValues, 54, 24);
                   const gradId = `spark-${item.id.replace(/[^a-zA-Z0-9]/g, '')}`;
-                  const strokeColor = isLoss || !isWinOrPositive ? '#F43F5E' : '#10B981';
+                  const strokeColor = isLoss
+                    ? '#F43F5E'
+                    : item.outcome === 'breakeven'
+                    ? '#F59E0B'
+                    : isWinOrPositive
+                    ? '#10B981'
+                    : '#F43F5E';
 
                   return (
                     <button
@@ -929,6 +934,8 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
                               ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                               : item.outcome === 'loss'
                               ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                              : item.outcome === 'breakeven'
+                              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                               : 'bg-slate-800 border-slate-700 text-slate-300'
                           }`}
                         >

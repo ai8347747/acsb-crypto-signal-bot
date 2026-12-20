@@ -27,7 +27,29 @@ import {
   getCalibrationMaps,
   type LearnedCalibrationBadge
 } from './worker/stateStore';
-import { acsbScannerService } from './worker/scannerService';
+import { acsbScannerService, isEmbeddedScannerEnabled } from './worker/scannerService';
+import { obiBridge } from './obiBridge.js';
+import { superTenBridge } from './superTenBridge.js';
+import {
+  DEFAULT_PORTFOLIO_TIMEZONE,
+  resolveSafeTimeZone,
+  getTimezoneDayBoundsMs,
+  formatLiveTimestamp,
+  isSignalWithinDayBounds,
+  classifyTodayLiveTrade,
+  getSignalLatestActivityMs,
+  type TimestampedTradeLike
+} from './src/utils/tradeOutcome';
+import {
+  seedPermanentLogsFromState,
+  getPermanentBackupStatus,
+  buildFullBackupBundle,
+  buildTradesCsvExport,
+  appendPermanentSignal,
+  appendPermanentTrade,
+  appendPermanentPostMortem,
+  appendPermanentSettings
+} from './permanentLog.js';
 
 dotenv.config();
 
@@ -807,6 +829,199 @@ async function startServer() {
       res.send(raw);
     } catch (err: any) {
       res.status(500).json({ error: 'Failed reading signals state', message: err.message });
+    }
+  });
+
+  // Real-time, timezone-aware Today's Portfolio Summary endpoint (zero mock/static numbers)
+  app.get('/api/portfolio/live-summary', async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const requestedTz = typeof req.query.tz === 'string' ? req.query.tz : DEFAULT_PORTFOLIO_TIMEZONE;
+      const timeZone = resolveSafeTimeZone(requestedTz);
+      const nowMs = Date.now();
+      const bounds = getTimezoneDayBoundsMs(nowMs, timeZone);
+
+      const statePath = path.resolve(__dirname, 'data', 'signals-state.json');
+      let rawActive: any[] = [];
+      let rawClosed: any[] = [];
+      let lastRunAt: string | null = null;
+      if (fs.existsSync(statePath)) {
+        const parsed = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
+        rawActive = Array.isArray(parsed?.activeSignals) ? parsed.activeSignals : [];
+        rawClosed = Array.isArray(parsed?.closedSignals) ? parsed.closedSignals : [];
+        lastRunAt = typeof parsed?.lastRunAt === 'string' ? parsed.lastRunAt : null;
+      }
+
+      // Union unique signals by id (active overrides closed if duplicate id)
+      const union = new Map<string, any>();
+      for (const s of rawClosed) {
+        if (s && typeof s.id === 'string') {
+          union.set(s.id, { ...s, isClosedHistory: true });
+        }
+      }
+      for (const s of rawActive) {
+        if (s && typeof s.id === 'string') {
+          union.set(s.id, { ...s, isClosedHistory: false });
+        }
+      }
+
+      const todaySignals = Array.from(union.values()).filter((sig) =>
+        isSignalWithinDayBounds(sig as TimestampedTradeLike, bounds.startOfDayMs, bounds.endOfDayMs)
+      );
+
+      // Fetch fresh live prices in one batched request (Binance Futures -> Spot fallback)
+      const priceMap = new Map<string, number>();
+      let priceSource = 'none';
+      if (todaySignals.length > 0) {
+        const fapiPrices = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4000);
+        if (Array.isArray(fapiPrices) && fapiPrices.length > 0) {
+          for (const row of fapiPrices) {
+            const p = parseFloat(row?.price);
+            if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
+              priceMap.set(row.symbol.toUpperCase(), p);
+            }
+          }
+          priceSource = 'binance_futures';
+        }
+        if (priceMap.size === 0) {
+          for (const host of BINANCE_HOSTS) {
+            const spotPrices = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 4000);
+            if (Array.isArray(spotPrices) && spotPrices.length > 0) {
+              for (const row of spotPrices) {
+                const p = parseFloat(row?.price);
+                if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
+                  priceMap.set(row.symbol.toUpperCase(), p);
+                }
+              }
+              priceSource = 'binance_spot';
+              break;
+            }
+          }
+        }
+      }
+
+      const win10Ids: string[] = [];
+      const lossIds: string[] = [];
+      const pendingIds: string[] = [];
+      const breakevenIds: string[] = [];
+      const uniqueSymbols = new Set<string>();
+
+      const items = todaySignals
+        .map((sig) => {
+          const sym = String(sig.symbol || '').toUpperCase();
+          if (sym) uniqueSymbols.add(sym);
+          const livePrice = priceMap.get(sym) ?? null;
+          const classified = classifyTodayLiveTrade(sig as TimestampedTradeLike, livePrice);
+
+          if (classified.bucket === 'win10') win10Ids.push(sig.id);
+          else if (classified.bucket === 'loss') lossIds.push(sig.id);
+          else if (classified.bucket === 'breakeven') breakevenIds.push(sig.id);
+          else pendingIds.push(sig.id);
+
+          return {
+            id: sig.id,
+            symbol: sym,
+            pair: sig.pair || sym,
+            direction: sig.direction,
+            status: sig.status,
+            bucket: classified.bucket,
+            livePrice,
+            liveRoiPct: classified.liveRoiPct !== null ? Number(classified.liveRoiPct.toFixed(2)) : null,
+            displayRoiPct: Number(classified.outcome.displayRoiPct.toFixed(2)),
+            badgeText: classified.outcome.badgeText,
+            createdAtMs: Number(sig.createdAtMs || 0),
+            updatedAtMs: getSignalLatestActivityMs(sig as TimestampedTradeLike)
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.json({
+        ok: true,
+        timeZone: bounds.timeZone,
+        dateKey: bounds.dateKey,
+        serverTimeMs: nowMs,
+        formattedTimestamp: formatLiveTimestamp(nowMs, bounds.timeZone),
+        startOfDayMs: bounds.startOfDayMs,
+        endOfDayMs: bounds.endOfDayMs,
+        lastRunAt,
+        priceSource,
+        latencyMs: Date.now() - startedAt,
+        counts: {
+          totalCoins: items.length,
+          uniqueSymbols: uniqueSymbols.size,
+          win10: win10Ids.length,
+          loss: lossIds.length,
+          pending: pendingIds.length,
+          breakeven: breakevenIds.length
+        },
+        signalIds: {
+          all: items.map((i) => i.id),
+          win10: win10Ids,
+          loss: lossIds,
+          pending: pendingIds,
+          breakeven: breakevenIds
+        },
+        items
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        ok: false,
+        error: 'Failed computing live portfolio summary',
+        message: err?.message || String(err),
+        latencyMs: Date.now() - startedAt
+      });
+    }
+  });
+
+  // Permanent append-only backup endpoints (never wipe or truncate history)
+  app.get('/api/backup/status', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.json({ ok: true, ...getPermanentBackupStatus() });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed reading backup status' });
+    }
+  });
+
+  app.get('/api/backup/export', (req, res) => {
+    try {
+      const format = String(req.query.format || 'json').toLowerCase();
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      if (format === 'csv') {
+        const csv = buildTradesCsvExport();
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="acsb-full-backup-${stamp}.csv"`);
+        return res.send(csv);
+      }
+      const bundle = buildFullBackupBundle();
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="acsb-full-backup-${stamp}.json"`);
+      return res.send(JSON.stringify(bundle, null, 2));
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed generating backup export' });
+    }
+  });
+
+  app.post('/api/backup/append', async (req, res) => {
+    try {
+      const type = String(req.body?.type || '').toLowerCase();
+      const payload = req.body?.payload;
+      if (!payload || typeof payload !== 'object') {
+        return res.status(400).json({ ok: false, error: 'Missing JSON object payload' });
+      }
+      let saved: any = null;
+      if (type === 'signal') saved = await appendPermanentSignal(payload, req.body?.eventType || 'CLIENT_SIGNAL');
+      else if (type === 'trade') saved = await appendPermanentTrade(payload, req.body?.eventType || 'CLIENT_TRADE');
+      else if (type === 'postmortem') saved = await appendPermanentPostMortem(payload, req.body?.eventType || 'CLIENT_POSTMORTEM');
+      else if (type === 'settings') saved = await appendPermanentSettings(payload, req.body?.eventType || 'CLIENT_SETTINGS');
+      else {
+        return res.status(400).json({ ok: false, error: 'type must be signal | trade | postmortem | settings' });
+      }
+      res.json({ ok: Boolean(saved), doc_id: saved?.doc_id || null });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed appending backup record' });
     }
   });
 
@@ -2140,30 +2355,18 @@ $${live.fmt(tp3Price)}
         ? (pyPostMortem.fvgZonesAtHit || normalizedHitAudit.unmitigatedFvgs || [])
         : tsPostMortem!.unmitigatedFvgsAtHit;
 
-      // Ensure failedIndicators & succeededIndicators are always populated reliably (from Render if deployed, else parity TS breakdown)
-      let rawFailed: QuantAuditIndicatorItem[] = [];
-      let rawSucceeded: QuantAuditIndicatorItem[] = [];
-      if (
-        usingPythonPm &&
-        Array.isArray(pyPostMortem.failedIndicators) &&
-        Array.isArray(pyPostMortem.succeededIndicators) &&
-        (pyPostMortem.failedIndicators.length > 0 || pyPostMortem.succeededIndicators.length > 0)
-      ) {
-        rawFailed = pyPostMortem.failedIndicators;
-        rawSucceeded = pyPostMortem.succeededIndicators;
-      } else if (!usingPythonPm && tsPostMortem) {
-        rawFailed = tsPostMortem.failedIndicators;
-        rawSucceeded = tsPostMortem.succeededIndicators;
-      } else {
-        const computedBreakdown = buildAuditBreakdownFromResults({
-          direction,
-          outcome,
-          entryAudit: normalizedEntryAudit,
-          hitAudit: normalizedHitAudit
-        });
-        rawFailed = computedBreakdown.failedIndicators;
-        rawSucceeded = computedBreakdown.succeededIndicators;
-      }
+      // Build complete 65-indicator breakdown (Failed/Misleading + Warned/Confirmed + Neutral/Other + All 65)
+      // with natural Bangla + English 3-part analysis on EVERY indicator
+      const computedBreakdown = buildAuditBreakdownFromResults({
+        direction,
+        outcome,
+        entryAudit: normalizedEntryAudit,
+        hitAudit: normalizedHitAudit
+      });
+
+      const rawFailed: QuantAuditIndicatorItem[] = computedBreakdown.failedIndicators;
+      const rawSucceeded: QuantAuditIndicatorItem[] = computedBreakdown.succeededIndicators;
+      const rawNeutral: QuantAuditIndicatorItem[] = computedBreakdown.neutralIndicators;
 
       // Run Self-Learning Auto-Calibration (idempotent per signalId) and persist updated weights & veto rules
       const calibrationResult = recordTradeCalibration(persistedState, {
@@ -2175,9 +2378,14 @@ $${live.fmt(tp3Price)}
       });
       await portfolioStateStore.saveState(persistedState);
 
-      const enrichAuditItem = (item: QuantAuditIndicatorItem, idxKind: 'failed' | 'succeeded') => {
+      const enrichAuditItem = (item: QuantAuditIndicatorItem, idxKind: 'failed' | 'succeeded' | 'neutral') => {
         const currentVote = Number(persistedState.voteWeights?.[item.indicatorId as CoreIndicatorId] || 3);
-        const recommendedVote = idxKind === 'failed' ? Math.max(1, currentVote - 1) : Math.min(5, currentVote + 1);
+        const recommendedVote =
+          idxKind === 'failed'
+            ? Math.max(1, currentVote - 1)
+            : idxKind === 'succeeded'
+            ? Math.min(5, currentVote + 1)
+            : currentVote;
         const badge: LearnedCalibrationBadge | undefined = calibrationResult.perIndicator[item.indicatorId];
         return {
           ...item,
@@ -2199,6 +2407,13 @@ $${live.fmt(tp3Price)}
 
       const failedIndicators = rawFailed.map((x) => enrichAuditItem(x, 'failed'));
       const succeededIndicators = rawSucceeded.map((x) => enrichAuditItem(x, 'succeeded'));
+      const neutralIndicators = rawNeutral.map((x) => enrichAuditItem(x, 'neutral'));
+      const allIndicators = computedBreakdown.allIndicators.map((x) =>
+        enrichAuditItem(
+          x,
+          x.auditGroup === 'FAILED' ? 'failed' : x.auditGroup === 'WARNED' ? 'succeeded' : 'neutral'
+        )
+      );
 
       // Legacy summary list for compact backwards-compatible inspection
       const finalMisleading = failedIndicators.slice(0, 8).map((item) => ({
@@ -2335,6 +2550,8 @@ $${live.fmt(tp3Price)}
         fvgZones: fvgZones.slice(-4),
         failedIndicators,
         succeededIndicators,
+        neutralIndicators,
+        allIndicators,
         misleadingIndicators: finalMisleading,
         calibrationSummary: {
           auditedTradesTotal: (persistedState.calibrationAuditedIds || []).length,
@@ -2450,6 +2667,141 @@ $${live.fmt(tp3Price)}
             })
           : null;
 
+      // Evaluate real-time Python AccurateOBIEngine via obiBridge.js
+      let obiEngineResult: any = null;
+      try {
+        let obiBids = publicFeeds.orderBookRaw?.bids || [];
+        let obiAsks = publicFeeds.orderBookRaw?.asks || [];
+        if (obiBids.length === 0 || obiAsks.length === 0) {
+          for (const host of ['https://fapi.binance.com/fapi/v1/depth', ...BINANCE_HOSTS.map((h) => `${h}/api/v3/depth`)]) {
+            const d = await fetchJsonWithTimeout(`${host}?symbol=${encodeURIComponent(symbol)}&limit=20`, 4000);
+            if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0 && d.asks.length > 0) {
+              obiBids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+              obiAsks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+              break;
+            }
+          }
+        }
+        const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
+        let btcDumpGuard = false;
+        if (btcRef.length >= 2) {
+          const prevC = btcRef[btcRef.length - 2].open || btcRef[btcRef.length - 2].close;
+          const lastC = btcRef[btcRef.length - 1].close;
+          if (prevC > 0 && ((lastC - prevC) / prevC) * 100 <= -1.5) {
+            btcDumpGuard = true;
+          }
+        }
+        const spotPerpBasis = publicFeeds.spotPerpBasis?.basisPct ?? 0;
+        const oiSupport = publicFeeds.openInterest?.oiDeltaPct ?? 0;
+        let betaSupport = 0;
+        if (barsPrimary.length >= 5) {
+          const base5 = barsPrimary[barsPrimary.length - 5].close;
+          const currC = barsPrimary[barsPrimary.length - 1].close;
+          if (base5 > 0) betaSupport = ((currC - base5) / base5) * 100;
+        }
+        obiEngineResult = await obiBridge.evaluateSnapshot({
+          symbol,
+          bids: obiBids,
+          asks: obiAsks,
+          btcDumpGuard,
+          spotPerpBasis,
+          betaSupport,
+          oiSupport,
+          ts: Date.now()
+        });
+
+        // Overlay AccurateOBIEngine result onto quant65.indicators ml_obi_dom entry
+        if (quant65 && obiEngineResult && obiEngineResult.mid_price > 0) {
+          const idx = quant65.indicators.findIndex((ind) => ind.id === 'ml_obi_dom');
+          const sigMapped =
+            obiEngineResult.signal === 'LONG'
+              ? 'BULLISH'
+              : obiEngineResult.signal === 'SHORT'
+              ? 'BEARISH'
+              : 'NEUTRAL';
+          const noteText = `OBI EMA ${obiEngineResult.obi_ema >= 0 ? '+' : ''}${Number(obiEngineResult.obi_ema).toFixed(3)} · Z ${obiEngineResult.z_score >= 0 ? '+' : ''}${Number(obiEngineResult.z_score).toFixed(2)} · ${obiEngineResult.reason}`;
+          if (idx >= 0) {
+            quant65.indicators[idx] = {
+              ...quant65.indicators[idx],
+              status: 'ACTIVE',
+              signal: sigMapped,
+              score: Number(obiEngineResult.obi_ema),
+              rawValue: Number(obiEngineResult.obi_weighted),
+              confidencePct: Number(obiEngineResult.confidence),
+              dynamicWeight: Number(obiEngineResult.dyn_weight),
+              note: noteText
+            };
+          }
+        }
+      } catch (obiErr: any) {
+        console.error('[OBIBridge] telemetry evaluation fallback:', obiErr?.message || obiErr);
+      }
+
+      // Evaluate real-time Python SuperTenEngine via superTenBridge.js
+      let superTenResult: any = null;
+      try {
+        let stBids = publicFeeds.orderBookRaw?.bids || [];
+        let stAsks = publicFeeds.orderBookRaw?.asks || [];
+        if (stBids.length === 0 || stAsks.length === 0) {
+          stBids = obiEngineResult?.mid_price > 0 ? [] : stBids;
+          for (const host of ['https://fapi.binance.com/fapi/v1/depth', ...BINANCE_HOSTS.map((h) => `${h}/api/v3/depth`)]) {
+            const d = await fetchJsonWithTimeout(`${host}?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
+            if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0 && d.asks.length > 0) {
+              stBids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+              stAsks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+              break;
+            }
+          }
+        }
+        const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
+        const spotPerpBasis = publicFeeds.spotPerpBasis?.basisPct ?? 0;
+        const oiSupport = publicFeeds.openInterest?.oiDeltaPct ?? 0;
+        let betaSupport = 0;
+        if (barsPrimary.length >= 5) {
+          const base5 = barsPrimary[barsPrimary.length - 5].close;
+          const currC = barsPrimary[barsPrimary.length - 1].close;
+          if (base5 > 0) betaSupport = ((currC - base5) / base5) * 100;
+        }
+        superTenResult = await superTenBridge.evaluateSnapshot({
+          symbol,
+          candles_primary: barsPrimary,
+          candles_1h: bars1h,
+          candles_4h: bars4h,
+          btc_candles_primary: btcRef,
+          agg_trades: publicFeeds.aggTrades || [],
+          orderbook: { bids: stBids, asks: stAsks },
+          spotPerpBasis,
+          betaSupport,
+          oiSupport,
+          ts: Date.now()
+        });
+
+        // Keep quant65.indicators synced for all 10 SUPER TEN indicators
+        if (quant65 && superTenResult?.indicators) {
+          for (const [indId, stObj] of Object.entries<any>(superTenResult.indicators)) {
+            const idx = quant65.indicators.findIndex((ind) => ind.id === indId);
+            if (idx >= 0 && stObj) {
+              const sig =
+                stObj.signal === 'BULLISH' || stObj.signal === 'LONG'
+                  ? 'BULLISH'
+                  : stObj.signal === 'BEARISH' || stObj.signal === 'SHORT'
+                  ? 'BEARISH'
+                  : 'NEUTRAL';
+              quant65.indicators[idx] = {
+                ...quant65.indicators[idx],
+                status: stObj.status === 'DATA_UNAVAILABLE' ? 'DATA_UNAVAILABLE' : 'ACTIVE',
+                signal: sig,
+                confidencePct: Number(stObj.confidence ?? quant65.indicators[idx].confidencePct),
+                dynamicWeight: Number(stObj.dyn_weight ?? quant65.indicators[idx].dynamicWeight),
+                note: typeof stObj.summary === 'string' ? stObj.summary : quant65.indicators[idx].note
+              };
+            }
+          }
+        }
+      } catch (stErr: any) {
+        console.error('[SuperTenBridge] telemetry evaluation fallback:', stErr?.message || stErr);
+      }
+
       res.json({
         symbol,
         hybridMode: pythonOnline ? 'PYTHON_FASTAPI_RENDER' : 'TS_EMERGENCY_BACKUP',
@@ -2464,10 +2816,259 @@ $${live.fmt(tp3Price)}
         },
         quant65,
         multiAgent,
-        publicFeeds
+        publicFeeds,
+        obiEngine: obiEngineResult,
+        superTen: superTenResult
       });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'API Connection Error' });
+    }
+  });
+
+  // Real-time Python AccurateOBIEngine endpoint via obiBridge.js
+  app.get('/api/obi/live', async (req, res) => {
+    try {
+      const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'BTCUSDT';
+      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
+      const emaPeriod = req.query.emaPeriod !== undefined ? Number(req.query.emaPeriod) : undefined;
+      const zThreshold = req.query.zThreshold !== undefined ? Number(req.query.zThreshold) : undefined;
+
+      // Fresh top-20 orderbook snapshot with multi-exchange fallback
+      let bids: Array<[number, number]> = [];
+      let asks: Array<[number, number]> = [];
+      let sourceExchange = 'none';
+
+      const fapiDepth = await fetchJsonWithTimeout(
+        `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=20`,
+        3500
+      );
+      if (Array.isArray(fapiDepth?.bids) && Array.isArray(fapiDepth?.asks) && fapiDepth.bids.length > 0) {
+        bids = fapiDepth.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+        asks = fapiDepth.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+        sourceExchange = 'binance_futures';
+      }
+
+      if (bids.length === 0 || asks.length === 0) {
+        const bybitDepth = await fetchJsonWithTimeout(
+          `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=25`,
+          3500
+        );
+        const resOb = bybitDepth?.result;
+        if (Array.isArray(resOb?.b) && Array.isArray(resOb?.a) && resOb.b.length > 0) {
+          bids = resOb.b.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+          asks = resOb.a.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+          sourceExchange = 'bybit_linear';
+        }
+      }
+
+      if (bids.length === 0 || asks.length === 0) {
+        for (const host of BINANCE_HOSTS) {
+          const d = await fetchJsonWithTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
+          if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0) {
+            bids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+            asks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+            sourceExchange = 'binance_spot';
+            break;
+          }
+        }
+      }
+
+      const [publicFeeds, btc5m] = await Promise.all([
+        fetchInstitutionalPublicFeeds(symbol).catch(() => null),
+        fetchBinanceKlinesServer('BTCUSDT', '5m', 4).catch(() => [])
+      ]);
+
+      if ((bids.length === 0 || asks.length === 0) && publicFeeds?.orderBookRaw) {
+        bids = publicFeeds.orderBookRaw.bids || [];
+        asks = publicFeeds.orderBookRaw.asks || [];
+        sourceExchange = 'cached_feed';
+      }
+
+      let btcDumpGuard = false;
+      if (btc5m.length >= 2) {
+        const prevOpen = btc5m[btc5m.length - 2].open;
+        const currClose = btc5m[btc5m.length - 1].close;
+        if (prevOpen > 0 && ((currClose - prevOpen) / prevOpen) * 100 <= -1.5) {
+          btcDumpGuard = true;
+        }
+      }
+
+      const spotPerpBasis = publicFeeds?.spotPerpBasis?.basisPct ?? 0;
+      const oiSupport = publicFeeds?.openInterest?.oiDeltaPct ?? 0;
+      const betaSupport =
+        publicFeeds?.topLongShort?.longShortRatio !== undefined
+          ? publicFeeds.topLongShort.longShortRatio - 1.0
+          : 0;
+
+      const obi = await obiBridge.evaluateSnapshot({
+        symbol,
+        bids,
+        asks,
+        btcDumpGuard,
+        spotPerpBasis,
+        betaSupport,
+        oiSupport,
+        emaPeriod,
+        zThreshold,
+        ts: Date.now()
+      });
+
+      res.json({
+        ok: true,
+        sourceExchange,
+        bridgeStatus: obiBridge.getStatus(),
+        context: { btcDumpGuard, spotPerpBasis, betaSupport, oiSupport },
+        obi
+      });
+    } catch (err: any) {
+      res.status(502).json({
+        ok: false,
+        error: err?.message || 'OBI engine evaluation failed',
+        bridgeStatus: obiBridge.getStatus()
+      });
+    }
+  });
+
+  app.post('/api/obi/outcome', async (req, res) => {
+    try {
+      const rawSym = String(req.body?.symbol || 'BTCUSDT').trim().toUpperCase();
+      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
+      const outcome = Number(req.body?.outcome);
+      if (outcome !== 0 && outcome !== 1) {
+        return res.status(400).json({ ok: false, error: 'outcome must be 0 (loss) or 1 (win)' });
+      }
+      const result = await obiBridge.recordOutcome(symbol, outcome);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed recording OBI outcome' });
+    }
+  });
+
+  // Real-time Python SuperTenEngine endpoint via superTenBridge.js
+  app.get('/api/super-ten/live', async (req, res) => {
+    try {
+      const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'BTCUSDT';
+      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
+
+      const [barsPrimary, bars1h, bars4h, btcBarsPrimary, publicFeeds] = await Promise.all([
+        fetchBinanceKlinesServer(symbol, '15m', 200),
+        fetchBinanceKlinesServer(symbol, '1h', 120),
+        fetchBinanceKlinesServer(symbol, '4h', 120),
+        symbol === 'BTCUSDT' ? Promise.resolve([]) : fetchBinanceKlinesServer('BTCUSDT', '15m', 120),
+        fetchInstitutionalPublicFeeds(symbol).catch(() => null)
+      ]);
+
+      // Fresh top-20 orderbook snapshot with multi-exchange fallback
+      let bids: Array<[number, number]> = [];
+      let asks: Array<[number, number]> = [];
+      let sourceExchange = 'none';
+
+      const fapiDepth = await fetchJsonWithTimeout(
+        `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=20`,
+        3500
+      );
+      if (Array.isArray(fapiDepth?.bids) && Array.isArray(fapiDepth?.asks) && fapiDepth.bids.length > 0) {
+        bids = fapiDepth.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+        asks = fapiDepth.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+        sourceExchange = 'binance_futures';
+      }
+
+      if (bids.length === 0 || asks.length === 0) {
+        const bybitDepth = await fetchJsonWithTimeout(
+          `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=25`,
+          3500
+        );
+        const resOb = bybitDepth?.result;
+        if (Array.isArray(resOb?.b) && Array.isArray(resOb?.a) && resOb.b.length > 0) {
+          bids = resOb.b.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+          asks = resOb.a.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+          sourceExchange = 'bybit_linear';
+        }
+      }
+
+      if (bids.length === 0 || asks.length === 0) {
+        for (const host of BINANCE_HOSTS) {
+          const d = await fetchJsonWithTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
+          if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0) {
+            bids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+            asks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
+            sourceExchange = 'binance_spot';
+            break;
+          }
+        }
+      }
+
+      if ((bids.length === 0 || asks.length === 0) && publicFeeds?.orderBookRaw) {
+        bids = publicFeeds.orderBookRaw.bids || [];
+        asks = publicFeeds.orderBookRaw.asks || [];
+        sourceExchange = 'cached_feed';
+      }
+
+      const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
+      const spotPerpBasis = publicFeeds?.spotPerpBasis?.basisPct ?? 0;
+      const oiSupport = publicFeeds?.openInterest?.oiDeltaPct ?? 0;
+      const betaSupport =
+        publicFeeds?.topLongShort?.longShortRatio !== undefined
+          ? publicFeeds.topLongShort.longShortRatio - 1.0
+          : 0;
+
+      const superTen = await superTenBridge.evaluateSnapshot({
+        symbol,
+        candles_primary: barsPrimary,
+        candles_1h: bars1h,
+        candles_4h: bars4h,
+        btc_candles_primary: btcRef,
+        agg_trades: publicFeeds?.aggTrades || [],
+        orderbook: { bids, asks },
+        spotPerpBasis,
+        betaSupport,
+        oiSupport,
+        ts: Date.now()
+      });
+
+      res.json({
+        ok: true,
+        sourceExchange,
+        bridgeStatus: superTenBridge.getStatus(),
+        superTen
+      });
+    } catch (err: any) {
+      res.status(502).json({
+        ok: false,
+        error: err?.message || 'Super Ten engine evaluation failed',
+        bridgeStatus: superTenBridge.getStatus()
+      });
+    }
+  });
+
+  app.post('/api/super-ten/outcome', async (req, res) => {
+    try {
+      const rawSym = String(req.body?.symbol || 'BTCUSDT').trim().toUpperCase();
+      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
+      const rawInd = String(req.body?.indicatorId || 'ml_obi_dom').trim();
+      const validIds = new Set([
+        'tr_supertrend',
+        'tr_adx',
+        'osc_rsi_14',
+        'osc_ttm_squeeze',
+        'of_session_vwap',
+        'of_cvd',
+        'smc_fvg',
+        'smc_mtf_align',
+        'ml_btc_dump_guard',
+        'ml_obi_dom'
+      ]);
+      if (!validIds.has(rawInd)) {
+        return res.status(400).json({ ok: false, error: 'Invalid SUPER TEN indicatorId' });
+      }
+      const outcome = Number(req.body?.outcome);
+      if (outcome !== 0 && outcome !== 1) {
+        return res.status(400).json({ ok: false, error: 'outcome must be 0 (loss) or 1 (win)' });
+      }
+      const result = await superTenBridge.recordOutcome(symbol, rawInd, outcome);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed recording Super Ten outcome' });
     }
   });
 
@@ -2589,33 +3190,78 @@ $${live.fmt(tp3Price)}
     }
   });
 
+  app.get('/api/scanner/diagnostics', async (_req, res) => {
+    try {
+      const diag = await acsbScannerService.getDiagnosticsSnapshotAsync();
+      res.json({ ok: true, ...diag });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || 'Failed loading scanner diagnostics' });
+    }
+  });
+
   app.post('/api/scanner/run-now', async (_req, res) => {
     try {
       const result = await acsbScannerService.runSingleScan();
       const snapshot = await acsbScannerService.getStatusSnapshotAsync();
-      res.json({ ok: true, scanResult: result, status: snapshot });
+      res.json({ ok: true, scanResult: result, diagnostics: result.diagnostics, status: snapshot });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Manual scan failed' });
+    }
+  });
+
+  app.post('/api/telegram/test', async (_req, res) => {
+    try {
+      const result = await acsbScannerService.testTelegramConnection();
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({
+        ok: false,
+        error: err?.message || 'Telegram test failed'
+      });
     }
   });
 
   app.post('/api/scanner/config', async (req, res) => {
     try {
       const body = req.body || {};
+      const scanSymbolsMode =
+        body.scanSymbolsMode === 'ALL' || body.scanSymbolsMode === 'CUSTOM'
+          ? body.scanSymbolsMode
+          : undefined;
+      const customSymbols = Array.isArray(body.customSymbols)
+        ? body.customSymbols.map((s: unknown) => String(s).trim().toUpperCase()).filter(Boolean)
+        : typeof body.customSymbols === 'string'
+        ? body.customSymbols
+            .split(',')
+            .map((s: string) => s.trim().toUpperCase())
+            .filter(Boolean)
+        : undefined;
       const entryTimeframe = body.entryTimeframe === '5m' || body.entryTimeframe === '15m' ? body.entryTimeframe : undefined;
       const scanIntervalMs = body.scanIntervalMs !== undefined ? Number(body.scanIntervalMs) : undefined;
       const coinCooldownHours = body.coinCooldownHours !== undefined ? Number(body.coinCooldownHours) : undefined;
       const maxActiveSignals = body.maxActiveSignals !== undefined ? Number(body.maxActiveSignals) : undefined;
       const minConfluenceScore = body.minConfluenceScore !== undefined ? Number(body.minConfluenceScore) : undefined;
       const minRiskReward = body.minRiskReward !== undefined ? Number(body.minRiskReward) : undefined;
+      const minAdx = body.minAdx !== undefined ? Number(body.minAdx) : undefined;
+      const volumeSpikeMultiplier =
+        body.volumeSpikeMultiplier !== undefined ? Number(body.volumeSpikeMultiplier) : undefined;
+      const htfAlignmentMode =
+        body.htfAlignmentMode === 'STRICT' || body.htfAlignmentMode === 'SOFT'
+          ? body.htfAlignmentMode
+          : undefined;
 
-      const updated = acsbScannerService.updateConfig({
+      const updated = await acsbScannerService.updateConfigAsync({
+        scanSymbolsMode,
+        customSymbols,
         entryTimeframe,
         scanIntervalMs,
         coinCooldownHours,
         maxActiveSignals,
         minConfluenceScore,
-        minRiskReward
+        minRiskReward,
+        minAdx,
+        volumeSpikeMultiplier,
+        htfAlignmentMode
       });
       res.json({ ok: true, config: updated });
     } catch (err: any) {
@@ -2629,6 +3275,22 @@ $${live.fmt(tp3Price)}
       res.json({ ok: true, ...performance });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed loading forward-test performance' });
+    }
+  });
+
+  app.post('/api/forward-test/close-trade', async (req, res) => {
+    try {
+      const tradeId = String(req.body?.tradeId || '').trim();
+      if (!tradeId) {
+        return res.status(400).json({ ok: false, error: 'tradeId is required' });
+      }
+      const result = await acsbScannerService.closeActiveTradeAsync(tradeId);
+      if (!result.ok) {
+        return res.status(404).json(result);
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed closing active trade' });
     }
   });
 
@@ -2653,12 +3315,32 @@ $${live.fmt(tp3Price)}
 
   app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`ACSB Signal Bot Server running on port ${PORT}`);
-    if (process.env.ENABLE_EMBEDDED_SCANNER !== 'false') {
+    void seedPermanentLogsFromState().then((res) => {
+      console.log(
+        `[PermanentLog] Startup seed complete (new signals=${res.seededSignals}, new trades=${res.seededTrades})`
+      );
+    });
+    if (isEmbeddedScannerEnabled()) {
       acsbScannerService.start();
     } else {
-      console.log('[ScannerService] Embedded scanner disabled (delegated to standalone worker).');
+      console.log('[ScannerService] Embedded scanner explicitly disabled via ENABLE_EMBEDDED_SCANNER.');
     }
   });
+
+  const gracefulShutdown = () => {
+    try {
+      obiBridge.close();
+    } catch {
+      // Ignore cleanup errors
+    }
+    try {
+      superTenBridge.close();
+    } catch {
+      // Ignore cleanup errors
+    }
+  };
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 startServer();

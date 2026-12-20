@@ -8,17 +8,33 @@ import {
   Quant65EvaluationResult,
   QuantSignalDirection
 } from '../engine/quant65Engine';
+import { classifyTradeOutcome } from '../utils/tradeOutcome';
+import { persistIndicatorSettings } from './permanentPersistence';
 
 export type IndicatorId = QuantIndicator65Id;
 
 export type IndicatorCategory = 'Structure' | 'Momentum' | 'Trend' | 'Volume' | 'Volatility';
 export type IndicatorFilterTag = 'Trend' | 'Oscillators' | 'Orderflow' | 'SMC' | 'Quant ML';
 export type IndicatorUiGroup =
+  | 'SUPER TEN'
   | 'TREND & MOVING AVERAGES'
   | 'OSCILLATORS & VOLATILITY'
   | 'VOLUME, VPVR & ORDERFLOW'
   | 'SMC, PRICE ACTION & SESSION'
   | 'QUANTITATIVE & STATISTICAL ML';
+
+export const SUPER_TEN_IDS: IndicatorId[] = [
+  'tr_supertrend',
+  'tr_adx',
+  'osc_rsi_14',
+  'osc_ttm_squeeze',
+  'of_session_vwap',
+  'of_cvd',
+  'smc_fvg',
+  'smc_mtf_align',
+  'ml_btc_dump_guard',
+  'ml_obi_dom'
+];
 
 export type FailureRootCauseTag =
   | 'Low Volume Fakeout'
@@ -120,6 +136,81 @@ export interface IndicatorSparkline {
   secondary: number[];
 }
 
+export interface ObiEngineTelemetry {
+  symbol: string;
+  signal: 'LONG' | 'SHORT' | 'NEUTRAL';
+  raw_signal: number;
+  reason: string;
+  obi_weighted: number;
+  obi_ema: number;
+  z_score: number;
+  ofi: number;
+  micro_price: number;
+  mid_price: number;
+  spread_pct: number;
+  spoof_detected: boolean;
+  excluded_levels_count?: number;
+  confidence: number;
+  dyn_weight: number;
+  persistence_streak: number;
+  persistence_required: number;
+  veto_applied: boolean;
+  confidence_boosted: boolean;
+  ema_period: number;
+  z_threshold: number;
+  samples_count?: number;
+  outcomes_count: number;
+  win_rate: number | null;
+  bid_vol_clean?: number;
+  ask_vol_clean?: number;
+  ts?: number;
+}
+
+export interface SuperTenIndicatorOutput {
+  id: string;
+  signal: 'BULLISH' | 'BEARISH' | 'LONG' | 'SHORT' | 'NEUTRAL';
+  vote?: number;
+  status: 'ACTIVE' | 'DATA_UNAVAILABLE';
+  confidence: number;
+  dyn_weight: number;
+  summary: string;
+  [key: string]: unknown;
+}
+
+export interface SuperTenMasterSignal {
+  signal: 'LONG' | 'SHORT' | 'NEUTRAL';
+  status_label: 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED';
+  score_pct: number;
+  raw_score_pct?: number;
+  agree_long: number;
+  agree_short: number;
+  directional_total: number;
+  mtf_boost_applied?: boolean;
+  veto_reasons: string[];
+  threshold_pct?: number;
+  min_agree?: number;
+}
+
+export interface SuperTenRiskLevels {
+  direction: 'LONG' | 'SHORT';
+  entry_price: number;
+  atr14: number;
+  sl_price: number;
+  tp1_price: number;
+  tp2_price: number;
+  rr_tp1: number;
+  rr_tp2: number;
+}
+
+export interface SuperTenPayload {
+  symbol: string;
+  ts: number;
+  master: SuperTenMasterSignal;
+  risk: SuperTenRiskLevels;
+  indicators: Record<string, SuperTenIndicatorOutput>;
+  obi?: ObiEngineTelemetry | null;
+}
+
 export interface PerIndicatorReadingState {
   bias: QuantSignalDirection;
   status: 'ACTIVE' | 'DATA_UNAVAILABLE';
@@ -130,6 +221,8 @@ export interface PerIndicatorReadingState {
   readingLabel: string;
   strengthScore: number;
   sparkline: IndicatorSparkline;
+  obiEngine?: ObiEngineTelemetry | null;
+  superTenData?: SuperTenIndicatorOutput | null;
 }
 
 export interface ComputedIndicatorTelemetry {
@@ -186,6 +279,8 @@ export interface QuickBacktestResult {
   netPnlPct: number;
   maxDrawdownPct: number;
   markers: BacktestSignalMarker[];
+  dataUnavailable?: boolean;
+  explanation?: string;
 }
 
 export interface PersistedIndicatorEngineState {
@@ -300,7 +395,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'ATR Trailing Trend Filter',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Trend & Moving Averages',
     description: 'Dynamic ATR(10,3) trailing volatility stop separating bull and bear regimes.',
     weight: 11,
@@ -340,7 +435,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Directional Impulse Strength',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Trend & Moving Averages',
     description: 'Wilder directional movement index quantifying trend strength and +DI/-DI dominance.',
     weight: 9,
@@ -424,7 +519,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Wilder Relative Strength',
     category: 'Momentum',
     filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Oscillators & Volatility',
     description: 'Standard Wilder 14-period RSI tracking bullish/bearish momentum balance.',
     weight: 9,
@@ -528,7 +623,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Compression & Breakout Momentum',
     category: 'Volatility',
     filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Oscillators & Volatility',
     description: 'Detects Bollinger Bands compressed inside Keltner Channels and breakout direction.',
     weight: 10,
@@ -626,7 +721,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Volume-Weighted Fair Value',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Volume, VPVR & Orderflow',
     description: 'Intraday session VWAP and volume-weighted ±2σ extreme mean-reversion bands.',
     weight: 10,
@@ -653,7 +748,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Real Taker Buy vs Sell Delta',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Volume, VPVR & Orderflow',
     description: 'Cumulative net taker delta from live exchange taker volume / aggTrades.',
     weight: 11,
@@ -806,7 +901,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: '3-Candle Open Price Vacuums',
     category: 'Structure',
     filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
+    uiGroup: 'SUPER TEN',
     clusterName: 'SMC, Price Action & Session',
     description: 'Detects 3-candle imbalance gaps remaining unfilled up to the active evaluation bar.',
     weight: 10,
@@ -926,7 +1021,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Higher Timeframe Macro Lock',
     category: 'Structure',
     filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
+    uiGroup: 'SUPER TEN',
     clusterName: 'SMC, Price Action & Session',
     description: 'Enforces 1H and 4H EMA21/50/RSI alignment (DATA_UNAVAILABLE if HTF candles missing).',
     weight: 12,
@@ -1052,7 +1147,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     subtitle: 'Systemic Flush Circuit Breaker',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Quantitative & Statistical ML',
     description: 'Activates altcoin BUY veto on sharp BTC 1-bar (>1.5%) or 4-bar (>2.2%) downward shocks.',
     weight: 12,
@@ -1103,15 +1198,17 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     id: 'ml_obi_dom',
     title: 'Orderbook Imbalance (OBI)',
     shortName: 'OBI Top-20',
-    subtitle: 'L2 Bid/Ask Liquidity Ratio',
+    subtitle: 'Distance-Weighted L2 • Spoof Guard • OFI',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    uiGroup: 'SUPER TEN',
     clusterName: 'Quantitative & Statistical ML',
-    description: 'Real-time top-20 orderbook depth imbalance (BidVol - AskVol)/(BidVol + AskVol).',
+    description:
+      'Dual-layer Node.js + Python AccurateOBIEngine: top-20 spoofing wall detector (>40% / 5s), spread guard (>0.05%), exp(-0.15·i) weighted OBI, EMA(5) smoothing, Z-Score (20w, 1.5x threshold), OFI, micro-price, 3-tick persistence, BTC/basis veto, and dynamic weight scaling.',
     weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 20
+    voteMultiplier: 1,
+    lengthPeriod: 20,
+    note: 'Defaults: Z-Score 1.5x · EMA 5 · DynWt 1.0x until ≥5 live outcomes'
   }),
   makeIndCfg({
     id: 'ml_hawkes_intensity',
@@ -1217,6 +1314,7 @@ export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndica
 
 export async function saveIndicatorStateToFirestore(state: PersistedIndicatorEngineState): Promise<boolean> {
   saveLocalIndicatorState(state);
+  void persistIndicatorSettings(state);
   try {
     const docId = auth.currentUser?.uid || 'global_terminal';
     await setDoc(
@@ -1406,7 +1504,9 @@ export function calcSupertrendSeries(
 export function computeIndicatorTelemetryFromKlines(
   symbol: string,
   klines: KlineBar[],
-  quant65Override?: Quant65EvaluationResult | null
+  quant65Override?: Quant65EvaluationResult | null,
+  obiEngineOverride?: ObiEngineTelemetry | null,
+  superTenOverride?: SuperTenPayload | null
 ): ComputedIndicatorTelemetry | null {
   if (!klines || klines.length < 25) return null;
   const closes = klines.map((k) => k.close);
@@ -1577,6 +1677,64 @@ export function computeIndicatorTelemetryFromKlines(
     };
   }
 
+  // Merge live Python AccurateOBIEngine telemetry into ml_obi_dom
+  const activeObi = obiEngineOverride || superTenOverride?.obi || null;
+  if (activeObi && perIndicatorState['ml_obi_dom']) {
+    const isEmptyBook = activeObi.reason === 'EMPTY_ORDERBOOK' || activeObi.mid_price <= 0;
+    const mappedBias: QuantSignalDirection =
+      activeObi.signal === 'LONG'
+        ? 'BULLISH'
+        : activeObi.signal === 'SHORT'
+        ? 'BEARISH'
+        : 'NEUTRAL';
+    perIndicatorState['ml_obi_dom'] = {
+      ...perIndicatorState['ml_obi_dom'],
+      bias: mappedBias,
+      status: isEmptyBook ? 'DATA_UNAVAILABLE' : 'ACTIVE',
+      score: activeObi.obi_ema,
+      rawValue: activeObi.obi_weighted,
+      confidencePct: activeObi.confidence,
+      dynamicWeight: activeObi.dyn_weight,
+      strengthScore: isEmptyBook ? 0 : activeObi.confidence,
+      readingLabel: isEmptyBook
+        ? 'DATA_UNAVAILABLE: L2 orderbook depth missing'
+        : `OBI EMA ${activeObi.obi_ema >= 0 ? '+' : ''}${activeObi.obi_ema.toFixed(3)} · Z ${activeObi.z_score >= 0 ? '+' : ''}${activeObi.z_score.toFixed(2)} · ${activeObi.reason}`,
+      obiEngine: activeObi
+    };
+  }
+
+  // Merge live Python SuperTenEngine telemetry across all 10 SUPER TEN indicators
+  if (superTenOverride?.indicators) {
+    for (const indId of SUPER_TEN_IDS) {
+      const st = superTenOverride.indicators[indId];
+      if (!st || !perIndicatorState[indId]) continue;
+      const mappedBias: QuantSignalDirection =
+        st.signal === 'BULLISH' || st.signal === 'LONG'
+          ? 'BULLISH'
+          : st.signal === 'BEARISH' || st.signal === 'SHORT'
+          ? 'BEARISH'
+          : 'NEUTRAL';
+      const isUnavailable = st.status === 'DATA_UNAVAILABLE';
+      perIndicatorState[indId] = {
+        ...perIndicatorState[indId],
+        bias: indId === 'ml_obi_dom' && activeObi ? perIndicatorState[indId].bias : mappedBias,
+        status: isUnavailable ? 'DATA_UNAVAILABLE' : 'ACTIVE',
+        confidencePct: typeof st.confidence === 'number' ? st.confidence : perIndicatorState[indId].confidencePct,
+        dynamicWeight: typeof st.dyn_weight === 'number' ? st.dyn_weight : perIndicatorState[indId].dynamicWeight,
+        strengthScore: isUnavailable
+          ? 0
+          : typeof st.confidence === 'number'
+          ? st.confidence
+          : perIndicatorState[indId].strengthScore,
+        readingLabel:
+          indId === 'ml_obi_dom' && activeObi
+            ? perIndicatorState[indId].readingLabel
+            : st.summary || perIndicatorState[indId].readingLabel,
+        superTenData: st
+      };
+    }
+  }
+
   return {
     symbol,
     lastClose,
@@ -1626,6 +1784,21 @@ export function runQuickBacktest(
   klines: KlineBar[]
 ): QuickBacktestResult {
   const slice = klines.slice(-100);
+  if (indicator.id === 'ml_obi_dom') {
+    return {
+      candleCount: slice.length,
+      totalTrades: 0,
+      wins: 0,
+      losses: 0,
+      winRatePct: 0,
+      netPnlPct: 0,
+      maxDrawdownPct: 0,
+      markers: [],
+      dataUnavailable: true,
+      explanation:
+        'Historical 20-level L2 orderbook depth (bids/asks) is not stored in OHLCV candles, so historical candle backtesting is unavailable for OBI. Live accuracy and dyn_weight scale automatically from real-time obi_engine.py snapshots and closed trade outcomes.'
+    };
+  }
   if (slice.length < 30) {
     return {
       candleCount: slice.length,
@@ -1864,14 +2037,14 @@ export function computePerIndicatorPerformance(
 
     const todayTotalSignals = todaySignals.length;
     const todayEpHit = todaySignals.filter((s) => s.entryHit || s.highestTpHit > 0 || s.stoppedOut).length;
-    const todayTp1Hit = todaySignals.filter((s) => s.highestTpHit >= 1 && !s.stoppedOut).length;
-    const todaySlHit = todaySignals.filter((s) => s.stoppedOut).length;
-    const todayActiveRunning = todaySignals.filter((s) => !s.stoppedOut && s.highestTpHit === 0).length;
+    const todayTp1Hit = todaySignals.filter((s) => classifyTradeOutcome(s).isTenPercentWin).length;
+    const todaySlHit = todaySignals.filter((s) => classifyTradeOutcome(s).isStrictLoss).length;
+    const todayActiveRunning = todaySignals.filter((s) => classifyTradeOutcome(s).isPending).length;
     const todayDecided = todayTp1Hit + todaySlHit;
     const todayWinRatePct = todayDecided > 0 ? (todayTp1Hit / todayDecided) * 100 : null;
 
-    const liveClosedWins = associated.filter((s) => s.highestTpHit >= 1 && !s.stoppedOut).length;
-    const liveClosedLosses = associated.filter((s) => s.stoppedOut).length;
+    const liveClosedWins = associated.filter((s) => classifyTradeOutcome(s).isTenPercentWin).length;
+    const liveClosedLosses = associated.filter((s) => classifyTradeOutcome(s).isStrictLoss).length;
 
     const allTimeTotalTrades = liveClosedWins + liveClosedLosses;
     const allTimeWinRatePct = allTimeTotalTrades > 0 ? (liveClosedWins / allTimeTotalTrades) * 100 : null;

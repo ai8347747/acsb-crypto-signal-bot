@@ -1,0 +1,129 @@
+{
+  "projectId": "acsb-crypto-bot",
+  "persistenceMode": "append_only",
+  "timeZone": "Asia/Dhaka",
+  "entities": {
+    "SignalHistory": {
+      "title": "Signal History Record",
+      "description": "Every generated LONG / SHORT / NEUTRAL / VETOED signal snapshot with Super Ten indicator values and Master Confluence Score.",
+      "type": "object",
+      "properties": {
+        "doc_id": { "type": "string", "description": "Deterministic ID: {SYMBOL}_{timeframe}_{timestampMs}" },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "status_label": { "type": "string", "enum": ["LONG", "SHORT", "NEUTRAL", "VETOED"] },
+        "direction": { "type": "string" },
+        "master_score_pct": { "type": "number" },
+        "agree_long": { "type": "number" },
+        "agree_short": { "type": "number" },
+        "directional_total": { "type": "number" },
+        "veto_reasons": { "type": "array", "items": { "type": "string" } },
+        "super_ten_indicators": { "type": "object" },
+        "risk": { "type": "object" },
+        "source": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "date_key": { "type": "string", "description": "YYYY-MM-DD in Asia/Dhaka (+06:00)" },
+        "archived": { "type": "boolean" }
+      },
+      "required": ["doc_id", "symbol", "status_label", "created_at", "date_key"]
+    },
+    "TradePortfolio": {
+      "title": "Trade Portfolio Record",
+      "description": "Every opened, pending, TP, SL, and soft-closed trade with entry price, live/exit price, ROI, and canonical 10%+ ROI classification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "doc_id": { "type": "string" },
+        "symbol": { "type": "string" },
+        "pair": { "type": "string" },
+        "direction": { "type": "string", "enum": ["LONG", "SHORT"] },
+        "timeframe": { "type": "string" },
+        "entryPrice": { "type": "number" },
+        "stopLossPrice": { "type": "number" },
+        "live_price": { "type": "number" },
+        "leverageNum": { "type": "number" },
+        "highestTpHit": { "type": "number" },
+        "stoppedOut": { "type": "boolean" },
+        "stoppedOutRoiPct": { "type": "number" },
+        "status": { "type": "string" },
+        "raw_status": { "type": "string" },
+        "outcome_bucket": { "type": "string", "enum": ["win10", "loss", "breakeven", "pending"] },
+        "is_ten_percent_win": { "type": "boolean" },
+        "display_roi_pct": { "type": "number" },
+        "badge_text": { "type": "string" },
+        "isClosedHistory": { "type": "boolean" },
+        "closedRoiPct": { "type": "number" },
+        "score": { "type": "number" },
+        "riskReward": { "type": "string" },
+        "targets": { "type": "array" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "date_key": { "type": "string" },
+        "archived": { "type": "boolean" }
+      },
+      "required": ["doc_id", "symbol", "direction", "entryPrice", "created_at", "date_key"]
+    },
+    "IndicatorSettings": {
+      "title": "Indicator Tuning & Super Ten Settings",
+      "description": "Persisted Tune & Weight parameters, SUPER TEN toggles, and dynamic weight auto-tune logs.",
+      "type": "object",
+      "properties": {
+        "doc_id": { "type": "string" },
+        "version": { "type": "number" },
+        "regimeAutoPauseEnabled": { "type": "boolean" },
+        "indicators": { "type": "array" },
+        "autoTuneLogs": { "type": "array" },
+        "updatedAt": { "type": "number" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "date_key": { "type": "string" },
+        "archived": { "type": "boolean" }
+      },
+      "required": ["doc_id", "indicators", "updated_at"]
+    },
+    "PostMortemLog": {
+      "title": "Post-Mortem Root Cause Log",
+      "description": "Permanent record of Failed Signals & Root Cause diagnostics.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "doc_id": { "type": "string" },
+        "indicatorId": { "type": "string" },
+        "pair": { "type": "string" },
+        "symbol": { "type": "string" },
+        "direction": { "type": "string", "enum": ["LONG", "SHORT"] },
+        "timeframe": { "type": "string" },
+        "entryPrice": { "type": "number" },
+        "stopLossPrice": { "type": "number" },
+        "slRoiPct": { "type": "number" },
+        "timestamp": { "type": "number" },
+        "rootCauseTag": { "type": "string" },
+        "diagnosticNote": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "date_key": { "type": "string" },
+        "archived": { "type": "boolean" }
+      },
+      "required": ["doc_id", "indicatorId", "symbol", "created_at", "date_key"]
+    }
+  },
+  "firestore": {
+    "/signals_history/{docId}": {
+      "schema": { "$ref": "#/entities/SignalHistory" },
+      "description": "Append-only generated signal snapshots"
+    },
+    "/trades_portfolio/{docId}": {
+      "schema": { "$ref": "#/entities/TradePortfolio" },
+      "description": "Append-only portfolio trades (soft-closed, never deleted)"
+    },
+    "/indicator_settings/{docId}": {
+      "schema": { "$ref": "#/entities/IndicatorSettings" },
+      "description": "Saved Tune & Weight parameters and SUPER TEN toggles"
+    },
+    "/postmortem_logs/{docId}": {
+      "schema": { "$ref": "#/entities/PostMortemLog" },
+      "description": "Append-only Failed Signals & Root Cause logs"
+    }
+  }
+}

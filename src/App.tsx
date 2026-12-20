@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { ScreenType, CryptoSignal } from './types';
 import { SplashScreen } from './components/SplashScreen';
 import { LoginScreen, RegisterScreen, ForgotPasswordScreen, OtpVerificationScreen } from './components/AuthScreens';
@@ -21,16 +21,157 @@ import { SettingsScreen } from './components/SettingsScreen';
 import { SupportScreen } from './components/SupportScreen';
 import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
-import { SignalSyncProvider } from './context/SignalSyncContext';
+import { SignalSyncProvider, useSignalSync, SyncedSignalItem } from './context/SignalSyncContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { AlertCircle, X } from 'lucide-react';
 
 const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
 
+const VALID_TAB_SCREENS: Record<string, ScreenType> = {
+  home: 'home',
+  signals: 'signals',
+  portfolio: 'portfolio',
+  analytics: 'analytics',
+  profile: 'profile',
+  indicators: 'indicators',
+  scanner: 'scanner',
+  history: 'history',
+  telegram: 'telegram',
+  settings: 'settings',
+  notifications: 'notifications'
+};
+
+function matchesSignalDeepLink(sig: SyncedSignalItem, rawQuery: string): boolean {
+  const target = rawQuery.trim().replace(/^#/, '').toLowerCase();
+  if (!target) return false;
+  if (sig.id.toLowerCase() === target) return true;
+  if (sig.signalCode && sig.signalCode.replace(/^#/, '').toLowerCase() === target) return true;
+  // Support compact display code match like SIG-102 or suffix
+  const digits = sig.id.replace(/\D/g, '');
+  if (digits.length >= 3 && `sig-${digits.slice(-4)}` === target) return true;
+  return false;
+}
+
+function cleanUrlSearchParams(): void {
+  try {
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname + window.location.hash);
+    }
+  } catch {
+    // Ignore history replaceState restriction
+  }
+}
+
 function AppContent() {
   const { user, authLoading } = useAuth();
-  const [currentScreen, setCurrentScreen] = useState<ScreenType>('splash');
+  const { syncedSignals, closedSignals, isSyncingGitHub, firestoreReady, lastGitHubSyncAt, setPortfolioFilter } = useSignalSync();
+
+  const [currentScreen, setCurrentScreen] = useState<ScreenType>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = (params.get('tab') || '').toLowerCase();
+      const signalIdParam = params.get('signalId');
+      if (signalIdParam) return VALID_TAB_SCREENS[tabParam] || 'signals';
+      if (tabParam && VALID_TAB_SCREENS[tabParam]) return VALID_TAB_SCREENS[tabParam];
+    } catch {
+      // Fallback to splash
+    }
+    return 'splash';
+  });
+
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: string | null; signalId: string | null } | null>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const signalId = params.get('signalId');
+      if (signalId || tab) return { tab, signalId };
+    } catch {
+      // Ignore
+    }
+    return null;
+  });
+  const [focusedSignalId, setFocusedSignalId] = useState<string | null>(null);
+  const [deepLinkToast, setDeepLinkToast] = useState<string | null>(null);
+  const [deepLinkWaitTimedOut, setDeepLinkWaitTimedOut] = useState(false);
+
+  const showToast = useCallback((message: string) => {
+    setDeepLinkToast(message);
+    window.setTimeout(() => {
+      setDeepLinkToast(prev => (prev === message ? null : prev));
+    }, 5000);
+  }, []);
+
+  // Re-read deep link params whenever the browser URL changes (back/forward or external navigation)
+  useEffect(() => {
+    const handlePopState = () => {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const signalId = params.get('signalId');
+      if (signalId || tab) {
+        setDeepLinkWaitTimedOut(false);
+        setPendingDeepLink({ tab, signalId });
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Give initial sync up to 6 seconds before reporting a deep-linked signalId as missing
+  useEffect(() => {
+    if (!pendingDeepLink?.signalId) return;
+    const timer = window.setTimeout(() => setDeepLinkWaitTimedOut(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [pendingDeepLink?.signalId]);
+
+  // Resolve deep-linked tab and signalId cleanly once signals are hydrated
+  useEffect(() => {
+    if (!pendingDeepLink) return;
+    const { tab, signalId } = pendingDeepLink;
+    const normalizedTab = (tab || '').toLowerCase();
+
+    if (!signalId) {
+      if (normalizedTab && VALID_TAB_SCREENS[normalizedTab]) {
+        setCurrentScreen(VALID_TAB_SCREENS[normalizedTab]);
+      }
+      cleanUrlSearchParams();
+      setPendingDeepLink(null);
+      return;
+    }
+
+    const activeMatch = syncedSignals.find(s => matchesSignalDeepLink(s, signalId));
+    if (activeMatch) {
+      setFocusedSignalId(activeMatch.id);
+      setCurrentScreen('signals');
+      cleanUrlSearchParams();
+      setPendingDeepLink(null);
+      return;
+    }
+
+    const closedMatch = closedSignals.find(s => matchesSignalDeepLink(s, signalId));
+    if (closedMatch) {
+      setPortfolioFilter('all');
+      setFocusedSignalId(closedMatch.id);
+      setCurrentScreen('portfolio');
+      cleanUrlSearchParams();
+      setPendingDeepLink(null);
+      return;
+    }
+
+    // Wait until BOTH initial backend sync AND Firestore onSnapshot finish (or timeout) before reporting missing
+    const hydrationComplete = !isSyncingGitHub && lastGitHubSyncAt !== null && firestoreReady;
+    if (hydrationComplete || deepLinkWaitTimedOut) {
+      if (normalizedTab && VALID_TAB_SCREENS[normalizedTab]) {
+        setCurrentScreen(VALID_TAB_SCREENS[normalizedTab]);
+      } else {
+        setCurrentScreen('signals');
+      }
+      showToast(`Signal ${signalId.startsWith('#') ? signalId : `#${signalId}`} was not found or has expired.`);
+      cleanUrlSearchParams();
+      setPendingDeepLink(null);
+    }
+  }, [pendingDeepLink, syncedSignals, closedSignals, isSyncingGitHub, firestoreReady, lastGitHubSyncAt, deepLinkWaitTimedOut, setPortfolioFilter, showToast]);
 
   useEffect(() => {
     if (!authLoading && user && AUTH_SCREENS.includes(currentScreen)) {
@@ -51,63 +192,94 @@ function AppContent() {
     e.preventDefault();
   };
 
-  return (
-    <SignalSyncProvider>
-      <div
-        onContextMenu={handleContextMenu}
-        className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased select-none"
-      >
-        <OfflineIndicator />
-        {/* Mobile container wrapper for stunning mobile UX simulation */}
-        <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
-          {currentScreen === 'splash' && <SplashScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'login' && <LoginScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'register' && <RegisterScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'forgot' && <ForgotPasswordScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'otp' && <OtpVerificationScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'home' && (
-            <HomeDashboard
-              setCurrentScreen={setCurrentScreen}
-              setSelectedSignal={setSelectedSignal}
-            />
-          )}
-          {currentScreen === 'signals' && (
-            <SignalsScreen
-              setCurrentScreen={setCurrentScreen}
-              setSelectedSignal={setSelectedSignal}
-            />
-          )}
-          {currentScreen === 'signal-detail' && (
-            <SignalDetailsScreen
-              signal={selectedSignal}
-              setCurrentScreen={setCurrentScreen}
-            />
-          )}
-          {currentScreen === 'scanner' && <MarketScannerScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'indicators' && <IndicatorsScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'portfolio' && <PortfolioScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'journal' && <TradingJournalScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'history' && (
-            <HistoryScreen
-              setCurrentScreen={setCurrentScreen}
-              setSelectedSignal={setSelectedSignal}
-            />
-          )}
-          {currentScreen === 'vip' && <VipSubscriptionScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'payment' && <PaymentScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'telegram' && <TelegramScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'notifications' && <NotificationsScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'profile' && <ProfileScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'settings' && <SettingsScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'support' && <SupportScreen setCurrentScreen={setCurrentScreen} />}
-          {currentScreen === 'leaderboard' && <LeaderboardScreen setCurrentScreen={setCurrentScreen} />}
+  const clearFocusedSignal = useCallback(() => {
+    setFocusedSignalId(null);
+  }, []);
 
-          <Navbar currentScreen={currentScreen} setCurrentScreen={setCurrentScreen} />
+  return (
+    <div
+      onContextMenu={handleContextMenu}
+      className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased select-none"
+    >
+      <OfflineIndicator />
+      {/* Deep-Link Toast Notification */}
+      {deepLinkToast && (
+        <div
+          role="status"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-sm w-[calc(100%-2rem)] bg-[#131722]/95 border border-amber-500/45 text-amber-200 px-3.5 py-2.5 rounded-2xl shadow-2xl flex items-center justify-between gap-2 text-xs backdrop-blur-md"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate font-semibold">{deepLinkToast}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeepLinkToast(null)}
+            className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
+      )}
+
+      {/* Mobile container wrapper for stunning mobile UX simulation */}
+      <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
+        {currentScreen === 'splash' && <SplashScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'login' && <LoginScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'register' && <RegisterScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'forgot' && <ForgotPasswordScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'otp' && <OtpVerificationScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'home' && (
+          <HomeDashboard
+            setCurrentScreen={setCurrentScreen}
+            setSelectedSignal={setSelectedSignal}
+          />
+        )}
+        {currentScreen === 'signals' && (
+          <SignalsScreen
+            setCurrentScreen={setCurrentScreen}
+            setSelectedSignal={setSelectedSignal}
+            focusedSignalId={focusedSignalId}
+            onConsumeFocusedSignal={clearFocusedSignal}
+          />
+        )}
+        {currentScreen === 'signal-detail' && (
+          <SignalDetailsScreen
+            signal={selectedSignal}
+            setCurrentScreen={setCurrentScreen}
+          />
+        )}
+        {currentScreen === 'scanner' && <MarketScannerScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'indicators' && <IndicatorsScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'portfolio' && (
+          <PortfolioScreen
+            setCurrentScreen={setCurrentScreen}
+            focusedSignalId={focusedSignalId}
+            onConsumeFocusedSignal={clearFocusedSignal}
+          />
+        )}
+        {currentScreen === 'journal' && <TradingJournalScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'history' && (
+          <HistoryScreen
+            setCurrentScreen={setCurrentScreen}
+            setSelectedSignal={setSelectedSignal}
+          />
+        )}
+        {currentScreen === 'vip' && <VipSubscriptionScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'payment' && <PaymentScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'telegram' && <TelegramScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'notifications' && <NotificationsScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'profile' && <ProfileScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'settings' && <SettingsScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'support' && <SupportScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'leaderboard' && <LeaderboardScreen setCurrentScreen={setCurrentScreen} />}
+
+        <Navbar currentScreen={currentScreen} setCurrentScreen={setCurrentScreen} />
       </div>
-    </SignalSyncProvider>
+    </div>
   );
 }
 
@@ -150,7 +322,9 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <AuthProvider>
-        <AppContent />
+        <SignalSyncProvider>
+          <AppContent />
+        </SignalSyncProvider>
       </AuthProvider>
     </AppErrorBoundary>
   );

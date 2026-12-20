@@ -11,9 +11,16 @@ interface SignalsProps {
   signals?: CryptoSignal[];
   setCurrentScreen: (screen: ScreenType) => void;
   setSelectedSignal?: (sig: CryptoSignal) => void;
+  focusedSignalId?: string | null;
+  onConsumeFocusedSignal?: () => void;
 }
 
-export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSelectedSignal }) => {
+export const SignalsScreen: React.FC<SignalsProps> = ({
+  setCurrentScreen,
+  setSelectedSignal,
+  focusedSignalId,
+  onConsumeFocusedSignal
+}) => {
   const {
     syncedSignals,
     isSyncingGitHub,
@@ -44,6 +51,38 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
   const [telegramError, setTelegramError] = useState<string | null>(null);
   const [syncToast, setSyncToast] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [deepLinkDetailSig, setDeepLinkDetailSig] = useState<SyncedSignalItem | null>(null);
+
+  // Handle deep-linked signal focus: reset filters, scroll into view, highlight, and open detail modal
+  useEffect(() => {
+    if (!focusedSignalId) return;
+    const match = syncedSignals.find(s => s.id === focusedSignalId);
+    if (!match) return;
+
+    setSimulationMode('ACTIVE');
+    setFilter('All');
+    setSearchQuery('');
+    setHighlightedId(match.id);
+    setDeepLinkDetailSig(match);
+
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-signal-id="${CSS.escape(match.id)}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+
+    const clearHighlightTimer = window.setTimeout(() => {
+      setHighlightedId(prev => (prev === match.id ? null : prev));
+    }, 4500);
+
+    onConsumeFocusedSignal?.();
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearHighlightTimer);
+    };
+  }, [focusedSignalId, syncedSignals, onConsumeFocusedSignal]);
 
   // 1-second timer to keep live elapsed Period counters updating cleanly
   useEffect(() => {
@@ -355,7 +394,12 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
               return (
                 <div
                   key={syncedSig.id}
-                  className="bg-[#131722]/95 border border-slate-800/90 hover:border-slate-700/80 rounded-3xl p-4 shadow-2xl transition-all relative overflow-hidden backdrop-blur-md"
+                  data-signal-id={syncedSig.id}
+                  className={`bg-[#131722]/95 border rounded-3xl p-4 shadow-2xl transition-all relative overflow-hidden backdrop-blur-md ${
+                    highlightedId === syncedSig.id
+                      ? 'border-cyan-400 ring-2 ring-cyan-400/70 shadow-cyan-500/30'
+                      : 'border-slate-800/90 hover:border-slate-700/80'
+                  }`}
                 >
                   {/* Top Glowing Header Badge */}
                   <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-800/80">
@@ -721,6 +765,116 @@ export const SignalsScreen: React.FC<SignalsProps> = ({ setCurrentScreen, setSel
           </div>
         </div>
       )}
+      {/* Deep-Link Signal Detail Quick Modal */}
+      {deepLinkDetailSig && (() => {
+        const acsb = toAcsbSignalFormat(deepLinkDetailSig);
+        const livePx = getLivePrice(deepLinkDetailSig.symbol);
+        const isLong = deepLinkDetailSig.direction === 'LONG';
+        const displayCode = deepLinkDetailSig.signalCode || `SIG-${deepLinkDetailSig.id.replace(/\D/g, '').slice(-4) || '001'}`;
+        return (
+          <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+            <div className="w-full max-w-md bg-[#111827] border border-cyan-500/40 rounded-3xl p-5 shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-mono text-cyan-400 font-bold">
+                    #{displayCode} • {deepLinkDetailSig.timeframe} • {deepLinkDetailSig.status}
+                  </div>
+                  <h3 className="text-lg font-black text-white flex items-center gap-2 mt-0.5">
+                    <span>{deepLinkDetailSig.pair}</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-black ${
+                      isLong ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'
+                    }`}>
+                      {deepLinkDetailSig.direction} {deepLinkDetailSig.leverageNum}x
+                    </span>
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeepLinkDetailSig(null)}
+                  className="p-2 rounded-xl bg-slate-800/80 text-slate-300 hover:text-white cursor-pointer"
+                  aria-label="Close detail view"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center font-mono">
+                <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] text-slate-400">Entry</div>
+                  <div className="text-xs font-bold text-white mt-0.5">{deepLinkDetailSig.entryRange}</div>
+                </div>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] text-slate-400">Live Price</div>
+                  <div className="text-xs font-bold text-cyan-300 mt-0.5">
+                    {livePx > 0 ? `$${livePx >= 1 ? livePx.toFixed(4) : livePx.toFixed(6)}` : 'Syncing...'}
+                  </div>
+                </div>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
+                  <div className="text-[10px] text-slate-400">Stop Loss</div>
+                  <div className="text-xs font-bold text-rose-400 mt-0.5">${deepLinkDetailSig.stopLossFormatted}</div>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {deepLinkDetailSig.targets.map(tp => (
+                  <div
+                    key={tp.level}
+                    className={`flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-mono border ${
+                      tp.hit
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-[#0B0E14] border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <span className="font-bold">{tp.label} {tp.hit ? '✅' : ''}</span>
+                    <span>${tp.priceFormatted}</span>
+                    <span className="text-emerald-400">+{tp.expectedRoiPct.toFixed(1)}%</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeepLinkDetailSig(null)}
+                  className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+                >
+                  Back to Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = deepLinkDetailSig;
+                    setDeepLinkDetailSig(null);
+                    if (setSelectedSignal) {
+                      setSelectedSignal({
+                        id: target.id,
+                        pair: acsb.coin,
+                        type: acsb.direction === 'LONG' ? 'BUY' : 'SELL',
+                        category: 'Futures',
+                        entryZone: acsb.entryRange,
+                        tp1: acsb.scalpingTargets[0]?.price || 'N/A',
+                        tp2: acsb.scalpingTargets[1]?.price || 'N/A',
+                        tp3: acsb.scalpingTargets[2]?.price || 'N/A',
+                        stopLoss: acsb.stopLoss,
+                        confidenceScore: target.score,
+                        riskLevel: target.score >= 88 ? 'Low' : 'Medium',
+                        timeframe: target.timeframe || '1H',
+                        status: 'ACTIVE',
+                        exchange: acsb.exchange || 'Binance',
+                        createdAt: formatElapsedPeriod(target.createdAtMs, nowMs)
+                      });
+                    }
+                    setCurrentScreen('signal-detail');
+                  }}
+                  className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
+                >
+                  Full Metrics & Chart →
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

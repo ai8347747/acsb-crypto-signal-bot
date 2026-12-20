@@ -54,7 +54,7 @@ export const TelegramScreen: React.FC<TelegramProps> = ({ setCurrentScreen }) =>
     if (res.ok) {
       setTestFeedback({
         ok: true,
-        text: `Connected ✅ Sent "Connected to Asraful Crypto Signal ✅" to ${res.chatUsername || connectedChannel} (Msg #${res.messageId || 'OK'})`
+        text: `Connected ✅ Sent "Connected to Amtola Crypto Signal Bot (ACSB) ✅" to ${res.chatUsername || connectedChannel} (Msg #${res.messageId || 'OK'})`
       });
     } else {
       setTestFeedback({

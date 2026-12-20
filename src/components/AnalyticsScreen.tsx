@@ -168,7 +168,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </h1>
           <p className="text-xs text-blue-400 font-medium mt-1">
             {activeView === 'forward_test'
-              ? '1H+4H HTF Gate · ADX ≥ 20 · Score ≥ 75 · RR ≥ 1:2.0'
+              ? 'ALL Liquid Perps · Soft/Strict HTF · ADX ≥ 18 · Score ≥ 62 · RR ≥ 1:1.6'
               : universeCount !== null
                 ? `Live Binance Universe (${universeCount} USDT pairs) · Top 50 Volume`
                 : 'Connecting to live Binance 24hr ticker feed...'}

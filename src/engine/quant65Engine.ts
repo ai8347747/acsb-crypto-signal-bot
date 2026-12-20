@@ -187,11 +187,15 @@ export interface QuantPostMortemAuditInput extends Quant65Input {
   hitTimestamp: number;
 }
 
+export type QuantAuditGroup = 'FAILED' | 'WARNED' | 'NEUTRAL';
+
 export interface QuantAuditIndicatorItem {
   indicatorId: QuantIndicator65Id | string;
   name: string;
   cluster: QuantClusterName | string;
   category: QuantAuditCategory;
+  auditGroup: QuantAuditGroup;
+  auditStatusLabel: string;
   failureMode?: 'FALSE_CONFIRMATION' | 'FALSE_VETO' | 'FALSE_OPPOSITION';
   entryScore: number;
   hitScore: number;
@@ -199,6 +203,9 @@ export interface QuantAuditIndicatorItem {
   hitSignal: QuantSignalDirection | string;
   deltaScore: number;
   explanation: string;
+  whatHappened: string;
+  why: string;
+  recommendedAction: string;
   note: string;
 }
 
@@ -226,6 +233,8 @@ export interface QuantPostMortemResult {
   }>;
   failedIndicators: QuantAuditIndicatorItem[];
   succeededIndicators: QuantAuditIndicatorItem[];
+  neutralIndicators: QuantAuditIndicatorItem[];
+  allIndicators: QuantAuditIndicatorItem[];
   flippedAtHit: Array<{
     indicatorId: QuantIndicator65Id;
     name: string;
@@ -2695,6 +2704,137 @@ export function buildIndicatorAuditExplanation(params: {
   return `Accurate Veto / Warning: Refused confirming losing ${direction} (${eSignal}, ${scoreStr}) in ${regime} (CHOP=${chop14.toFixed(1)}; ${eNote}).`;
 }
 
+export function buildBanglaMixThreePartAnalysis(params: {
+  indicatorId: string;
+  name: string;
+  direction: 'LONG' | 'SHORT';
+  outcome: string;
+  outcomeIsTp: boolean;
+  auditGroup: QuantAuditGroup;
+  isDataUnavailable: boolean;
+  isVetoFlag: boolean;
+  eScore: number;
+  hScore: number;
+  eSignal: string;
+  hSignal: string;
+  eNote: string;
+  regime: string;
+  chop14: number;
+  hurstH: number;
+}): {
+  whatHappened: string;
+  why: string;
+  recommendedAction: string;
+} {
+  const {
+    indicatorId: indId,
+    name,
+    direction,
+    outcome,
+    outcomeIsTp,
+    auditGroup,
+    isDataUnavailable,
+    isVetoFlag,
+    eScore,
+    hScore,
+    eSignal,
+    hSignal,
+    eNote,
+    regime,
+    chop14,
+    hurstH
+  } = params;
+
+  const tradeSign = direction === 'LONG' ? 1 : -1;
+  const outcomeTag = outcomeIsTp ? `${String(outcome || 'TP').toUpperCase()} Hit` : 'SL Hit';
+  const cleanNote = eNote && eNote !== 'undefined' ? eNote : `${eSignal} (${eScore.toFixed(2)}σ)`;
+  const fmtZ = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}σ`;
+
+  if (isDataUnavailable) {
+    return {
+      whatHappened: `Entry থেকে ${outcomeTag} পর্যন্ত ${name} ইনঅ্যাক্টিভ (${eSignal}) ছিল—প্রয়োজনীয় লাইভ মার্কেট ডাটা (${cleanNote}) পাওয়া যায়নি।`,
+      why: `${name} গণনা করার জন্য পর্যাপ্ত লাইভ Orderbook, AggTrades, Open Interest বা Candle হিস্ট্রি (${cleanNote}) উপস্থিত না থাকায় Zero-Mock নীতিতে এটি DATA_UNAVAILABLE রাখা হয়েছে।`,
+      recommendedAction: `ভবিষ্যতে ${name} সচল রাখতে এক্সচেঞ্জ লাইভ ফিড কানেকশন নিশ্চিত করুন; ডাটা না থাকলে একে ট্রেড ডিসিশনে কাউন্ট করবেন না।`
+    };
+  }
+
+  if (auditGroup === 'FAILED') {
+    if (outcomeIsTp) {
+      return {
+        whatHappened: `Entry সময়ে ${name} এই উইনিং ${direction} ট্রেডের বিপক্ষে ${eSignal} (${fmtZ(eScore)}) ওয়ার্নিং বা বাধা দেখিয়েছিল (${cleanNote}), কিন্তু প্রাইস রিভার্স না করে ${outcomeTag} (${hSignal}, ${fmtZ(hScore)}) করেছে।`,
+        why: `${regime} (CHOP=${chop14.toFixed(1)}, H=${hurstH.toFixed(2)}) রিজিমে ${name}-এর থ্রেশহোল্ড অতিরিক্ত কড়া থাকায় অথবা ল্যাগিং রিডিং (${cleanNote})-এর কারণে আসল ${direction} মুভের বিরুদ্ধে False Veto/Opposition তৈরি হয়েছিল।`,
+        recommendedAction: isVetoFlag
+          ? `${name}-এর Hard-Veto রুল শিথিল করে SOFT_WARNING মোডে সেট করুন যাতে শক্তিশালী ট্রেন্ড ট্রেড অকারণে ব্লক না হয়।`
+          : `${name}-এর Vote Weight কিছুটা কমিয়ে সফট ফিল্টার হিসেবে ব্যবহার করুন এবং HTF 1H/4H ট্রেন্ডকে অগ্রাধিকার দিন।`
+      };
+    }
+
+    let whyText = `Quant/ML মডেল (${cleanNote}) অস্থিতিশীল রিজিমে (CHOP=${chop14.toFixed(1)}, H=${hurstH.toFixed(2)}) ওভারকনফিডেন্ট ${eSignal} (${fmtZ(eScore)}) কনভিকশন দিয়েছিল।`;
+    let actionText = `${name}-এর Vote Weight কমিয়ে 1x–2x করুন এবং CHOP > 60 রিজিমে এর কনফার্মেশন স্কোর ডাউনওয়েট করুন।`;
+
+    if (indId === 'osc_rsi_14' || indId === 'osc_stoch_rsi' || indId === 'osc_mfi_14' || indId === 'osc_cci_20' || indId === 'osc_williams_r' || indId === 'osc_ultimate') {
+      whyText = `Exhaustion উপেক্ষা করে ${cleanNote} জোনে দেরিতে Momentum চেজ করেছে; এন্ট্রির পর বাই/সেল চাপ শেষ হয়ে প্রাইস রিভার্স করে ${fmtZ(hScore)}-এ নেমে SL Sweep করেছে।`;
+      actionText =
+        direction === 'SHORT'
+          ? `Oversold জোনে (যেমন RSI < 32 বা CCI < -120) নতুন BEARISH এন্ট্রি না ধরে OVERSOLD_VETO সেট করুন।`
+          : `Overbought জোনে (যেমন RSI > 68 বা CCI > +120) নতুন BULLISH এন্ট্রি না ধরে OVERBOUGHT_VETO সেট করুন।`;
+    } else if (indId === 'vol_mean_rev_z' || indId.startsWith('vol_')) {
+      whyText = `প্রাইস ইতিমধ্যে ${fmtZ(eScore)} এক্সট্রিমে প্রসারিত থাকা সত্ত্বেও (${cleanNote}) Mean-Reversion বা Volatility ঝুঁকি না ধরে Trap-এ এন্ট্রি কনফার্ম করেছিল।`;
+      actionText = `Z-Score Anti-Chase ব্লক ±1.5σ-তে টাইট করুন এবং Volatility Squeeze/Band এক্সট্রিমে নতুন এন্ট্রি WAIT_PULLBACK হিসেবে আটকান।`;
+    } else if (indId === 'tr_adx') {
+      whyText = `দুর্বল বা সাইডওয়েজ ট্রেন্ডের (${cleanNote}, CHOP=${chop14.toFixed(1)}) মধ্যেও ${eSignal} সিগন্যাল দিয়েছিল, ফলে ট্রেন্ড সাসটেইন না করে SL Hit হয়েছে।`;
+      actionText = `ADX থ্রেশহোল্ড 20 থেকে বাড়িয়ে 25 করুন এবং ADX < 25 হলে সব ট্রেন্ড-ফলোয়িং সিগন্যাল BLOCK করুন।`;
+    } else if (indId.startsWith('tr_')) {
+      whyText = `Smoothing পিরিয়ড ল্যাগিং থাকায় ${regime} (H=${hurstH.toFixed(2)}, CHOP=${chop14.toFixed(1)}) মার্কেটে HTF রিজেকশন দেরিতে ধরেছে এবং Bull/Bear Trap-এ ${eSignal} কনফার্ম করেছে (${cleanNote})।`;
+      actionText = `${name}-এর Vote Weight 1x–2x এ কমিয়ে আনুন এবং HTF (1H + 4H) স্ট্রিক্ট Alignment ছাড়া এন্ট্রি এলাউ করবেন না।`;
+    } else if (indId.startsWith('of_')) {
+      whyText = `Entry-তে ভলিউম/Orderflow ইম্পালস (${cleanNote}) দেখালেও তাতে প্রকৃত প্রাতিষ্ঠানিক ফলো-থ্রু ছিল না—ক্লাইম্যাক্স বা Fakeout ভলিউমে লিকুইডিটি স্টপ হান্ট হয়েছে।`;
+      actionText = `Volume Spike কনফার্মেশন ফিল্টার ন্যূনতম 1.6x–1.8x SMA20-এ টাইট করুন এবং CVD/VWAP ডাইভার্জেন্স চেক যোগ করুন।`;
+    } else if (indId.startsWith('smc_')) {
+      whyText = `SMC স্ট্রাকচার বা জোন (${cleanNote}) আসল ডিসপ্লেসমেন্ট ধরে রাখতে পারেনি; বিপরীত লিকুইডিটি সুইপে ${eSignal} থেকে ভেঙে ${hSignal} (${fmtZ(hScore)}) হয়েছে।`;
+      actionText = `SMC জোন ক্যান্ডেল ক্লোজ দিয়ে ব্রেক না হওয়া পর্যন্ত এন্ট্রি নেবেন না এবং CHOP > 61.8 হলে CHOPPER_VETO সক্রিয় রাখুন।`;
+    }
+
+    return {
+      whatHappened: `Entry সময়ে ${name} ${eSignal} (${fmtZ(eScore)}) সিগন্যাল দিয়ে ${direction} ট্রেড কনফার্ম করেছিল (${cleanNote}), কিন্তু পরে প্রাইস রিভার্স করে ${hSignal} (${fmtZ(hScore)}) হয়ে SL Hit করেছে।`,
+      why: whyText,
+      recommendedAction: actionText
+    };
+  }
+
+  if (auditGroup === 'WARNED') {
+    if (outcomeIsTp) {
+      return {
+        whatHappened: `Entry সময়ে ${name} সঠিকভাবে ${direction} দিকে ${eSignal} (${fmtZ(eScore)}) কনফার্মেশন দিয়েছিল (${cleanNote}) এবং ${outcomeTag} পর্যন্ত (${hSignal}, ${fmtZ(hScore)}) শক্তিশালী এজ ধরে রেখেছে।`,
+        why: `${regime} (H=${hurstH.toFixed(2)}, CHOP=${chop14.toFixed(1)}) রিজিমে ইন্ডিকেটরটির সিগন্যাল (${cleanNote}) প্রকৃত মার্কেট মোমেন্টাম ও প্রাতিষ্ঠানিক ফ্লোর সাথে নির্ভুলভাবে সামঞ্জস্যপূর্ণ ছিল।`,
+        recommendedAction: `বর্তমান সেটিংস ঠিক আছে — সঠিকভাবে উইনিং ট্রেড কনফার্ম করেছে; চাইলে এর Vote Weight 4x–5x এ বুস্ট রাখতে পারেন।`
+      };
+    }
+
+    let warnWhy = `Entry-র আগেই ${name} এই ${direction} ডিরেকশনের বিপরীতে Exhaustion, Divergence অথবা দুর্বল স্ট্রেংথ (${cleanNote}) শনাক্ত করে ট্রেডের বিপক্ষে ওয়ার্নিং দিয়েছিল।`;
+    if (eSignal !== hSignal && hSignal !== 'NEUTRAL' && hScore * tradeSign <= -0.15) {
+      warnWhy = `Entry-র পরপরই ${name} দুর্বল মোমেন্টাম ও রিভার্সাল চাপ ধরে ${eSignal} থেকে দ্রুত ${hSignal} (${fmtZ(hScore)})-এ ফ্লিপ করে লসের আগে আগাম সতর্ক করেছিল (${cleanNote})।`;
+    } else if (indId === 'ml_btc_dump_guard' || indId === 'ml_btc_beta') {
+      warnWhy = `Entry-র আগেই BTC Correlation Drag ও Macro দুর্বলতা (${cleanNote}) শনাক্ত করে অল্টকয়েন/পেয়ারটির ঝুঁকিপূর্ণ মুভের বিপক্ষে ওয়ার্নিং দিয়েছিল।`;
+    } else if (indId === 'smc_chop_14' || indId === 'tr_adx') {
+      warnWhy = `মার্কেটে পর্যাপ্ত ট্রেন্ড শক্তি না থাকায় (CHOP=${chop14.toFixed(1)}, H=${hurstH.toFixed(2)}; ${cleanNote}) সাইডওয়েজ/চপ ঝুঁকির বিপক্ষে আগে থেকেই সতর্ক করেছিল।`;
+    }
+
+    return {
+      whatHappened: `Entry সময়েই এই ইন্ডিকেটরটি ট্রেডের বিপক্ষে ওয়ার্নিং দিয়েছিল (${eSignal}, ${fmtZ(eScore)}; ${cleanNote}), যা পরে SL Hit (${hSignal}, ${fmtZ(hScore)}) হওয়ার মাধ্যমে সঠিক প্রমাণিত হয়েছে।`,
+      why: warnWhy,
+      recommendedAction: `এই ইন্ডিকেটরের Veto Weight বাড়িয়ে দিন যাতে ভবিষ্যতে এটি ওয়ার্নিং দিলে ঝুঁকিপূর্ণ ট্রেড সরাসরি ব্লক হয়।`
+    };
+  }
+
+  // auditGroup === 'NEUTRAL'
+  return {
+    whatHappened: `Entry (${eSignal}, ${fmtZ(eScore)}) থেকে ${outcomeTag} (${hSignal}, ${fmtZ(hScore)}) পর্যন্ত এটি NEUTRAL বা সাইডওয়েজ অবস্থায় ছিল, কোনো শক্তিশালী ডিরেকশন দেয়নি (${cleanNote})।`,
+    why: `মার্কেটে তখন পর্যাপ্ত দিকনির্দেশক Momentum ছিল না অথবা রিডিংটি (${cleanNote}) থ্রেশহোল্ড ব্যান্ড/ইচিমোকু ক্লাউডের ভেতরে অবস্থান করছিল (CHOP=${chop14.toFixed(1)}, H=${hurstH.toFixed(2)})।`,
+    recommendedAction: `একে একক এন্ট্রি কনফার্মেশন হিসেবে ব্যবহার না করে শুধুমাত্র সেকেন্ডারি ট্রেন্ড বা সাইডওয়েজ ফিল্টার হিসেবে রাখুন।`
+  };
+}
+
 export function buildAuditBreakdownFromResults(params: {
   direction: 'LONG' | 'SHORT';
   outcome: string;
@@ -2703,6 +2843,8 @@ export function buildAuditBreakdownFromResults(params: {
 }): {
   failedIndicators: QuantAuditIndicatorItem[];
   succeededIndicators: QuantAuditIndicatorItem[];
+  neutralIndicators: QuantAuditIndicatorItem[];
+  allIndicators: QuantAuditIndicatorItem[];
 } {
   const { direction, outcome, entryAudit, hitAudit } = params;
   const hitMap = new Map(hitAudit.indicators.map((x) => [x.id, x]));
@@ -2710,12 +2852,15 @@ export function buildAuditBreakdownFromResults(params: {
   const outcomeIsTp = String(outcome || 'SL').toUpperCase().startsWith('TP');
   const failedIndicators: QuantAuditIndicatorItem[] = [];
   const succeededIndicators: QuantAuditIndicatorItem[] = [];
+  const neutralIndicators: QuantAuditIndicatorItem[] = [];
+  const allIndicators: QuantAuditIndicatorItem[] = [];
 
   for (const eInd of entryAudit.indicators) {
     const hInd = hitMap.get(eInd.id);
-    if (eInd.status !== 'ACTIVE' || !hInd) continue;
+    const isUnavailable = eInd.status !== 'ACTIVE';
     const eScore = Number(eInd.score ?? 0);
-    const hScore = Number(hInd.score ?? 0);
+    const hScore = Number(hInd?.score ?? 0);
+    const hSignal = hInd?.signal || eInd.signal || 'DATA_UNAVAILABLE';
     const alignedAtEntry = eScore * tradeSign;
     const category = mapClusterToCategory(eInd.cluster);
     const isVetoFlag = Boolean(
@@ -2725,130 +2870,113 @@ export function buildAuditBreakdownFromResults(params: {
         (eInd.id === 'smc_chop_14' && entryAudit.chop14 > 61.8)
     );
 
-    if (outcomeIsTp) {
-      if (alignedAtEntry < -0.1 || isVetoFlag) {
-        failedIndicators.push({
-          indicatorId: eInd.id,
-          name: eInd.name,
-          cluster: eInd.cluster,
-          category,
-          failureMode: isVetoFlag ? 'FALSE_VETO' : 'FALSE_OPPOSITION',
-          entryScore: Number(eScore.toFixed(4)),
-          hitScore: Number(hScore.toFixed(4)),
-          entrySignal: eInd.signal,
-          hitSignal: hInd.signal,
-          deltaScore: Number((hScore - eScore).toFixed(4)),
-          explanation: buildIndicatorAuditExplanation({
-            indicatorId: eInd.id,
-            name: eInd.name,
-            direction,
-            outcomeIsTp: true,
-            isFailed: true,
-            eScore,
-            hScore,
-            eSignal: eInd.signal,
-            hSignal: hInd.signal,
-            eNote: eInd.note,
-            regime: entryAudit.regime,
-            chop14: entryAudit.chop14,
-            hurstH: entryAudit.hurstH
-          }),
-          note: eInd.note
-        });
-      } else if (alignedAtEntry >= 0.1) {
-        succeededIndicators.push({
-          indicatorId: eInd.id,
-          name: eInd.name,
-          cluster: eInd.cluster,
-          category,
-          entryScore: Number(eScore.toFixed(4)),
-          hitScore: Number(hScore.toFixed(4)),
-          entrySignal: eInd.signal,
-          hitSignal: hInd.signal,
-          deltaScore: Number((hScore - eScore).toFixed(4)),
-          explanation: buildIndicatorAuditExplanation({
-            indicatorId: eInd.id,
-            name: eInd.name,
-            direction,
-            outcomeIsTp: true,
-            isFailed: false,
-            eScore,
-            hScore,
-            eSignal: eInd.signal,
-            hSignal: hInd.signal,
-            eNote: eInd.note,
-            regime: entryAudit.regime,
-            chop14: entryAudit.chop14,
-            hurstH: entryAudit.hurstH
-          }),
-          note: eInd.note
-        });
+    let auditGroup: QuantAuditGroup = 'NEUTRAL';
+    let failureMode: QuantAuditIndicatorItem['failureMode'] = undefined;
+    let auditStatusLabel = isUnavailable ? 'Data Unavailable' : 'Neutral / Sideways';
+
+    if (!isUnavailable) {
+      if (outcomeIsTp) {
+        if (alignedAtEntry < -0.1 || isVetoFlag) {
+          auditGroup = 'FAILED';
+          failureMode = isVetoFlag ? 'FALSE_VETO' : 'FALSE_OPPOSITION';
+          auditStatusLabel = isVetoFlag ? 'False Veto' : 'False Opposition';
+        } else if (alignedAtEntry >= 0.1) {
+          auditGroup = 'WARNED';
+          auditStatusLabel = 'Confirmed / Winning';
+        }
+      } else {
+        if (alignedAtEntry > 0.1) {
+          auditGroup = 'FAILED';
+          failureMode = 'FALSE_CONFIRMATION';
+          auditStatusLabel = 'False / Misleading';
+        } else if (
+          alignedAtEntry <= -0.1 ||
+          (eInd.signal !== hSignal && hScore * tradeSign <= -0.15) ||
+          isVetoFlag
+        ) {
+          auditGroup = 'WARNED';
+          auditStatusLabel = 'Warned Against Trade';
+        }
       }
+    }
+
+    const tri = buildBanglaMixThreePartAnalysis({
+      indicatorId: eInd.id,
+      name: eInd.name,
+      direction,
+      outcome,
+      outcomeIsTp,
+      auditGroup,
+      isDataUnavailable: isUnavailable,
+      isVetoFlag,
+      eScore,
+      hScore,
+      eSignal: eInd.signal,
+      hSignal,
+      eNote: eInd.note,
+      regime: entryAudit.regime,
+      chop14: entryAudit.chop14,
+      hurstH: entryAudit.hurstH
+    });
+
+    const baseExplanation = isUnavailable
+      ? tri.whatHappened
+      : buildIndicatorAuditExplanation({
+          indicatorId: eInd.id,
+          name: eInd.name,
+          direction,
+          outcomeIsTp,
+          isFailed: auditGroup === 'FAILED',
+          eScore,
+          hScore,
+          eSignal: eInd.signal,
+          hSignal,
+          eNote: eInd.note,
+          regime: entryAudit.regime,
+          chop14: entryAudit.chop14,
+          hurstH: entryAudit.hurstH
+        });
+
+    const item: QuantAuditIndicatorItem = {
+      indicatorId: eInd.id,
+      name: eInd.name,
+      cluster: eInd.cluster,
+      category,
+      auditGroup,
+      auditStatusLabel,
+      ...(failureMode ? { failureMode } : {}),
+      entryScore: Number(eScore.toFixed(4)),
+      hitScore: Number(hScore.toFixed(4)),
+      entrySignal: eInd.signal,
+      hitSignal: hSignal,
+      deltaScore: Number((hScore - eScore).toFixed(4)),
+      explanation: baseExplanation,
+      whatHappened: tri.whatHappened,
+      why: tri.why,
+      recommendedAction: tri.recommendedAction,
+      note: eInd.note
+    };
+
+    allIndicators.push(item);
+    if (auditGroup === 'FAILED') {
+      failedIndicators.push(item);
+    } else if (auditGroup === 'WARNED') {
+      succeededIndicators.push(item);
     } else {
-      if (alignedAtEntry > 0.1) {
-        failedIndicators.push({
-          indicatorId: eInd.id,
-          name: eInd.name,
-          cluster: eInd.cluster,
-          category,
-          failureMode: 'FALSE_CONFIRMATION',
-          entryScore: Number(eScore.toFixed(4)),
-          hitScore: Number(hScore.toFixed(4)),
-          entrySignal: eInd.signal,
-          hitSignal: hInd.signal,
-          deltaScore: Number((hScore - eScore).toFixed(4)),
-          explanation: buildIndicatorAuditExplanation({
-            indicatorId: eInd.id,
-            name: eInd.name,
-            direction,
-            outcomeIsTp: false,
-            isFailed: true,
-            eScore,
-            hScore,
-            eSignal: eInd.signal,
-            hSignal: hInd.signal,
-            eNote: eInd.note,
-            regime: entryAudit.regime,
-            chop14: entryAudit.chop14,
-            hurstH: entryAudit.hurstH
-          }),
-          note: eInd.note
-        });
-      } else if (alignedAtEntry <= -0.1 || (eInd.signal !== hInd.signal && hScore * tradeSign <= -0.15) || isVetoFlag) {
-        succeededIndicators.push({
-          indicatorId: eInd.id,
-          name: eInd.name,
-          cluster: eInd.cluster,
-          category,
-          entryScore: Number(eScore.toFixed(4)),
-          hitScore: Number(hScore.toFixed(4)),
-          entrySignal: eInd.signal,
-          hitSignal: hInd.signal,
-          deltaScore: Number((hScore - eScore).toFixed(4)),
-          explanation: buildIndicatorAuditExplanation({
-            indicatorId: eInd.id,
-            name: eInd.name,
-            direction,
-            outcomeIsTp: false,
-            isFailed: false,
-            eScore,
-            hScore,
-            eSignal: eInd.signal,
-            hSignal: hInd.signal,
-            eNote: eInd.note,
-            regime: entryAudit.regime,
-            chop14: entryAudit.chop14,
-            hurstH: entryAudit.hurstH
-          }),
-          note: eInd.note
-        });
-      }
+      neutralIndicators.push(item);
     }
   }
 
   failedIndicators.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
   succeededIndicators.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
-  return { failedIndicators, succeededIndicators };
+  neutralIndicators.sort((a, b) => {
+    const aAvail = a.entrySignal === 'DATA_UNAVAILABLE' ? 1 : 0;
+    const bAvail = b.entrySignal === 'DATA_UNAVAILABLE' ? 1 : 0;
+    if (aAvail !== bAvail) return aAvail - bAvail;
+    return Math.abs(b.entryScore) - Math.abs(a.entryScore);
+  });
+
+  return { failedIndicators, succeededIndicators, neutralIndicators, allIndicators };
 }
 
 export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMortemResult {
@@ -2948,7 +3076,7 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
   }
 
   misleadingAtEntry.sort((a, b) => Math.abs(b.entryScore) - Math.abs(a.entryScore));
-  const { failedIndicators, succeededIndicators } = buildAuditBreakdownFromResults({
+  const { failedIndicators, succeededIndicators, neutralIndicators, allIndicators } = buildAuditBreakdownFromResults({
     direction: input.direction,
     outcome: input.outcome,
     entryAudit,
@@ -2969,6 +3097,8 @@ export function postMortemAll65(input: QuantPostMortemAuditInput): QuantPostMort
     misleadingAtEntry: misleadingAtEntry.slice(0, 10),
     failedIndicators,
     succeededIndicators,
+    neutralIndicators,
+    allIndicators,
     flippedAtHit,
     unmitigatedOrderBlocksAtHit: hitAudit.unmitigatedOrderBlocks,
     unmitigatedFvgsAtHit: hitAudit.unmitigatedFvgs
