@@ -1,24 +1,30 @@
 {
   "version": 1,
-  "lastRunAt": "2026-12-19T23:20:29.085Z",
+  "lastRunAt": "2026-12-20T02:02:00.462Z",
   "lastScanSummary": {
     "scannedPairs": 50,
-    "activeSignalsCount": 6,
+    "activeSignalsCount": 7,
     "maxActiveSignalsCap": 10,
-    "newSignalsGenerated": 0,
+    "newSignalsGenerated": 1,
     "tpHitsThisRun": 0,
-    "slHitsThisRun": 2,
+    "slHitsThisRun": 0,
     "btcMacroFilter": {
-      "btcClose": 47115.41,
-      "btcEma50": 46344.692011632265,
-      "btcRsi14": 59.82227562901352,
+      "btcClose": 46938.11,
+      "btcEma50": 46414.36009921685,
+      "btcRsi14": 54.01760575907442,
       "blockAltcoinLongs": false,
-      "blockAltcoinShorts": true,
-      "biasLabel": "Bullish (Altcoin SHORT Blocked)"
+      "blockAltcoinShorts": false,
+      "biasLabel": "Bullish Aligned"
     },
     "topScores": [
       {
-        "symbol": "NEARUSDT",
+        "symbol": "XLMUSDT",
+        "direction": "SHORT",
+        "score": 87,
+        "confluence": "4/5"
+      },
+      {
+        "symbol": "ARBUSDT",
         "direction": "LONG",
         "score": 68,
         "confluence": "3/5"
@@ -30,26 +36,128 @@
         "confluence": "3/5"
       },
       {
-        "symbol": "TRXUSDT",
-        "direction": "LONG",
-        "score": 68,
-        "confluence": "3/5"
-      },
-      {
         "symbol": "BCHUSDT",
-        "direction": "LONG",
+        "direction": "SHORT",
         "score": 68,
         "confluence": "3/5"
       },
       {
-        "symbol": "BTCUSDT",
-        "direction": "LONG",
-        "score": 60,
-        "confluence": "2/5"
+        "symbol": "AVAXUSDT",
+        "direction": "SHORT",
+        "score": 62,
+        "confluence": "3/5"
       }
     ]
   },
   "activeSignals": [
+    {
+      "id": "acsb-xlmusdt-1797732120462",
+      "symbol": "XLMUSDT",
+      "pair": "XLM/USDT",
+      "direction": "SHORT",
+      "leverageNum": 20,
+      "leverageLabel": "Cross 20x",
+      "entryPrice": 0.1192,
+      "entryRange": "0.11896 - 0.11944",
+      "stopLossPrice": 0.12129803732062287,
+      "stopLossFormatted": "0.12130",
+      "stopLossDetail": "(-1.8% | -35.2% ROI)",
+      "targets": [
+        {
+          "level": 1,
+          "label": "TP1",
+          "price": 0.11762647200953286,
+          "priceFormatted": "0.11763",
+          "expectedRoiPct": 26.40147635011986,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 2,
+          "label": "TP2",
+          "price": 0.1160529440190657,
+          "priceFormatted": "0.11605",
+          "expectedRoiPct": 52.802952700239956,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 3,
+          "label": "TP3",
+          "price": 0.11500392535875427,
+          "priceFormatted": "0.11500",
+          "expectedRoiPct": 70.40393693365321,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 4,
+          "label": "TP4",
+          "price": 0.11395490669844283,
+          "priceFormatted": "0.11395",
+          "expectedRoiPct": 88.00492116706668,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 5,
+          "label": "TP5",
+          "price": 0.1129058880381314,
+          "priceFormatted": "0.11291",
+          "expectedRoiPct": 105.60590540047991,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 6,
+          "label": "TP6",
+          "price": 0.11133236004766425,
+          "priceFormatted": "0.11133",
+          "expectedRoiPct": 132.0073817505998,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 7,
+          "label": "TP7",
+          "price": 0.1097588320571971,
+          "priceFormatted": "0.10976",
+          "expectedRoiPct": 158.4088581007199,
+          "hit": false,
+          "hitAtMs": null
+        },
+        {
+          "level": 8,
+          "label": "TP8",
+          "price": 0.10766079473657424,
+          "priceFormatted": "0.10766",
+          "expectedRoiPct": 193.61082656754638,
+          "hit": false,
+          "hitAtMs": null
+        }
+      ],
+      "margin": 50,
+      "marginLabel": "$50.00 (Risk $17.60 / 1.8%)",
+      "positionSizeUsd": 1000,
+      "positionSizeLabel": "$1,000.00 (1.8% SL)",
+      "riskReward": "1:2.00",
+      "score": 87,
+      "analysisSentiment": "Bearish",
+      "reasonBreakdown": "1H/4H Confluence (4/5) | Below 1H EMA50 & EMA200 | RSI 46.4 Momentum | 1H MACD Bearish Cross",
+      "timeframe": "1H",
+      "exchange": "Binance / Bybit / OKX",
+      "createdAtMs": 1797732120462,
+      "lastCheckedAtMs": 1797732120462,
+      "highestPriceSinceSignal": 0.1192,
+      "lowestPriceSinceSignal": 0.1192,
+      "highestTpHit": 0,
+      "stoppedOut": false,
+      "stoppedOutAtMs": null,
+      "status": "MONITORING",
+      "entryTelegramSent": true,
+      "slTelegramSent": false,
+      "slFcmSent": false
+    },
     {
       "id": "acsb-trxusdt-1797074709684",
       "symbol": "TRXUSDT",
@@ -147,7 +255,7 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 0.2837,
       "lowestPriceSinceSignal": 0.2708,
       "highestTpHit": 4,
@@ -254,7 +362,7 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797701272415,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 184.7,
       "lowestPriceSinceSignal": 180.9,
       "highestTpHit": 0,
@@ -362,7 +470,7 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797644005272,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 0.0926,
       "lowestPriceSinceSignal": 0.0876,
       "highestTpHit": 1,
@@ -470,7 +578,7 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797619410838,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 0.8028,
       "lowestPriceSinceSignal": 0.7657,
       "highestTpHit": 2,
@@ -578,7 +686,7 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797619410838,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 0.04918,
       "lowestPriceSinceSignal": 0.04723,
       "highestTpHit": 1,
@@ -686,7 +794,7 @@
       "timeframe": "15m",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797722429085,
+      "lastCheckedAtMs": 1797732120462,
       "highestPriceSinceSignal": 44.28,
       "lowestPriceSinceSignal": 38.59,
       "highestTpHit": 7,
