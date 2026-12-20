@@ -314,6 +314,42 @@ export function getCalibrationMaps(state: PersistedConfluenceState): {
   return { historicalWinRates, vetoModes, weightMultipliers };
 }
 
+const FIRESTORE_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+let firestoreDisabledUntilMs = 0;
+let firestoreDisabledLogged = false;
+
+export function isFirestoreApiDisabledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown; details?: unknown };
+  const text = `${String(e.message || '')} ${String(e.details || '')}`;
+  return (
+    e.code === 7 ||
+    e.code === 'permission-denied' ||
+    /Cloud Firestore API has not been used|firestore\.googleapis\.com|SERVICE_DISABLED|PERMISSION_DENIED/i.test(
+      text
+    )
+  );
+}
+
+export function isFirestoreTemporarilyPaused(): boolean {
+  return Date.now() < firestoreDisabledUntilMs;
+}
+
+export function reportFirestoreUnavailable(source: string, err: unknown): void {
+  if (isFirestoreApiDisabledError(err)) {
+    firestoreDisabledUntilMs = Date.now() + FIRESTORE_RETRY_COOLDOWN_MS;
+    if (!firestoreDisabledLogged) {
+      firestoreDisabledLogged = true;
+      console.log(
+        `[${source}] Cloud Firestore API is disabled for project ${FIREBASE_PROJECT_ID} — using local JSON persistence fallback (retrying in 10m). Enable it at https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=${FIREBASE_PROJECT_ID}`
+      );
+    }
+    return;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  console.log(`[${source}] Firestore unavailable, using local JSON fallback: ${msg}`);
+}
+
 export class ConfluenceStateStore {
   private db: Firestore | null = null;
   private telegramToken: string;
@@ -329,27 +365,31 @@ export class ConfluenceStateStore {
     try {
       const saJson = process.env.FIREBASE_SERVICE_ACCOUNT;
       if (!saJson) {
-        console.warn('[StateStore] FIREBASE_SERVICE_ACCOUNT not set — using local JSON persistence fallback.');
+        console.log('[StateStore] FIREBASE_SERVICE_ACCOUNT not set — using local JSON persistence fallback.');
         return;
       }
       const parsed = JSON.parse(saJson);
+      if (typeof parsed.private_key === 'string' && !parsed.private_key.includes('\n')) {
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+      }
       const app =
         getApps().length > 0
           ? getApp()
           : initializeApp({
               credential: cert(parsed),
-              projectId: FIREBASE_PROJECT_ID
+              projectId: parsed.project_id || FIREBASE_PROJECT_ID
             });
       this.db = getFirestore(app);
       console.log('[StateStore] Firebase Admin Firestore connected (project: acsb-crypto-bot)');
     } catch (err) {
-      console.error('[StateStore] Failed to initialize Firebase Admin:', err);
+      const msg = err instanceof Error ? err.message : String(err);
+      console.log(`[StateStore] Firebase Admin unavailable, using local JSON fallback: ${msg}`);
       this.db = null;
     }
   }
 
   public async loadState(): Promise<PersistedConfluenceState> {
-    if (this.db) {
+    if (this.db && !isFirestoreTemporarilyPaused()) {
       try {
         const snap = await this.db.collection('acsb_multi_agent_state').doc('master').get();
         if (snap.exists) {
@@ -369,7 +409,7 @@ export class ConfluenceStateStore {
           };
         }
       } catch (err) {
-        console.warn('[StateStore] Firestore read warning:', err);
+        reportFirestoreUnavailable('StateStore', err);
       }
     }
 
@@ -408,7 +448,7 @@ export class ConfluenceStateStore {
       // Non-fatal backup write failure
     }
 
-    if (this.db) {
+    if (this.db && !isFirestoreTemporarilyPaused()) {
       try {
         await this.db
           .collection('acsb_multi_agent_state')
@@ -421,7 +461,7 @@ export class ConfluenceStateStore {
             { merge: true }
           );
       } catch (err) {
-        console.warn('[StateStore] Firestore save warning:', err);
+        reportFirestoreUnavailable('StateStore', err);
       }
     }
   }
@@ -430,7 +470,7 @@ export class ConfluenceStateStore {
     result: MasterConfluenceResult,
     multiAgent?: MultiAgentPipelineResult
   ): Promise<void> {
-    if (!this.db) return;
+    if (!this.db || isFirestoreTemporarilyPaused()) return;
     try {
       await this.db
         .collection('acsb_confluence_snapshots')
@@ -465,8 +505,8 @@ export class ConfluenceStateStore {
           },
           { merge: true }
         );
-    } catch {
-      // Non-fatal snapshot sync failure
+    } catch (err) {
+      reportFirestoreUnavailable('StateStore', err);
     }
   }
 

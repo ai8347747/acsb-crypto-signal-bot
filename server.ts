@@ -913,9 +913,8 @@ async function startServer() {
           const livePrice = priceMap.get(sym) ?? null;
           const classified = classifyTodayLiveTrade(sig as TimestampedTradeLike, livePrice);
 
-          if (classified.bucket === 'win10') win10Ids.push(sig.id);
-          else if (classified.bucket === 'loss') lossIds.push(sig.id);
-          else if (classified.bucket === 'breakeven') breakevenIds.push(sig.id);
+          if (classified.status === 'WIN_10_ROI') win10Ids.push(sig.id);
+          else if (classified.status === 'LOSS_SL') lossIds.push(sig.id);
           else pendingIds.push(sig.id);
 
           return {
@@ -924,16 +923,20 @@ async function startServer() {
             pair: sig.pair || sym,
             direction: sig.direction,
             status: sig.status,
+            lockedStatus: classified.status,
             bucket: classified.bucket,
             livePrice,
+            target10Price: classified.target10Price > 0 ? classified.target10Price : null,
             liveRoiPct: classified.liveRoiPct !== null ? Number(classified.liveRoiPct.toFixed(2)) : null,
-            displayRoiPct: Number(classified.outcome.displayRoiPct.toFixed(2)),
+            displayRoiPct: Number(
+              (classified.lockedRoiPct ?? classified.outcome.displayRoiPct).toFixed(2)
+            ),
             badgeText: classified.outcome.badgeText,
             createdAtMs: Number(sig.createdAtMs || 0),
             updatedAtMs: getSignalLatestActivityMs(sig as TimestampedTradeLike)
           };
         })
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.json({
@@ -948,7 +951,7 @@ async function startServer() {
         priceSource,
         latencyMs: Date.now() - startedAt,
         counts: {
-          totalCoins: items.length,
+          totalCoins: win10Ids.length + lossIds.length + pendingIds.length,
           uniqueSymbols: uniqueSymbols.size,
           win10: win10Ids.length,
           loss: lossIds.length,

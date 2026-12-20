@@ -14,7 +14,9 @@ import { postMortemAll65, type QuantCandleBar } from '../src/engine/quant65Engin
 import {
   ConfluenceStateStore,
   recordTradeCalibration,
-  getCalibrationMaps
+  getCalibrationMaps,
+  isFirestoreTemporarilyPaused,
+  reportFirestoreUnavailable
 } from './stateStore';
 import {
   ResilientExchangeClient,
@@ -606,14 +608,14 @@ export class AcsbScannerService {
   private async loadState(): Promise<void> {
     let loaded: Partial<ForwardTestPersistedState> | null = null;
 
-    if (this.db) {
+    if (this.db && !isFirestoreTemporarilyPaused()) {
       try {
         const snap = await this.db.collection('acsb_forward_test').doc('state').get();
         if (snap.exists) {
           loaded = snap.data() as Partial<ForwardTestPersistedState>;
         }
       } catch (err: any) {
-        console.warn('[ScannerService] Firestore load warning:', err?.message || err);
+        reportFirestoreUnavailable('ScannerService', err);
       }
     }
 
@@ -672,7 +674,7 @@ export class AcsbScannerService {
       console.warn('[ScannerService] Local state write failed:', err?.message || err);
     }
 
-    if (this.db) {
+    if (this.db && !isFirestoreTemporarilyPaused()) {
       try {
         await this.db
           .collection('acsb_forward_test')
@@ -685,7 +687,7 @@ export class AcsbScannerService {
             { merge: true }
           );
       } catch (err: any) {
-        console.warn('[ScannerService] Firestore save warning:', err?.message || err);
+        reportFirestoreUnavailable('ScannerService', err);
       }
     }
   }

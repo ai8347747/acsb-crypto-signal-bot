@@ -368,9 +368,6 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         // Prefer live WebSocket-updated context lists (exact 1:1 parity with Portfolio tab);
         // fall back to fresh backend /api/portfolio/live-summary counts on initial hydration.
         const hasContextToday = todayAllSignals.length > 0 || syncedSignals.length > 0;
-        const totalTodayCount = hasContextToday
-          ? todayAllSignals.length
-          : liveSummary?.counts.totalCoins ?? 0;
         const win10TodayCount = hasContextToday
           ? todayWin10Signals.length
           : liveSummary?.counts.win10 ?? 0;
@@ -380,6 +377,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         const pendingTodayCount = hasContextToday
           ? todayPendingSignals.length
           : liveSummary?.counts.pending ?? 0;
+        const totalTodayCount = win10TodayCount + lossTodayCount + pendingTodayCount;
         const beTodayCount = hasContextToday
           ? todayBreakevenSignals.length
           : liveSummary?.counts.breakeven ?? 0;

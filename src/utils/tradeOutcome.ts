@@ -345,13 +345,44 @@ export function formatLiveTimestamp(
   return `${datePart}, ${timePart}`;
 }
 
+export type LockedOutcomeStatus = 'WIN_10_ROI' | 'LOSS_SL' | 'PENDING';
+
 export interface TimestampedTradeLike extends TradeLike {
   createdAtMs?: number;
+  createdAt?: string | number;
+  created_at?: string | number;
+  generatedAtMs?: number;
   trackingStartedAtMs?: number;
   lastCheckedAtMs?: number;
   entryHitAt?: number;
   stoppedOutAt?: number;
   stoppedOutAtMs?: number;
+  highestPriceSinceSignal?: number;
+  lowestPriceSinceSignal?: number;
+  lockedStatus?: 'WIN_10_ROI' | 'LOSS_SL';
+  locked_status?: 'WIN_10_ROI' | 'LOSS_SL';
+  lockedAtMs?: number;
+  lockedPrice?: number;
+  lockedRoiPct?: number;
+}
+
+export function resolveSignalCreatedAtMs(trade: TimestampedTradeLike): number {
+  const candidates = [
+    trade.createdAtMs,
+    trade.generatedAtMs,
+    trade.createdAt,
+    trade.created_at
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return raw < 1e12 ? raw * 1000 : raw;
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = Date.parse(raw);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 0;
 }
 
 export function getSignalLatestActivityMs(trade: TimestampedTradeLike): number {
@@ -359,7 +390,7 @@ export function getSignalLatestActivityMs(trade: TimestampedTradeLike): number {
   const targetHits = targets.map((t) => Number(t.hitAtMs ?? t.hitAt ?? 0)).filter(Number.isFinite);
   return Math.max(
     0,
-    Number(trade.createdAtMs || 0) || 0,
+    resolveSignalCreatedAtMs(trade),
     Number(trade.trackingStartedAtMs || 0) || 0,
     Number(trade.lastCheckedAtMs || 0) || 0,
     Number(trade.entryHitAt || 0) || 0,
@@ -370,64 +401,272 @@ export function getSignalLatestActivityMs(trade: TimestampedTradeLike): number {
 }
 
 /**
- * Returns true if the signal was created OR updated within [startOfDayMs, endOfDayMs].
+ * Returns true ONLY if the signal's generation timestamp (`createdAt` / `createdAtMs`)
+ * falls strictly within [startOfDayMs, endOfDayMs] (00:00:00.000 to 23:59:59.999 BST UTC+6).
+ * Signals generated on previous days are NEVER leaked into today's counts even if updated today.
  */
 export function isSignalWithinDayBounds(
   trade: TimestampedTradeLike,
   startOfDayMs: number,
   endOfDayMs: number
 ): boolean {
-  const created = Number(trade.createdAtMs || 0);
-  if (Number.isFinite(created) && created >= startOfDayMs && created <= endOfDayMs) {
-    return true;
-  }
-  const latest = getSignalLatestActivityMs(trade);
-  return Number.isFinite(latest) && latest >= startOfDayMs && latest <= endOfDayMs;
+  const created = resolveSignalCreatedAtMs(trade);
+  return Number.isFinite(created) && created > 0 && created >= startOfDayMs && created <= endOfDayMs;
 }
 
 /**
- * Classifies a trade for Today's Live Portfolio Summary into exactly one
- * non-overlapping bucket using both realized/TP outcomes and live mark price ROI.
- *
- * - 'win10': Canonical TP >= +10% win (or closed >= +10%), OR open trade with live ROI >= +10%
- * - 'loss': Strict SL loss without >= +10% TP win, OR open trade with live ROI < 0%
- * - 'breakeven': Closed between 0% and +9.99% ROI without reaching +10%
- * - 'pending': Open/monitoring trade with live ROI between 0% and +9.99% (or awaiting price tick)
+ * Returns true ONLY if the signal's generation timestamp (`createdAt`) matches `dateKey`
+ * in `timeZone` (default `Asia/Dhaka`, BST UTC+6).
  */
-export function classifyTodayLiveTrade(
-  trade: TradeLike,
-  livePrice?: number | null
-): {
-  bucket: TradeOutcomeBucket;
+export function isSignalCreatedOnDateKey(
+  trade: TimestampedTradeLike,
+  dateKey: string,
+  timeZone: string = DEFAULT_PORTFOLIO_TIMEZONE
+): boolean {
+  const created = resolveSignalCreatedAtMs(trade);
+  if (!Number.isFinite(created) || created <= 0) return false;
+  return getTimezoneDateKey(created, timeZone) === dateKey;
+}
+
+/**
+ * Exact leverage-based 10% ROI target price formula:
+ * - Required price movement (%) = 0.10 / leverage
+ * - LONG:  entryPrice * (1 + 0.10 / leverage)
+ * - SHORT: entryPrice * (1 - 0.10 / leverage)
+ */
+export function computeTenPercentTargetPrice(
+  direction: 'LONG' | 'SHORT',
+  entryPrice: number,
+  leverageNum: number = 1
+): number {
+  const ep = Number(entryPrice);
+  const lev = Number.isFinite(leverageNum) && leverageNum > 0 ? Number(leverageNum) : 1;
+  if (!Number.isFinite(ep) || ep <= 0) return 0;
+  const moveFraction = 0.1 / lev;
+  return direction === 'LONG' ? ep * (1 + moveFraction) : ep * (1 - moveFraction);
+}
+
+export interface LockedOutcomeEvaluation {
+  status: LockedOutcomeStatus;
+  bucket: 'win10' | 'loss' | 'pending';
+  target10Price: number;
   liveRoiPct: number | null;
+  lockedAtMs?: number;
+  lockedPrice?: number;
+  lockedRoiPct?: number;
+  justLocked: boolean;
   outcome: TradeOutcomeClassification;
-} {
+}
+
+/**
+ * Strict, permanent-lock evaluator for Today's Portfolio Summary (4 cards:
+ * TOTAL COINS = 10%+ ROI + LOSS COINS + PENDING).
+ *
+ * Precedence:
+ * 1) Already-locked status (`WIN_10_ROI` or `LOSS_SL`) is immutable — price reversals NEVER flip it.
+ * 2) Previously achieved TP hit with ROI >= +10.0% locks as `WIN_10_ROI`.
+ * 3) Live/tracked price crossing exact leverage-based 10% ROI target price before SL locks `WIN_10_ROI`.
+ * 4) SL hit (raw `stoppedOut` or live/tracked price reaching `stopLossPrice`) before 10% ROI locks `LOSS_SL`.
+ * 5) Otherwise remains `PENDING` (even if floating ROI is temporarily negative or between 0% and +9.99%).
+ */
+export function evaluateLockedTenPercentOutcome(
+  trade: TimestampedTradeLike,
+  livePrice?: number | null,
+  nowMs: number = Date.now()
+): LockedOutcomeEvaluation {
   const outcome = classifyTradeOutcome(trade);
+  const lev = Number.isFinite(trade.leverageNum) && Number(trade.leverageNum) > 0 ? Number(trade.leverageNum) : 1;
+  const target10Price = computeTenPercentTargetPrice(trade.direction, trade.entryPrice, lev);
   const validLive = Number.isFinite(livePrice) && Number(livePrice) > 0 ? Number(livePrice) : null;
   const liveRoiPct =
     validLive !== null
-      ? computeOutcomeRoiPct(trade.direction, trade.entryPrice, validLive, trade.leverageNum || 1)
+      ? computeOutcomeRoiPct(trade.direction, trade.entryPrice, validLive, lev)
       : null;
 
+  // 1. Existing permanent lock is strictly immutable
+  const existingLock = trade.lockedStatus ?? trade.locked_status;
+  if (existingLock === 'WIN_10_ROI') {
+    return {
+      status: 'WIN_10_ROI',
+      bucket: 'win10',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: trade.lockedAtMs,
+      lockedPrice: trade.lockedPrice ?? (target10Price || undefined),
+      lockedRoiPct: trade.lockedRoiPct ?? Math.max(TEN_PERCENT_ROI_THRESHOLD, outcome.displayRoiPct || TEN_PERCENT_ROI_THRESHOLD),
+      justLocked: false,
+      outcome
+    };
+  }
+  if (existingLock === 'LOSS_SL') {
+    const slFallback = -Math.abs(computeOutcomeRoiPct(trade.direction, trade.entryPrice, trade.stopLossPrice, lev));
+    return {
+      status: 'LOSS_SL',
+      bucket: 'loss',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: trade.lockedAtMs,
+      lockedPrice: trade.lockedPrice ?? (trade.stopLossPrice || undefined),
+      lockedRoiPct: trade.lockedRoiPct ?? (Number.isFinite(trade.stoppedOutRoiPct) ? Number(trade.stoppedOutRoiPct) : slFallback),
+      justLocked: false,
+      outcome
+    };
+  }
+
+  // 2. Canonical TP >= +10% win achieved before SL -> permanently lock WIN_10_ROI
   if (outcome.isTenPercentWin) {
-    return { bucket: 'win10', liveRoiPct, outcome };
-  }
-  if (outcome.isStrictLoss) {
-    return { bucket: 'loss', liveRoiPct, outcome };
-  }
-  if (outcome.isBreakevenSmall) {
-    return { bucket: 'breakeven', liveRoiPct, outcome };
-  }
-
-  // Open / monitoring trade: classify dynamically by real-time mark ROI vs entry price
-  if (liveRoiPct !== null) {
-    if (liveRoiPct >= TEN_PERCENT_ROI_THRESHOLD) {
-      return { bucket: 'win10', liveRoiPct, outcome };
-    }
-    if (liveRoiPct < 0) {
-      return { bucket: 'loss', liveRoiPct, outcome };
-    }
+    return {
+      status: 'WIN_10_ROI',
+      bucket: 'win10',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: outcome.bestTpHit?.hitAt || nowMs,
+      lockedPrice: outcome.bestTpHit?.price || target10Price,
+      lockedRoiPct: Math.max(TEN_PERCENT_ROI_THRESHOLD, outcome.displayRoiPct),
+      justLocked: true,
+      outcome
+    };
   }
 
-  return { bucket: 'pending', liveRoiPct, outcome };
+  const isLong = trade.direction === 'LONG';
+  const entry = Number(trade.entryPrice || 0);
+  const sl = Number(trade.stopLossPrice || 0);
+
+  // Use recorded post-signal extremes (if available) plus live mark price
+  const hasHigh = Number.isFinite(trade.highestPriceSinceSignal) && Number(trade.highestPriceSinceSignal) > 0;
+  const hasLow = Number.isFinite(trade.lowestPriceSinceSignal) && Number(trade.lowestPriceSinceSignal) > 0;
+  const highRef = Math.max(hasHigh ? Number(trade.highestPriceSinceSignal) : 0, validLive ?? 0);
+  const lowRef =
+    hasLow && validLive !== null
+      ? Math.min(Number(trade.lowestPriceSinceSignal), validLive)
+      : hasLow
+      ? Number(trade.lowestPriceSinceSignal)
+      : validLive ?? 0;
+
+  // 3. Explicit raw Stop Loss hit (without prior 10%+ TP win)
+  const rawSlHit = isTradeStoppedOutRaw(trade);
+  const hitWin10ByPrice =
+    entry > 0 &&
+    target10Price > 0 &&
+    (isLong
+      ? highRef >= target10Price
+      : lowRef > 0 && lowRef <= target10Price);
+  const hitSlByPrice =
+    entry > 0 &&
+    sl > 0 &&
+    (isLong
+      ? lowRef > 0 && lowRef <= sl
+      : highRef >= sl);
+
+  // If raw stopped out AND didn't previously record a 10% TP win -> LOSS_SL
+  if (rawSlHit) {
+    const slRoi = Number.isFinite(trade.stoppedOutRoiPct)
+      ? Number(trade.stoppedOutRoiPct)
+      : -Math.abs(computeOutcomeRoiPct(trade.direction, entry, sl, lev));
+    return {
+      status: 'LOSS_SL',
+      bucket: 'loss',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: trade.stoppedOutAt || trade.stoppedOutAtMs || nowMs,
+      lockedPrice: sl,
+      lockedRoiPct: slRoi,
+      justLocked: true,
+      outcome
+    };
+  }
+
+  // Live/extreme check: when only one threshold is crossed, lock it deterministically.
+  // If both extremes were hit without chronological timestamp data, treat SL conservatively.
+  if (hitSlByPrice && !hitWin10ByPrice) {
+    const slRoi = -Math.abs(computeOutcomeRoiPct(trade.direction, entry, sl, lev));
+    return {
+      status: 'LOSS_SL',
+      bucket: 'loss',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: nowMs,
+      lockedPrice: sl,
+      lockedRoiPct: slRoi,
+      justLocked: true,
+      outcome
+    };
+  }
+  if (hitWin10ByPrice && !hitSlByPrice) {
+    const winPrice = validLive !== null && (isLong ? validLive >= target10Price : validLive <= target10Price)
+      ? validLive
+      : target10Price;
+    const winRoi = Math.max(
+      TEN_PERCENT_ROI_THRESHOLD,
+      computeOutcomeRoiPct(trade.direction, entry, winPrice, lev)
+    );
+    return {
+      status: 'WIN_10_ROI',
+      bucket: 'win10',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: nowMs,
+      lockedPrice: target10Price,
+      lockedRoiPct: winRoi,
+      justLocked: true,
+      outcome
+    };
+  }
+  if (hitSlByPrice && hitWin10ByPrice) {
+    const slRoi = -Math.abs(computeOutcomeRoiPct(trade.direction, entry, sl, lev));
+    return {
+      status: 'LOSS_SL',
+      bucket: 'loss',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: nowMs,
+      lockedPrice: sl,
+      lockedRoiPct: slRoi,
+      justLocked: true,
+      outcome
+    };
+  }
+
+  // 4. Strictly PENDING until either exact 10% ROI target or Stop Loss is hit
+  return {
+    status: 'PENDING',
+    bucket: 'pending',
+    target10Price,
+    liveRoiPct,
+    justLocked: false,
+    outcome
+  };
+}
+
+/**
+ * Classifies a trade for Today's Live Portfolio Summary into strictly one of 3
+ * non-overlapping buckets matching the 4 Home cards:
+ *   TOTAL COINS = 10%+ ROI ('win10') + LOSS COINS ('loss') + PENDING ('pending')
+ */
+export function classifyTodayLiveTrade(
+  trade: TimestampedTradeLike,
+  livePrice?: number | null
+): {
+  bucket: TradeOutcomeBucket;
+  status: LockedOutcomeStatus;
+  liveRoiPct: number | null;
+  target10Price: number;
+  outcome: TradeOutcomeClassification;
+  justLocked: boolean;
+  lockedPrice?: number;
+  lockedRoiPct?: number;
+  lockedAtMs?: number;
+} {
+  const evalResult = evaluateLockedTenPercentOutcome(trade, livePrice);
+  return {
+    bucket: evalResult.bucket,
+    status: evalResult.status,
+    liveRoiPct: evalResult.liveRoiPct,
+    target10Price: evalResult.target10Price,
+    outcome: evalResult.outcome,
+    justLocked: evalResult.justLocked,
+    lockedPrice: evalResult.lockedPrice,
+    lockedRoiPct: evalResult.lockedRoiPct,
+    lockedAtMs: evalResult.lockedAtMs
+  };
 }

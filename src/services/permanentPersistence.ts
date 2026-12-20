@@ -339,6 +339,10 @@ export async function persistTradePortfolio(
     riskReward?: string;
     reasonBreakdown?: string;
     createdAtMs?: number;
+    lockedStatus?: 'WIN_10_ROI' | 'LOSS_SL';
+    lockedAtMs?: number;
+    lockedPrice?: number;
+    lockedRoiPct?: number;
     targets?: Array<{
       level: number;
       label?: string;
@@ -355,7 +359,7 @@ export async function persistTradePortfolio(
   if (!trade || !trade.id || !trade.symbol) return false;
 
   const outcome = classifyTradeOutcome(trade);
-  const dedupSignature = `${trade.status || ''}|${trade.highestTpHit || 0}|${trade.stoppedOut ? 1 : 0}|${trade.isClosedHistory ? 1 : 0}|${outcome.bucket}|${Math.round(outcome.displayRoiPct * 10)}`;
+  const dedupSignature = `${trade.status || ''}|${trade.lockedStatus || ''}|${trade.highestTpHit || 0}|${trade.stoppedOut ? 1 : 0}|${trade.isClosedHistory ? 1 : 0}|${outcome.bucket}|${Math.round(outcome.displayRoiPct * 10)}`;
   if (writtenTradeSignatures.get(trade.id) === dedupSignature) {
     return false;
   }
@@ -381,10 +385,15 @@ export async function persistTradePortfolio(
     highestTpHit: trade.highestTpHit ?? 0,
     stoppedOut: Boolean(trade.stoppedOut),
     stoppedOutRoiPct: trade.stoppedOutRoiPct ?? null,
+    locked_status: trade.lockedStatus ?? null,
+    lockedStatus: trade.lockedStatus ?? null,
+    lockedAtMs: trade.lockedAtMs ?? null,
+    lockedPrice: trade.lockedPrice ?? null,
+    lockedRoiPct: trade.lockedRoiPct ?? null,
     status: trade.isClosedHistory ? 'CLOSED' : trade.status || 'MONITORING',
     raw_status: trade.status || 'MONITORING',
     outcome_bucket: outcome.bucket,
-    is_ten_percent_win: outcome.isTenPercentWin,
+    is_ten_percent_win: trade.lockedStatus === 'WIN_10_ROI' || outcome.isTenPercentWin,
     display_roi_pct: outcome.displayRoiPct,
     badge_text: outcome.badgeText,
     isClosedHistory: Boolean(trade.isClosedHistory),
