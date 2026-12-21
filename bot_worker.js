@@ -57,7 +57,11 @@ const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'acsb-crypto-bot'
 const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const DEFAULT_LEVERAGE = Math.max(1, Number(process.env.DEFAULT_LEVERAGE || 10));
-const LOOP_INTERVAL_MS = Math.max(60_000, Number(process.env.SCAN_INTERVAL_MS || 300_000));
+const LOOP_INTERVAL_MS = 15_000;
+const MAX_RUNTIME_MS = Math.max(60_000, Number(process.env.MAX_RUNTIME_MS || 5 * 60 * 60 * 1000));
+const EXCHANGE_INFO_CACHE_TTL_MS = 30 * 60 * 1000;
+const SCAN_BATCH_SIZE = Math.max(1, Math.min(8, Number(process.env.SCAN_BATCH_SIZE || 4)));
+const SCAN_BATCH_DELAY_MS = Math.max(100, Number(process.env.SCAN_BATCH_DELAY_MS || 350));
 const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 12));
 
 const DEFAULT_SYMBOLS = [
@@ -77,18 +81,77 @@ const COL_TRADES = 'trades_portfolio';
 const COL_SETTINGS = 'indicator_settings';
 const COL_POSTMORTEM = 'postmortem_logs';
 
-function parseSymbols() {
-  const raw = (process.env.SCAN_SYMBOLS || '').trim();
-  if (!raw || raw.toUpperCase() === 'ALL') {
-    const cap = Math.max(5, Math.min(40, Number(process.env.MAX_SCAN_SYMBOLS || 15)));
-    return DEFAULT_SYMBOLS.slice(0, cap);
+let cachedUniverseSymbols = [];
+let cachedUniverseAtMs = 0;
+let rateLimitPauseUntilMs = 0;
+let stopRequested = false;
+
+async function fetchAllActiveFuturesPairs() {
+  const now = Date.now();
+  if (cachedUniverseSymbols.length > 0 && now - cachedUniverseAtMs < EXCHANGE_INFO_CACHE_TTL_MS) {
+    return cachedUniverseSymbols;
   }
-  const list = raw
-    .split(',')
-    .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
-    .filter(Boolean)
-    .map((s) => (s.endsWith('USDT') ? s : `${s}USDT`));
-  return list.length > 0 ? Array.from(new Set(list)) : DEFAULT_SYMBOLS;
+
+  // Primary: ALL active USDT perpetual futures pairs from Binance Futures
+  const fapiInfo = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/exchangeInfo', 10000);
+  if (Array.isArray(fapiInfo?.symbols) && fapiInfo.symbols.length > 0) {
+    const pairs = fapiInfo.symbols
+      .filter(
+        (s) =>
+          s &&
+          s.status === 'TRADING' &&
+          s.contractType === 'PERPETUAL' &&
+          s.quoteAsset === 'USDT' &&
+          typeof s.symbol === 'string' &&
+          /^[A-Z0-9]+USDT$/.test(s.symbol)
+      )
+      .map((s) => s.symbol);
+    if (pairs.length > 0) {
+      cachedUniverseSymbols = Array.from(new Set(pairs)).sort();
+      cachedUniverseAtMs = now;
+      console.log(`[Worker] Discovered ${cachedUniverseSymbols.length} active USDT perpetual futures pairs.`);
+      return cachedUniverseSymbols;
+    }
+  }
+
+  // Fallback: Binance Spot / Vision USDT trading pairs
+  for (const host of ['https://api.binance.com', 'https://data-api.binance.vision']) {
+    const info = await fetchJsonWithTimeout(`${host}/api/v3/exchangeInfo`, 10000);
+    if (Array.isArray(info?.symbols) && info.symbols.length > 0) {
+      const pairs = info.symbols
+        .filter(
+          (s) =>
+            s &&
+            s.status === 'TRADING' &&
+            s.quoteAsset === 'USDT' &&
+            s.isSpotTradingAllowed !== false &&
+            typeof s.symbol === 'string' &&
+            /^[A-Z0-9]+USDT$/.test(s.symbol)
+        )
+        .map((s) => s.symbol);
+      if (pairs.length > 0) {
+        cachedUniverseSymbols = Array.from(new Set(pairs)).sort();
+        cachedUniverseAtMs = now;
+        console.log(`[Worker] Futures exchangeInfo unavailable — loaded ${cachedUniverseSymbols.length} active USDT pairs via ${host}.`);
+        return cachedUniverseSymbols;
+      }
+    }
+  }
+
+  return cachedUniverseSymbols.length > 0 ? cachedUniverseSymbols : DEFAULT_SYMBOLS;
+}
+
+async function resolveScanSymbols() {
+  const raw = (process.env.SCAN_SYMBOLS || '').trim();
+  if (raw && raw.toUpperCase() !== 'ALL') {
+    const list = raw
+      .split(',')
+      .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+      .filter(Boolean)
+      .map((s) => (s.endsWith('USDT') ? s : `${s}USDT`));
+    if (list.length > 0) return Array.from(new Set(list));
+  }
+  return fetchAllActiveFuturesPairs();
 }
 
 function formatPair(symbol) {
@@ -209,6 +272,10 @@ function initFirebaseAdmin() {
 // ---------------------------------------------------------------------------
 
 async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
+  const waitMs = rateLimitPauseUntilMs - Date.now();
+  if (waitMs > 0) {
+    await sleep(Math.min(waitMs, 60_000));
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -216,6 +283,18 @@ async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
       signal: controller.signal,
       headers: { Accept: 'application/json' }
     });
+    if (res.status === 429 || res.status === 418) {
+      const retryAfterSec = Number(res.headers.get('retry-after') || 0);
+      const backoffMs =
+        retryAfterSec > 0
+          ? retryAfterSec * 1000
+          : res.status === 418
+          ? 120_000
+          : 20_000;
+      rateLimitPauseUntilMs = Math.max(rateLimitPauseUntilMs, Date.now() + backoffMs);
+      console.warn(`[Worker] Exchange rate limit HTTP ${res.status} — backing off ${Math.round(backoffMs / 1000)}s`);
+      return null;
+    }
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -333,13 +412,13 @@ async function sendTelegram(html, options = {}) {
 // Core Single Scan Cycle
 // ---------------------------------------------------------------------------
 
-async function runSingleScanCycle(db, bridge) {
+async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
   const startedAt = Date.now();
-  const symbols = parseSymbols();
+  const symbols = await resolveScanSymbols();
   const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
   const appBaseUrl = getAppBaseUrl();
   console.log(
-    `[Worker] Starting scan cycle | Symbols=${symbols.length} | TF=${ENTRY_TIMEFRAME} | AppURL=${appBaseUrl} | Firestore=${db ? 'CONNECTED' : 'LOCAL_JSONL'}`
+    `[Worker] Starting scan cycle | Symbols=${symbols.length} | Batch=${SCAN_BATCH_SIZE} | TF=${ENTRY_TIMEFRAME} | AppURL=${appBaseUrl} | Firestore=${db ? 'CONNECTED' : 'LOCAL_JSONL'}`
   );
 
   // 1. Load cooldown dedup keys & active open trades from Firestore
@@ -613,9 +692,16 @@ async function runSingleScanCycle(db, bridge) {
     }
   }
 
-  // 4. Evaluate each symbol via super_ten_engine.py (OHLCV + MTF 1H/4H + BTC + L2 orderbook)
+  // 4. Evaluate ALL symbols in small rate-limit-safe batches via super_ten_engine.py
   const cooldownUpdates = {};
-  for (const symbol of symbols) {
+  for (let i = 0; i < symbols.length; i += SCAN_BATCH_SIZE) {
+    if (stopRequested || (!SINGLE_RUN && Date.now() - runStartedAtMs >= MAX_RUNTIME_MS)) {
+      console.log(`[Worker] Shutdown window reached during scan (${i}/${symbols.length} scanned) — exiting cycle cleanly.`);
+      break;
+    }
+
+    const batch = symbols.slice(i, i + SCAN_BATCH_SIZE);
+    await Promise.all(batch.map(async (symbol) => {
     try {
       const [candlesPrimary, candles1h, candles4h, orderbook] = await Promise.all([
         fetchKlines(symbol, ENTRY_TIMEFRAME, 160),
@@ -623,7 +709,7 @@ async function runSingleScanCycle(db, bridge) {
         fetchKlines(symbol, '4h', 120),
         fetchOrderbookL2(symbol, 20)
       ]);
-      if (candlesPrimary.length < 40) continue;
+      if (candlesPrimary.length < 40) return;
 
       const latestCandle = candlesPrimary[candlesPrimary.length - 1];
       const candleTime = Number(latestCandle.openTime || startedAt);
@@ -643,7 +729,7 @@ async function runSingleScanCycle(db, bridge) {
         8000
       );
 
-      if (!superTen || !superTen.master) continue;
+      if (!superTen || !superTen.master) return;
       snapshotsRecorded += 1;
 
       // Capture dynamic weights emitted by super_ten_engine.py
@@ -698,10 +784,10 @@ async function runSingleScanCycle(db, bridge) {
         Number(superTen.risk.entry || latestCandle.close) > 0 &&
         Number(superTen.risk.stop_loss || 0) > 0;
 
-      if (!isActionable) continue;
-      if (cooldownMap[dedupKey]) continue;
-      if (activeSymbols.has(symbol)) continue;
-      if (activeTrades.length >= MAX_ACTIVE_TRADES) continue;
+      if (!isActionable) return;
+      if (cooldownMap[dedupKey]) return;
+      if (activeSymbols.has(symbol)) return;
+      if (activeTrades.length >= MAX_ACTIVE_TRADES) return;
 
       const entryPrice = Number(superTen.risk.entry || latestCandle.close);
       const stopLossPrice = Number(superTen.risk.stop_loss);
@@ -814,6 +900,11 @@ async function runSingleScanCycle(db, bridge) {
     } catch (err) {
       console.warn(`[Worker] Error processing ${symbol}:`, err?.message || err);
     }
+    }));
+
+    if (i + SCAN_BATCH_SIZE < symbols.length) {
+      await sleep(SCAN_BATCH_DELAY_MS);
+    }
   }
 
   // 5. Persist updated cooldown keys & SUPER TEN dynamic weights (append-only snapshot + latest)
@@ -848,29 +939,57 @@ async function runSingleScanCycle(db, bridge) {
 }
 
 async function main() {
+  const runStartedAtMs = Date.now();
   const db = initFirebaseAdmin();
   const bridge = new SuperTenBridge({ autoStart: false });
 
+  const handleShutdownSignal = (sig) => {
+    console.log(`[Worker] Received ${sig} — finishing current step and exiting cleanly.`);
+    stopRequested = true;
+  };
+  process.on('SIGINT', handleShutdownSignal);
+  process.on('SIGTERM', handleShutdownSignal);
+
   try {
     if (SINGLE_RUN) {
-      await runSingleScanCycle(db, bridge);
+      await runSingleScanCycle(db, bridge, runStartedAtMs);
       return;
     }
 
-    // Optional continuous mode when invoked without --single-run
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      await runSingleScanCycle(db, bridge);
-      await sleep(LOOP_INTERVAL_MS);
+    console.log(
+      `[Worker] Starting continuous full-market loop | Pause=15s | MaxRuntime=${Math.round(MAX_RUNTIME_MS / 60000)}m`
+    );
+
+    let cycle = 0;
+    while (!stopRequested && Date.now() - runStartedAtMs < MAX_RUNTIME_MS) {
+      cycle += 1;
+      try {
+        await runSingleScanCycle(db, bridge, runStartedAtMs);
+      } catch (err) {
+        console.warn(`[Worker] Cycle #${cycle} error (continuing loop):`, err?.message || err);
+      }
+
+      if (stopRequested || Date.now() - runStartedAtMs >= MAX_RUNTIME_MS) {
+        break;
+      }
+
+      console.log(`[Worker] Cycle #${cycle} complete — pausing 15s before next full scan...`);
+      await new Promise((r) => setTimeout(r, 15000));
     }
+
+    console.log(
+      `[Worker] Clean shutdown after ${cycle} cycles (${Math.round((Date.now() - runStartedAtMs) / 60000)}m elapsed).`
+    );
   } finally {
+    process.removeListener('SIGINT', handleShutdownSignal);
+    process.removeListener('SIGTERM', handleShutdownSignal);
     bridge.close();
   }
 }
 
 main()
   .then(() => {
-    if (SINGLE_RUN) process.exit(0);
+    process.exit(0);
   })
   .catch((err) => {
     console.error('[Worker] Fatal error:', err?.message || err);

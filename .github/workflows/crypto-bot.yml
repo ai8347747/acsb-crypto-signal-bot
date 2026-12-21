@@ -2,7 +2,7 @@ name: ACSB 24/7 Crypto Signal Bot
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '0 */5 * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 jobs:
   scan-and-alert:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 330
 
     steps:
       - name: Checkout repository
@@ -28,18 +28,27 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund --omit=dev --legacy-peer-deps
 
-      - name: Run ACSB Binance scanner & FCM/Telegram alert worker
+      - name: Run continuous ACSB full-market worker (5h cycle, 15s pause)
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
-        run: npm run bot
+          SCAN_SYMBOLS: 'ALL'
+          SCAN_TIMEFRAME: '15m'
+          MAX_RUNTIME_MS: '18000000'
+        run: node bot_worker.js
 
       - name: Commit updated signal state
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
