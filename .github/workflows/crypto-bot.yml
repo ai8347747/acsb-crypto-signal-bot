@@ -15,35 +15,44 @@ concurrency:
 jobs:
   scan-and-alert:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Install dependencies
-        run: npm install --omit=dev --legacy-peer-deps
+        run: npm install --no-audit --no-fund --omit=dev --legacy-peer-deps
 
       - name: Run ACSB Binance scanner & FCM/Telegram alert worker
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
         run: npm run bot
 
       - name: Commit updated signal state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ ! -f data/signals-state.json ]; then
+            echo "data/signals-state.json not found — skipping commit"
+            exit 0
+          fi
           git add data/signals-state.json
           if git diff --staged --quiet; then
             echo "No changes in data/signals-state.json"
             exit 0
           fi
           git commit -m "chore(bot): update signals state [skip ci]"
-          git pull --rebase
-          git push
+          BRANCH="${GITHUB_REF_NAME:-main}"
+          git pull --rebase --autostash origin "$BRANCH"
+          git push origin "HEAD:$BRANCH"

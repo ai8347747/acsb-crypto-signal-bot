@@ -131,6 +131,44 @@ function sleep(ms) {
 // Firebase Admin SDK initialization (via FIREBASE_SERVICE_ACCOUNT JSON secret)
 // ---------------------------------------------------------------------------
 
+let firestoreUnavailableInRun = false;
+let firestoreWarningPrinted = false;
+
+function isFirestoreDisabledError(err) {
+  const code = err?.code;
+  const text = `${String(err?.message || '')} ${String(err?.details || '')}`;
+  return (
+    code === 7 ||
+    code === 'permission-denied' ||
+    /Cloud Firestore API has not been used|firestore\.googleapis\.com|SERVICE_DISABLED|PERMISSION_DENIED/i.test(text)
+  );
+}
+
+function handleWorkerFirestoreError(context, err) {
+  if (isFirestoreDisabledError(err)) {
+    firestoreUnavailableInRun = true;
+    if (!firestoreWarningPrinted) {
+      firestoreWarningPrinted = true;
+      console.warn(
+        `[Worker] Cloud Firestore API disabled or denied on ${FIREBASE_PROJECT_ID} — continuing with local JSONL & Telegram. Enable at https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=${FIREBASE_PROJECT_ID}`
+      );
+    }
+    return;
+  }
+  console.warn(`[Worker] Firestore ${context} warning:`, err?.message || err);
+}
+
+async function safeFirestoreSet(db, collectionName, docId, payload) {
+  if (!db || firestoreUnavailableInRun) return false;
+  try {
+    await db.collection(collectionName).doc(docId).set(payload, { merge: true });
+    return true;
+  } catch (err) {
+    handleWorkerFirestoreError(`write ${collectionName}/${docId}`, err);
+    return false;
+  }
+}
+
 function initFirebaseAdmin() {
   try {
     if (getApps().length > 0) {
@@ -307,7 +345,7 @@ async function runSingleScanCycle(db, bridge) {
   // 1. Load cooldown dedup keys & active open trades from Firestore
   let cooldownMap = {};
   let activeTrades = [];
-  if (db) {
+  if (db && !firestoreUnavailableInRun) {
     try {
       const cdSnap = await db.collection(COL_SETTINGS).doc('worker_cooldowns').get();
       if (cdSnap.exists) {
@@ -315,18 +353,20 @@ async function runSingleScanCycle(db, bridge) {
         if (rawKeys && typeof rawKeys === 'object') cooldownMap = { ...rawKeys };
       }
     } catch (err) {
-      console.warn('[Worker] Failed loading cooldowns:', err?.message || err);
+      handleWorkerFirestoreError('read worker_cooldowns', err);
     }
 
-    try {
-      const activeSnap = await db
-        .collection(COL_TRADES)
-        .where('archived', '==', false)
-        .limit(60)
-        .get();
-      activeTrades = activeSnap.docs.map((d) => ({ doc_id: d.id, ...d.data() }));
-    } catch (err) {
-      console.warn('[Worker] Failed loading active trades:', err?.message || err);
+    if (!firestoreUnavailableInRun) {
+      try {
+        const activeSnap = await db
+          .collection(COL_TRADES)
+          .where('archived', '==', false)
+          .limit(60)
+          .get();
+        activeTrades = activeSnap.docs.map((d) => ({ doc_id: d.id, ...d.data() }));
+      } catch (err) {
+        handleWorkerFirestoreError('read active trades', err);
+      }
     }
   }
 
@@ -437,9 +477,7 @@ async function runSingleScanCycle(db, bridge) {
         archived: false
       };
       await appendPermanentPostMortem(pmDoc, 'WORKER_SL_POSTMORTEM');
-      if (db) {
-        await db.collection(COL_POSTMORTEM).doc(pmDoc.doc_id).set(pmDoc, { merge: true });
-      }
+      await safeFirestoreSet(db, COL_POSTMORTEM, pmDoc.doc_id, pmDoc);
 
       // Feed negative outcome back to SUPER TEN engine for dynamic weight tuning
       try {
@@ -570,9 +608,7 @@ async function runSingleScanCycle(db, bridge) {
       };
 
       await appendPermanentTrade(updatedDoc, archived ? 'WORKER_TRADE_CLOSED' : 'WORKER_TRADE_UPDATE');
-      if (db) {
-        await db.collection(COL_TRADES).doc(trade.doc_id).set(updatedDoc, { merge: true });
-      }
+      await safeFirestoreSet(db, COL_TRADES, trade.doc_id, updatedDoc);
       await sleep(200);
     }
   }
@@ -652,9 +688,7 @@ async function runSingleScanCycle(db, bridge) {
 
       // Append-only snapshot persistence for actionable or vetoed readings
       await appendPermanentSignal(signalSnapshot, `SUPER_TEN_${statusLabel}`);
-      if (db) {
-        await db.collection(COL_SIGNALS).doc(docId).set(signalSnapshot, { merge: true });
-      }
+      await safeFirestoreSet(db, COL_SIGNALS, docId, signalSnapshot);
 
       const isActionable =
         (statusLabel === 'LONG' || statusLabel === 'SHORT') &&
@@ -768,9 +802,7 @@ async function runSingleScanCycle(db, bridge) {
       };
 
       await appendPermanentTrade(tradeDoc, 'WORKER_TRADE_OPENED');
-      if (db) {
-        await db.collection(COL_TRADES).doc(docId).set(tradeDoc, { merge: true });
-      }
+      await safeFirestoreSet(db, COL_TRADES, docId, tradeDoc);
 
       cooldownMap[dedupKey] = nowIso;
       cooldownUpdates[dedupKey] = nowIso;
@@ -787,20 +819,13 @@ async function runSingleScanCycle(db, bridge) {
   // 5. Persist updated cooldown keys & SUPER TEN dynamic weights (append-only snapshot + latest)
   const nowIso = new Date().toISOString();
   const dateKey = getDateKeyDhaka(Date.now());
-  if (Object.keys(cooldownUpdates).length > 0 && db) {
-    try {
-      await db.collection(COL_SETTINGS).doc('worker_cooldowns').set(
-        {
-          doc_id: 'worker_cooldowns',
-          keys: cooldownMap,
-          updated_at: nowIso,
-          date_key: dateKey
-        },
-        { merge: true }
-      );
-    } catch (err) {
-      console.warn('[Worker] Failed saving cooldown keys:', err?.message || err);
-    }
+  if (Object.keys(cooldownUpdates).length > 0 && db && !firestoreUnavailableInRun) {
+    await safeFirestoreSet(db, COL_SETTINGS, 'worker_cooldowns', {
+      doc_id: 'worker_cooldowns',
+      keys: cooldownMap,
+      updated_at: nowIso,
+      date_key: dateKey
+    });
   }
 
   if (Object.keys(latestDynWeights).length > 0) {
@@ -814,13 +839,7 @@ async function runSingleScanCycle(db, bridge) {
       archived: false
     };
     await appendPermanentSettings(weightsPayload, 'SUPER_TEN_DYN_WEIGHTS');
-    if (db) {
-      try {
-        await db.collection(COL_SETTINGS).doc('super_ten_weights').set(weightsPayload, { merge: true });
-      } catch (err) {
-        console.warn('[Worker] Failed saving super_ten_weights:', err?.message || err);
-      }
-    }
+    await safeFirestoreSet(db, COL_SETTINGS, 'super_ten_weights', weightsPayload);
   }
 
   console.log(

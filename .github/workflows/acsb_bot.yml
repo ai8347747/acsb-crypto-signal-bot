@@ -15,7 +15,7 @@ concurrency:
 jobs:
   scan-super-ten:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 5
 
     steps:
       - name: Checkout repository
@@ -25,7 +25,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
@@ -33,7 +32,21 @@ jobs:
           python-version: '3.11'
 
       - name: Install Node.js dependencies
-        run: npm install --omit=dev --legacy-peer-deps
+        run: npm install --no-audit --no-fund --omit=dev --legacy-peer-deps
+
+      - name: Preflight runtime & secret check
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
+        run: |
+          echo "Node: $(node -v) | Python: $(python3 --version)"
+          echo "HAS_TELEGRAM_BOT_TOKEN=$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo true || echo false)"
+          echo "HAS_TELEGRAM_CHAT_ID=$([ -n "$TELEGRAM_CHAT_ID" ] && echo true || echo false)"
+          echo "HAS_FIREBASE_SERVICE_ACCOUNT=$([ -n "$FIREBASE_SERVICE_ACCOUNT" ] && echo true || echo false)"
+          echo "APP_BASE_URL=$APP_BASE_URL"
+          python3 -m py_compile super_ten_engine.py obi_engine.py
 
       - name: Run bot_worker.js (--single-run)
         env:
