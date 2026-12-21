@@ -367,7 +367,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         );
         // Prefer live WebSocket-updated context lists (exact 1:1 parity with Portfolio tab);
         // fall back to fresh backend /api/portfolio/live-summary counts on initial hydration.
-        const hasContextToday = todayAllSignals.length > 0 || syncedSignals.length > 0;
+        const hasContextToday = todayAllSignals.length > 0;
         const win10TodayCount = hasContextToday
           ? todayWin10Signals.length
           : liveSummary?.counts.win10 ?? 0;

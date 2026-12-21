@@ -20,6 +20,7 @@ export type RejectionStage =
   | 'ADX_LOW'
   | 'VOLUME_VWAP'
   | 'CONFLUENCE_LOW'
+  | 'OPPOSING_INDICATORS'
   | 'RR_LOW';
 
 export interface StrategyConfig {
@@ -29,6 +30,7 @@ export interface StrategyConfig {
   minAdx: number; // default 18
   volumeSpikeMultiplier: number; // default 1.15
   htfAlignmentMode: HtfAlignmentMode; // default 'SOFT'
+  leverage?: number; // default 20
 }
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
@@ -37,7 +39,8 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   minRiskReward: 1.6,
   minAdx: 18,
   volumeSpikeMultiplier: 1.15,
-  htfAlignmentMode: 'SOFT'
+  htfAlignmentMode: 'SOFT',
+  leverage: 20
 };
 
 export interface PillarBreakdown {
@@ -774,11 +777,56 @@ export function evaluateMultiConfluenceSignal(params: {
   const slDist = Math.max(minSlDist, Math.min(maxSlDist, rawSlDist));
   const stopLoss = isLong ? Math.max(entryPrice * 0.5, entryPrice - slDist) : entryPrice + slDist;
 
-  // Dynamic TP1 (1.15R), TP2 (max(1.85R, minRiskReward)), TP3 (3.0R)
+  // Safety Filter: Reject signal if 4 or more indicators warn against the entry direction
+  const oppHtfBias: HtfBias = isLong ? 'BEARISH' : 'BULLISH';
+  const opposingWarnings: string[] = [];
+  if (htf1h.bias === oppHtfBias) opposingWarnings.push('1H HTF');
+  if (htf4h.bias === oppHtfBias) opposingWarnings.push('4H HTF');
+  if (isLong ? livePrice < ema21 : livePrice > ema21) opposingWarnings.push('EMA21');
+  if (isLong ? stPrimary.direction === 'BEARISH' : stPrimary.direction === 'BULLISH') opposingWarnings.push('SuperTrend');
+  if (isLong ? macd.histogram < 0 : macd.histogram > 0) opposingWarnings.push('MACD');
+  if (isLong ? adxData.minusDi > adxData.plusDi : adxData.plusDi > adxData.minusDi) opposingWarnings.push('ADX DI');
+  if (isLong ? livePrice < vwap : livePrice > vwap) opposingWarnings.push('VWAP');
+  if (isLong ? rsi14 > 70 : rsi14 < 30) opposingWarnings.push('RSI Extreme');
+  if (isLong
+    ? smc.smcStructure === 'BOS_BEAR' || smc.smcStructure === 'CHOCH_BEAR'
+    : smc.smcStructure === 'BOS_BULL' || smc.smcStructure === 'CHOCH_BULL') {
+    opposingWarnings.push('SMC Structure');
+  }
+
+  const opposingIndicatorsBlocked = opposingWarnings.length >= 4;
+  if (opposingIndicatorsBlocked) {
+    blockReasons.push(`Opposing indicators veto (${opposingWarnings.length}/4+: ${opposingWarnings.join(', ')})`);
+    missingCriteria.push(`${opposingWarnings.length} opposing indicators`);
+  }
+
+  // Exact leverage-based +10% ROI TP1 with dynamic leverage cap & SL distance guard
+  const requestedLeverage =
+    Number.isFinite(cfg.leverage) && Number(cfg.leverage) > 0 ? Number(cfg.leverage) : 20;
+  const slDistancePct = entryPrice > 0 ? (Math.abs(entryPrice - stopLoss) / entryPrice) * 100 : 0;
+  const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : requestedLeverage;
+  const slDistanceBlocked =
+    slDistancePct > 10.0 || (slDistancePct > 3.5 && requestedLeverage >= 15);
+  if (slDistanceBlocked) {
+    blockReasons.push(
+      `SL distance ${slDistancePct.toFixed(2)}% too wide for ${requestedLeverage}x (max safe ${maxSafeLeverage}x)`
+    );
+    missingCriteria.push(`SL ${slDistancePct.toFixed(2)}% (max safe ${maxSafeLeverage}x)`);
+  }
+  const effectiveLeverage = Math.max(1, Math.min(requestedLeverage, maxSafeLeverage));
+  const tp1SpotMove = 0.10 / effectiveLeverage;
   const tp2Mult = Math.max(1.85, cfg.minRiskReward + 0.05);
-  const tp1 = isLong ? entryPrice + slDist * 1.15 : Math.max(entryPrice * 0.05, entryPrice - slDist * 1.15);
-  const tp2 = isLong ? entryPrice + slDist * tp2Mult : Math.max(entryPrice * 0.05, entryPrice - slDist * tp2Mult);
-  const tp3 = isLong ? entryPrice + slDist * 3.0 : Math.max(entryPrice * 0.05, entryPrice - slDist * 3.0);
+  const tp1 = isLong
+    ? entryPrice * (1 + tp1SpotMove)
+    : Math.max(entryPrice * 0.05, entryPrice * (1 - tp1SpotMove));
+  const rawTp2 = isLong ? entryPrice + slDist * tp2Mult : Math.max(entryPrice * 0.05, entryPrice - slDist * tp2Mult);
+  const rawTp3 = isLong ? entryPrice + slDist * 3.0 : Math.max(entryPrice * 0.05, entryPrice - slDist * 3.0);
+  const tp2 = isLong
+    ? Math.max(rawTp2, tp1 * 1.005)
+    : Math.max(entryPrice * 0.05, Math.min(rawTp2, tp1 * 0.995));
+  const tp3 = isLong
+    ? Math.max(rawTp3, tp2 * 1.008)
+    : Math.max(entryPrice * 0.05, Math.min(rawTp3, tp2 * 0.992));
 
   const actualRisk = Math.abs(entryPrice - stopLoss);
   const rrRatio = actualRisk > 0 ? Number((Math.abs(tp2 - entryPrice) / actualRisk).toFixed(2)) : 0;
@@ -791,13 +839,16 @@ export function evaluateMultiConfluenceSignal(params: {
   }
 
   let rejectionStage: RejectionStage = 'NONE';
-  if (htfBlocked) rejectionStage = 'HTF_MISALIGNED';
+  if (opposingIndicatorsBlocked) rejectionStage = 'OPPOSING_INDICATORS';
+  else if (htfBlocked) rejectionStage = 'HTF_MISALIGNED';
   else if (adxBlocked) rejectionStage = 'ADX_LOW';
   else if (volumeVwapBlocked) rejectionStage = 'VOLUME_VWAP';
   else if (confluenceBlocked || rsiOverboughtChase || rsiOversoldChase) rejectionStage = 'CONFLUENCE_LOW';
   else if (rrBlocked) rejectionStage = 'RR_LOW';
 
   const passed =
+    !opposingIndicatorsBlocked &&
+    !slDistanceBlocked &&
     !htfBlocked &&
     !adxBlocked &&
     !volumeVwapBlocked &&

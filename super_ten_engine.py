@@ -21,13 +21,14 @@ Plus Master Confluence & Dynamic Risk Engine:
   - 8 directional indicators weighted by dyn_weight (0.5x–3.0x; default 1.0x if <5 outcomes)
   - LONG if weighted >= +65%, >= 5/8 agree, MTF + BTC Dump Guard + RSI guard pass
   - SHORT if weighted <= -65%, >= 5/8 agree, MTF + RSI guard pass
-  - Dynamic risk levels: SL = 1.5*ATR(14), TP1 = 1:1.5 R:R, TP2 = 1:2.5 R:R
+  - Dynamic risk levels: SL = 1.5*ATR(14), TP1 = exact +10% ROI for leverage, TP2 = 1:2.5 R:R
 """
 
 from collections import deque
 from datetime import datetime, timezone
 import json
 import math
+import os
 import sys
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -1063,10 +1064,14 @@ class SuperTenEngine:
             boosted_score_pct = max(-100.0, raw_score_pct - mtf["boost_pct"])
             mtf_boost_applied = True
 
-        # Determine final signal + veto flags
-        signal = "NEUTRAL"
-        status_label = "NEUTRAL"
+        # Determine final direction + lifecycle status_label + veto flags
+        direction = "NEUTRAL"
+        status_label = "PENDING"
         veto_reasons: List[str] = []
+
+        # Safety filter: count opposing directional votes + opposing guard warnings
+        opposing_long = agree_short + (1 if btc_guard["veto_long"] else 0) + (1 if mtf["blocks_long"] else 0) + (1 if rsi["block_new_long"] else 0)
+        opposing_short = agree_long + (1 if mtf["blocks_short"] else 0) + (1 if rsi["block_new_short"] else 0)
 
         if boosted_score_pct >= 65.0 and agree_long >= 5:
             if btc_guard["veto_long"]:
@@ -1075,52 +1080,92 @@ class SuperTenEngine:
                 veto_reasons.append("MTF_BEARISH_LOCK")
             if rsi["block_new_long"]:
                 veto_reasons.append("RSI_OVERBOUGHT_72")
+            if opposing_long >= 4:
+                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_long}>=4)")
             if veto_reasons:
-                signal = "NEUTRAL"
+                direction = "NEUTRAL"
                 status_label = "VETOED"
             else:
-                signal = "LONG"
-                status_label = "LONG"
+                direction = "LONG"
+                status_label = "ACTIVE"
         elif boosted_score_pct <= -65.0 and agree_short >= 5:
             if mtf["blocks_short"]:
                 veto_reasons.append("MTF_BULLISH_LOCK")
             if rsi["block_new_short"]:
                 veto_reasons.append("RSI_OVERSOLD_28")
+            if opposing_short >= 4:
+                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_short}>=4)")
             if veto_reasons:
-                signal = "NEUTRAL"
+                direction = "NEUTRAL"
                 status_label = "VETOED"
             else:
-                signal = "SHORT"
-                status_label = "SHORT"
+                direction = "SHORT"
+                status_label = "ACTIVE"
 
-        # Dynamic Risk Engine: SL = 1.5*ATR(14), TP1 = 1:1.5 R:R, TP2 = 1:2.5 R:R
+        # Dynamic Risk Engine: SL = 1.5*ATR(14), Dynamic Leverage Cap, TP1 = exact +10% ROI for safe leverage
         atr14_series = _wilder_atr_series(bars, 14)
         atr14 = atr14_series[-1] if atr14_series else 0.0
         entry_price = bars[-1]["close"] if bars else _safe_float(obi_out.get("mid_price", 0.0))
-        risk_dir = "SHORT" if (signal == "SHORT" or (signal == "NEUTRAL" and boosted_score_pct < 0)) else "LONG"
+        risk_dir = "SHORT" if (direction == "SHORT" or (direction == "NEUTRAL" and boosted_score_pct < 0)) else "LONG"
+        try:
+            requested_leverage = float(payload.get("leverage") or os.environ.get("DEFAULT_LEVERAGE") or 10.0)
+        except (TypeError, ValueError):
+            requested_leverage = 10.0
+        if requested_leverage <= 0:
+            requested_leverage = 10.0
+
         sl_dist = 1.5 * atr14
         if entry_price > 0 and sl_dist > 0:
             if risk_dir == "LONG":
-                sl_price = entry_price - sl_dist
-                tp1_price = entry_price + 1.5 * sl_dist
-                tp2_price = entry_price + 2.5 * sl_dist
+                sl_price = max(entry_price * 0.5, entry_price - sl_dist)
             else:
                 sl_price = entry_price + sl_dist
-                tp1_price = max(0.0, entry_price - 1.5 * sl_dist)
-                tp2_price = max(0.0, entry_price - 2.5 * sl_dist)
+            sl_distance_pct = abs((sl_price - entry_price) / entry_price) * 100.0
+            max_safe_leverage = max(1, int(math.floor(80.0 / sl_distance_pct))) if sl_distance_pct > 0 else 1
+
+            # Risk Safety Guard: reject impossible high-leverage wide-SL setups
+            if direction in ("LONG", "SHORT") and (
+                sl_distance_pct > 10.0 or (sl_distance_pct > 3.5 and requested_leverage >= 15.0)
+            ):
+                veto_reasons.append(f"SL_DISTANCE_TOO_WIDE ({sl_distance_pct:.2f}% > safe limit)")
+                direction = "NEUTRAL"
+                status_label = "VETOED"
+
+            leverage = float(min(int(requested_leverage), max_safe_leverage))
+            if leverage < 1.0:
+                leverage = 1.0
+            tp1_spot_move = 0.10 / leverage
+            if risk_dir == "LONG":
+                tp1_price = entry_price * (1.0 + tp1_spot_move)
+                tp2_price = max(entry_price + 2.5 * sl_dist, tp1_price * 1.005)
+            else:
+                tp1_price = max(entry_price * 0.05, entry_price * (1.0 - tp1_spot_move))
+                tp2_price = max(entry_price * 0.05, min(entry_price - 2.5 * sl_dist, tp1_price * 0.995))
         else:
             sl_price = tp1_price = tp2_price = 0.0
+            sl_distance_pct = 0.0
+            max_safe_leverage = 1
+            leverage = 1.0
+
+        rr_tp1 = round(abs(tp1_price - entry_price) / sl_dist, 2) if sl_dist > 0 else 0.0
 
         return {
             "symbol": symbol,
+            "direction": direction,
+            "status": status_label,
+            "status_label": status_label,
             "ts": int(time.time() * 1000),
             "master": {
-                "signal": signal,
+                "signal": direction,
+                "direction": direction,
+                "status": status_label,
                 "status_label": status_label,
                 "score_pct": round(boosted_score_pct, 1),
                 "raw_score_pct": round(raw_score_pct, 1),
                 "agree_long": agree_long,
                 "agree_short": agree_short,
+                "opposing_long": opposing_long,
+                "opposing_short": opposing_short,
                 "directional_total": len(SUPER_TEN_DIRECTIONAL_IDS),
                 "mtf_boost_applied": mtf_boost_applied,
                 "veto_reasons": veto_reasons,
@@ -1129,12 +1174,15 @@ class SuperTenEngine:
             },
             "risk": {
                 "direction": risk_dir,
+                "leverage": leverage,
+                "max_safe_leverage": max_safe_leverage,
+                "sl_distance_pct": round(sl_distance_pct, 3),
                 "entry_price": round(entry_price, 8),
                 "atr14": round(atr14, 8),
                 "sl_price": round(sl_price, 8),
                 "tp1_price": round(tp1_price, 8),
                 "tp2_price": round(tp2_price, 8),
-                "rr_tp1": 1.5,
+                "rr_tp1": rr_tp1,
                 "rr_tp2": 2.5,
             },
             "indicators": indicators,
@@ -1181,7 +1229,9 @@ def main() -> None:
                 "error": str(exc),
                 "master": {
                     "signal": "NEUTRAL",
-                    "status_label": "NEUTRAL",
+                    "direction": "NEUTRAL",
+                    "status": "PENDING",
+                    "status_label": "PENDING",
                     "score_pct": 0.0,
                     "agree_long": 0,
                     "agree_short": 0,

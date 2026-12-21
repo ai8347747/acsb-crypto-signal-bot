@@ -1,22 +1,24 @@
 #!/usr/bin/env node
 /**
- * ACSB 24/7 Cloud Worker (GitHub Actions + Firebase Admin SDK + super_ten_engine.py)
+ * ACSB 24/7 Cloud Worker (GitHub Actions + Supabase PostgreSQL + super_ten_engine.py)
  *
- * Designed for stateless serverless execution via `--single-run`:
+ * Designed for continuous full-market scanning (all active USDT perpetual futures pairs,
+ * 15s pause between cycles, clean exit before GitHub Actions timeout) or `--single-run`:
+ *   node bot_worker.js
  *   node bot_worker.js --single-run
  *
- * Zero Termux, zero PM2, zero always-on browser required.
- * Strictly append-only persistence in Firestore:
- *   - signals_history      (every evaluated LONG/SHORT/NEUTRAL/VETOED signal snapshot)
- *   - trades_portfolio     (every opened, TP1/TP2/TP3, BE, and soft-closed SL trade)
- *   - indicator_settings   (deduplication cooldown keys + SUPER TEN dyn_weight snapshots)
- *   - postmortem_logs      (root-cause log entries on SL closes)
+ * Persistence in Supabase table `signals_history`:
+ *   - Intermediate scan states stay strictly in memory.
+ *   - Upserts to `signals_history` ONLY when a new actionable signal is emitted OR
+ *     an active trade's status / TP / SL / ROI / MAE / MFE / archived state changes.
+ *   - Enforces `direction` strictly as 'LONG' | 'SHORT'.
+ *   - Enforces `status` strictly as 'PENDING' | 'ACTIVE' | 'TP1 HIT' | 'TP2 HIT' | 'SL HIT' | 'CLOSED'.
+ *   - Immediately closes trade and freezes `mae_pct` / `mfe_pct` on SL hit.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { createClient } from '@supabase/supabase-js';
 import { SuperTenBridge } from './superTenBridge.js';
 import {
   appendPermanentSignal,
@@ -53,7 +55,8 @@ try {
   // .env is optional (GitHub Actions injects Secrets directly into process.env)
 }
 
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'acsb-crypto-bot';
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
+const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const DEFAULT_LEVERAGE = Math.max(1, Number(process.env.DEFAULT_LEVERAGE || 10));
@@ -76,15 +79,17 @@ const BINANCE_REST_HOSTS = [
   'https://data-api.binance.vision'
 ];
 
-const COL_SIGNALS = 'signals_history';
-const COL_TRADES = 'trades_portfolio';
-const COL_SETTINGS = 'indicator_settings';
-const COL_POSTMORTEM = 'postmortem_logs';
+const TABLE_SIGNALS_HISTORY = 'signals_history';
 
+// In-memory state preserved across loop cycles (minimizes database writes)
 let cachedUniverseSymbols = [];
 let cachedUniverseAtMs = 0;
 let rateLimitPauseUntilMs = 0;
 let stopRequested = false;
+let stateHydrated = false;
+const inMemoryCooldownMap = {};
+let inMemoryActiveTrades = [];
+const lastPersistedTradeSignatures = new Map();
 
 async function fetchAllActiveFuturesPairs() {
   const now = Date.now();
@@ -143,15 +148,20 @@ async function fetchAllActiveFuturesPairs() {
 
 async function resolveScanSymbols() {
   const raw = (process.env.SCAN_SYMBOLS || '').trim();
+  const maxCap = Number(process.env.MAX_SCAN_SYMBOLS || 0);
   if (raw && raw.toUpperCase() !== 'ALL') {
     const list = raw
       .split(',')
       .map((s) => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
       .filter(Boolean)
       .map((s) => (s.endsWith('USDT') ? s : `${s}USDT`));
-    if (list.length > 0) return Array.from(new Set(list));
+    if (list.length > 0) {
+      const unique = Array.from(new Set(list));
+      return Number.isFinite(maxCap) && maxCap > 0 ? unique.slice(0, maxCap) : unique;
+    }
   }
-  return fetchAllActiveFuturesPairs();
+  const all = await fetchAllActiveFuturesPairs();
+  return Number.isFinite(maxCap) && maxCap > 0 ? all.slice(0, maxCap) : all;
 }
 
 function formatPair(symbol) {
@@ -191,79 +201,264 @@ function sleep(ms) {
 }
 
 // ---------------------------------------------------------------------------
-// Firebase Admin SDK initialization (via FIREBASE_SERVICE_ACCOUNT JSON secret)
+// Supabase (PostgreSQL) initialization & strict signals_history helpers
 // ---------------------------------------------------------------------------
 
-let firestoreUnavailableInRun = false;
-let firestoreWarningPrinted = false;
-
-function isFirestoreDisabledError(err) {
-  const code = err?.code;
-  const text = `${String(err?.message || '')} ${String(err?.details || '')}`;
-  return (
-    code === 7 ||
-    code === 'permission-denied' ||
-    /Cloud Firestore API has not been used|firestore\.googleapis\.com|SERVICE_DISABLED|PERMISSION_DENIED/i.test(text)
-  );
+function normalizeDirection(val) {
+  const s = String(val || '').toUpperCase().trim();
+  if (s === 'LONG' || s === 'BUY') return 'LONG';
+  if (s === 'SHORT' || s === 'SELL') return 'SHORT';
+  return null;
 }
 
-function handleWorkerFirestoreError(context, err) {
-  if (isFirestoreDisabledError(err)) {
-    firestoreUnavailableInRun = true;
-    if (!firestoreWarningPrinted) {
-      firestoreWarningPrinted = true;
-      console.warn(
-        `[Worker] Cloud Firestore API disabled or denied on ${FIREBASE_PROJECT_ID} — continuing with local JSONL & Telegram. Enable at https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=${FIREBASE_PROJECT_ID}`
-      );
-    }
-    return;
+function normalizeLifecycleStatus(val, { slHit = false, highestTpHit = 0, archived = false, entryHit = false } = {}) {
+  if (slHit) return 'SL HIT';
+  if (archived) return 'CLOSED';
+  if (highestTpHit >= 2) return 'TP2 HIT';
+  if (highestTpHit === 1) return 'TP1 HIT';
+  const s = String(val || '').toUpperCase().trim();
+  if (s === 'SL HIT' || s === 'SL_HIT' || s === 'STOPPED OUT') return 'SL HIT';
+  if (s === 'CLOSED' || s === 'COMPLETED' || s === 'EXPIRED') return 'CLOSED';
+  if (s.includes('TP2') || s.includes('TP3')) return 'TP2 HIT';
+  if (s.includes('TP1')) return 'TP1 HIT';
+  if (s === 'ACTIVE' || entryHit) return 'ACTIVE';
+  return 'PENDING';
+}
+
+function initSupabaseClient() {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    console.warn('[Worker] SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set — running in local JSONL fallback mode.');
+    return null;
   }
-  console.warn(`[Worker] Firestore ${context} warning:`, err?.message || err);
+  try {
+    const client = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    });
+    console.log(`[Worker] Supabase client initialized (${SUPABASE_URL}).`);
+    return client;
+  } catch (err) {
+    console.warn('[Worker] Supabase init failed:', err?.message || err);
+    return null;
+  }
 }
 
-async function safeFirestoreSet(db, collectionName, docId, payload) {
-  if (!db || firestoreUnavailableInRun) return false;
+function buildTradeSignature(row) {
+  return [
+    row.status,
+    row.archived ? 1 : 0,
+    Number(row.sl_price || 0).toFixed(8),
+    Number(row.roi_pct || 0).toFixed(2),
+    Number(row.mae_pct || 0).toFixed(2),
+    Number(row.mfe_pct || 0).toFixed(2),
+    row.raw_data?.tp1_hit ? 1 : 0,
+    row.raw_data?.tp2_hit ? 1 : 0,
+    row.raw_data?.tp3_hit ? 1 : 0,
+    row.raw_data?.sl_hit ? 1 : 0,
+    row.raw_data?.breakevenActive ? 1 : 0
+  ].join('|');
+}
+
+function buildSignalHistoryRow(tradeDoc) {
+  const direction = normalizeDirection(tradeDoc.direction);
+  if (!direction) return null;
+
+  const targets = Array.isArray(tradeDoc.targets) ? tradeDoc.targets : [];
+  const tp1Price = Number(targets[0]?.price ?? tradeDoc.tp1_price ?? 0) || null;
+  const tp2Price = Number(targets[1]?.price ?? tradeDoc.tp2_price ?? 0) || null;
+  const tp3Price = Number(targets[2]?.price ?? tradeDoc.tp3_price ?? 0) || null;
+  const highestTpHit = Number(tradeDoc.highestTpHit || 0);
+  const slHit = Boolean(tradeDoc.stoppedOut || tradeDoc.sl_hit);
+  const archived = Boolean(tradeDoc.archived || slHit || tradeDoc.frozen);
+  const status = normalizeLifecycleStatus(tradeDoc.status, {
+    slHit,
+    highestTpHit,
+    archived,
+    entryHit: Boolean(tradeDoc.entryHit ?? true)
+  });
+
+  return {
+    id: String(tradeDoc.id || tradeDoc.doc_id),
+    symbol: String(tradeDoc.symbol || '').toUpperCase(),
+    timeframe: String(tradeDoc.timeframe || ENTRY_TIMEFRAME),
+    direction,
+    status,
+    date_key: String(tradeDoc.date_key || getDateKeyDhaka(Date.now())),
+    entry_price: Number(tradeDoc.entryPrice ?? tradeDoc.entry_price ?? 0),
+    sl_price: Number(tradeDoc.stopLossPrice ?? tradeDoc.sl_price ?? 0),
+    tp1_price: tp1Price,
+    tp2_price: tp2Price,
+    tp3_price: tp3Price,
+    leverage: Number(tradeDoc.leverageNum ?? tradeDoc.leverage ?? DEFAULT_LEVERAGE),
+    roi_pct: Number(Number(tradeDoc.roi_pct ?? 0).toFixed(2)),
+    mae_pct: Number(Number(tradeDoc.mae_pct ?? 0).toFixed(2)),
+    mfe_pct: Number(Number(tradeDoc.mfe_pct ?? 0).toFixed(2)),
+    score: Number(Number(tradeDoc.score ?? 0).toFixed(2)),
+    archived,
+    raw_data: {
+      signalCode: tradeDoc.signalCode ?? null,
+      dedup_key: tradeDoc.dedup_key ?? null,
+      pair: tradeDoc.pair ?? formatPair(tradeDoc.symbol),
+      leverageLabel: tradeDoc.leverageLabel ?? `Cross ${Number(tradeDoc.leverageNum ?? DEFAULT_LEVERAGE)}x`,
+      entryRange: tradeDoc.entryRange ?? null,
+      stopLossFormatted: tradeDoc.stopLossFormatted ?? null,
+      originalStopLossPrice: tradeDoc.originalStopLossPrice ?? tradeDoc.stopLossPrice ?? null,
+      live_price: tradeDoc.live_price ?? null,
+      breakevenActive: Boolean(tradeDoc.breakevenActive),
+      targets,
+      highestTpHit,
+      tp1_hit: Boolean(tradeDoc.tp1_hit || highestTpHit >= 1),
+      tp2_hit: Boolean(tradeDoc.tp2_hit || highestTpHit >= 2),
+      tp3_hit: Boolean(tradeDoc.tp3_hit || highestTpHit >= 3),
+      sl_hit: slHit,
+      stoppedOut: slHit,
+      frozen: archived,
+      riskReward: tradeDoc.riskReward ?? null,
+      analysisSentiment: tradeDoc.analysisSentiment ?? (direction === 'LONG' ? 'Bullish' : 'Bearish'),
+      reasonBreakdown: tradeDoc.reasonBreakdown ?? null,
+      telegramMessageId: tradeDoc.telegramMessageId ?? null,
+      newAlertSent: Boolean(tradeDoc.newAlertSent),
+      tp1AlertSent: Boolean(tradeDoc.tp1AlertSent),
+      tp2AlertSent: Boolean(tradeDoc.tp2AlertSent),
+      beAlertSent: Boolean(tradeDoc.beAlertSent),
+      slAlertSent: Boolean(tradeDoc.slAlertSent),
+      super_ten_indicators: tradeDoc.super_ten_indicators ?? null,
+      source: tradeDoc.source ?? 'GITHUB_ACTIONS_SUPER_TEN'
+    },
+    created_at: tradeDoc.created_at || new Date(tradeDoc.createdAtMs || Date.now()).toISOString(),
+    updated_at: tradeDoc.updated_at || new Date().toISOString()
+  };
+}
+
+function hydrateTradeFromRow(row) {
+  const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+  const direction = normalizeDirection(row.direction);
+  if (!direction) return null;
+
+  const builtTargets = Array.isArray(raw.targets) && raw.targets.length > 0
+    ? raw.targets.map((t) => ({ ...t }))
+    : [
+        row.tp1_price ? { level: 1, label: 'TP1', price: Number(row.tp1_price), priceFormatted: formatPrice(row.tp1_price), expectedRoiPct: computeRoiPct(direction, row.entry_price, row.tp1_price, row.leverage), hit: Boolean(raw.tp1_hit) } : null,
+        row.tp2_price ? { level: 2, label: 'TP2', price: Number(row.tp2_price), priceFormatted: formatPrice(row.tp2_price), expectedRoiPct: computeRoiPct(direction, row.entry_price, row.tp2_price, row.leverage), hit: Boolean(raw.tp2_hit) } : null,
+        row.tp3_price ? { level: 3, label: 'TP3', price: Number(row.tp3_price), priceFormatted: formatPrice(row.tp3_price), expectedRoiPct: computeRoiPct(direction, row.entry_price, row.tp3_price, row.leverage), hit: Boolean(raw.tp3_hit) } : null
+      ].filter(Boolean);
+
+  const highestTpHit = Number(raw.highestTpHit ?? builtTargets.reduce((m, t) => (t.hit && t.level > m ? t.level : m), 0));
+  const slHit = Boolean(raw.sl_hit || raw.stoppedOut || row.status === 'SL HIT');
+
+  const trade = {
+    id: row.id,
+    doc_id: row.id,
+    signalCode: raw.signalCode ?? undefined,
+    dedup_key: raw.dedup_key ?? `${row.symbol}_${row.timeframe}_${direction}_${Date.parse(row.created_at) || 0}`,
+    symbol: String(row.symbol || '').toUpperCase(),
+    pair: raw.pair || formatPair(row.symbol),
+    direction,
+    timeframe: row.timeframe || ENTRY_TIMEFRAME,
+    leverageNum: Number(row.leverage || DEFAULT_LEVERAGE),
+    leverageLabel: raw.leverageLabel || `Cross ${Number(row.leverage || DEFAULT_LEVERAGE)}x`,
+    entryPrice: Number(row.entry_price || 0),
+    entryRange: raw.entryRange || `$${formatPrice(row.entry_price)}`,
+    live_price: Number(raw.live_price || row.entry_price || 0),
+    stopLossPrice: Number(row.sl_price || 0),
+    stopLossFormatted: raw.stopLossFormatted || formatPrice(row.sl_price),
+    originalStopLossPrice: Number(raw.originalStopLossPrice || row.sl_price || 0),
+    breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
+    targets: builtTargets,
+    highestTpHit,
+    stoppedOut: slHit,
+    sl_hit: slHit,
+    tp1_hit: Boolean(raw.tp1_hit || highestTpHit >= 1),
+    tp2_hit: Boolean(raw.tp2_hit || highestTpHit >= 2),
+    tp3_hit: Boolean(raw.tp3_hit || highestTpHit >= 3),
+    roi_pct: Number(row.roi_pct || 0),
+    mae_pct: Number(row.mae_pct || 0),
+    mfe_pct: Number(row.mfe_pct || 0),
+    score: Number(row.score || 0),
+    status: row.status,
+    status_label: row.status,
+    raw_status: row.status,
+    archived: Boolean(row.archived || slHit),
+    frozen: Boolean(raw.frozen || row.archived || slHit),
+    isClosedHistory: Boolean(row.archived || slHit),
+    riskReward: raw.riskReward ?? null,
+    analysisSentiment: raw.analysisSentiment || (direction === 'LONG' ? 'Bullish' : 'Bearish'),
+    reasonBreakdown: raw.reasonBreakdown ?? null,
+    telegramMessageId: raw.telegramMessageId ?? null,
+    newAlertSent: Boolean(raw.newAlertSent ?? true),
+    tp1AlertSent: Boolean(raw.tp1AlertSent),
+    tp2AlertSent: Boolean(raw.tp2AlertSent),
+    beAlertSent: Boolean(raw.beAlertSent),
+    slAlertSent: Boolean(raw.slAlertSent),
+    source: raw.source || 'GITHUB_ACTIONS_SUPER_TEN',
+    createdAtMs: Date.parse(row.created_at || '') || Date.now(),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    date_key: row.date_key
+  };
+
+  lastPersistedTradeSignatures.set(row.id, buildTradeSignature(row));
+  return trade;
+}
+
+async function upsertSignalHistoryIfChanged(supabase, tradeDoc, force = false) {
+  const row = buildSignalHistoryRow(tradeDoc);
+  if (!row) return false;
+  const sig = buildTradeSignature(row);
+  if (!force && lastPersistedTradeSignatures.get(row.id) === sig) {
+    return false;
+  }
+
+  if (!supabase) {
+    lastPersistedTradeSignatures.set(row.id, sig);
+    return false;
+  }
+
   try {
-    await db.collection(collectionName).doc(docId).set(payload, { merge: true });
+    const { error } = await supabase
+      .from(TABLE_SIGNALS_HISTORY)
+      .upsert(row, { onConflict: 'id' });
+    if (error) {
+      console.warn(`[Worker] Supabase upsert error (${row.id}):`, error.message);
+      return false;
+    }
+    lastPersistedTradeSignatures.set(row.id, sig);
     return true;
   } catch (err) {
-    handleWorkerFirestoreError(`write ${collectionName}/${docId}`, err);
+    console.warn(`[Worker] Supabase upsert failed (${row.id}):`, err?.message || err);
     return false;
   }
 }
 
-function initFirebaseAdmin() {
+async function hydrateStateFromSupabase(supabase) {
+  if (stateHydrated || !supabase) return;
+  stateHydrated = true;
   try {
-    if (getApps().length > 0) {
-      return getFirestore(getApp());
-    }
-    const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
-    const rawCredPath = (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim();
+    const { data, error } = await supabase
+      .from(TABLE_SIGNALS_HISTORY)
+      .select('*')
+      .eq('archived', false)
+      .order('created_at', { ascending: false })
+      .limit(100);
 
-    if (rawSa) {
-      const sa = JSON.parse(rawSa);
-      if (typeof sa.private_key === 'string' && !sa.private_key.includes('\n')) {
-        sa.private_key = sa.private_key.replace(/\\n/g, '\n');
+    if (error) {
+      console.warn('[Worker] Supabase hydrate active trades error:', error.message);
+      return;
+    }
+
+    const hydrated = [];
+    for (const row of data || []) {
+      const trade = hydrateTradeFromRow(row);
+      if (trade) {
+        hydrated.push(trade);
+        if (trade.dedup_key) {
+          inMemoryCooldownMap[trade.dedup_key] = trade.created_at || new Date().toISOString();
+        }
       }
-      const app = initializeApp({
-        credential: cert(sa),
-        projectId: sa.project_id || FIREBASE_PROJECT_ID
-      });
-      console.log(`[Worker] Firebase Admin initialized (project=${sa.project_id || FIREBASE_PROJECT_ID}).`);
-      return getFirestore(app);
     }
-
-    if (rawCredPath) {
-      const app = initializeApp({ projectId: FIREBASE_PROJECT_ID });
-      console.log(`[Worker] Firebase Admin initialized via GOOGLE_APPLICATION_CREDENTIALS.`);
-      return getFirestore(app);
-    }
-
-    console.warn('[Worker] FIREBASE_SERVICE_ACCOUNT not set — running in local JSONL fallback mode.');
-    return null;
+    inMemoryActiveTrades = hydrated;
+    console.log(`[Worker] Hydrated ${hydrated.length} active trade(s) from Supabase.`);
   } catch (err) {
-    console.warn('[Worker] Firebase Admin init failed:', err?.message || err);
-    return null;
+    console.warn('[Worker] Supabase hydrate exception:', err?.message || err);
   }
 }
 
@@ -412,42 +607,19 @@ async function sendTelegram(html, options = {}) {
 // Core Single Scan Cycle
 // ---------------------------------------------------------------------------
 
-async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
+async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now()) {
   const startedAt = Date.now();
   const symbols = await resolveScanSymbols();
   const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
   const appBaseUrl = getAppBaseUrl();
   console.log(
-    `[Worker] Starting scan cycle | Symbols=${symbols.length} | Batch=${SCAN_BATCH_SIZE} | TF=${ENTRY_TIMEFRAME} | AppURL=${appBaseUrl} | Firestore=${db ? 'CONNECTED' : 'LOCAL_JSONL'}`
+    `[Worker] Starting scan cycle | Symbols=${symbols.length} | Batch=${SCAN_BATCH_SIZE} | TF=${ENTRY_TIMEFRAME} | AppURL=${appBaseUrl} | Supabase=${supabase ? 'CONNECTED' : 'LOCAL_JSONL'}`
   );
 
-  // 1. Load cooldown dedup keys & active open trades from Firestore
-  let cooldownMap = {};
-  let activeTrades = [];
-  if (db && !firestoreUnavailableInRun) {
-    try {
-      const cdSnap = await db.collection(COL_SETTINGS).doc('worker_cooldowns').get();
-      if (cdSnap.exists) {
-        const rawKeys = cdSnap.data()?.keys;
-        if (rawKeys && typeof rawKeys === 'object') cooldownMap = { ...rawKeys };
-      }
-    } catch (err) {
-      handleWorkerFirestoreError('read worker_cooldowns', err);
-    }
-
-    if (!firestoreUnavailableInRun) {
-      try {
-        const activeSnap = await db
-          .collection(COL_TRADES)
-          .where('archived', '==', false)
-          .limit(60)
-          .get();
-        activeTrades = activeSnap.docs.map((d) => ({ doc_id: d.id, ...d.data() }));
-      } catch (err) {
-        handleWorkerFirestoreError('read active trades', err);
-      }
-    }
-  }
+  // 1. Hydrate open trades once from Supabase, then maintain state strictly in memory
+  await hydrateStateFromSupabase(supabase);
+  const cooldownMap = inMemoryCooldownMap;
+  const activeTrades = inMemoryActiveTrades;
 
   // 2. Fetch live prices & BTC benchmark candles
   const [livePrices, btcCandles] = await Promise.all([
@@ -459,10 +631,32 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
   let newSignalsEmitted = 0;
   let snapshotsRecorded = 0;
   const latestDynWeights = {};
-  const activeSymbols = new Set(activeTrades.map((t) => String(t.symbol || '').toUpperCase()));
+  const openOnlyTrades = activeTrades.filter(
+    (t) =>
+      !t.frozen &&
+      !t.stoppedOut &&
+      !t.archived &&
+      !t.sl_hit &&
+      t.status !== 'SL HIT' &&
+      t.status !== 'CLOSED'
+  );
+  const activeSymbols = new Set(openOnlyTrades.map((t) => String(t.symbol || '').toUpperCase()));
+  let reservedOpenSlots = openOnlyTrades.length;
 
-  // 3. Evaluate existing open trades for TP1 / TP2 / TP3 / BE / SL updates
-  for (const trade of activeTrades) {
+  // 3. Evaluate existing open trades for TP1 / TP2 / TP3 / BE / SL / MAE / MFE updates
+  for (let idx = 0; idx < activeTrades.length; idx++) {
+    const trade = activeTrades[idx];
+    if (
+      trade.frozen ||
+      trade.stoppedOut ||
+      trade.archived ||
+      trade.sl_hit ||
+      trade.status === 'SL HIT' ||
+      trade.status === 'CLOSED' ||
+      trade.status === 'STOPPED OUT'
+    ) {
+      continue;
+    }
     const sym = String(trade.symbol || '').toUpperCase();
     const px = livePrices[sym];
     if (!Number.isFinite(px) || px <= 0) continue;
@@ -503,7 +697,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
     if (slHit && !stoppedOut) {
       stoppedOut = true;
       archived = true;
-      status = 'STOPPED OUT';
+      status = 'SL HIT';
       changed = true;
       const slRoi = computeRoiPct(trade.direction, entryPrice, nextSl, lev);
 
@@ -556,7 +750,6 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         archived: false
       };
       await appendPermanentPostMortem(pmDoc, 'WORKER_SL_POSTMORTEM');
-      await safeFirestoreSet(db, COL_POSTMORTEM, pmDoc.doc_id, pmDoc);
 
       // Feed negative outcome back to SUPER TEN engine for dynamic weight tuning
       try {
@@ -578,7 +771,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         const roi = computeRoiPct(trade.direction, entryPrice, targetPrice, lev);
         tp.hitRoiPct = roi;
         if (Number(tp.level || 1) > highestTpHit) highestTpHit = Number(tp.level || 1);
-        status = `TP${highestTpHit} HIT ✅`;
+        status = highestTpHit >= 2 ? 'TP2 HIT' : 'TP1 HIT';
         changed = true;
 
         let movedToBe = false;
@@ -665,9 +858,36 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
       }
     }
 
-    if (changed) {
-      updatedTrades += 1;
+    // Track live ROI / MAE / MFE in memory; upsert to Supabase ONLY if status, TP, SL, ROI, MAE, MFE, or archived changed
+    const currentRoi = stoppedOut
+      ? computeRoiPct(trade.direction, entryPrice, nextSl, lev)
+      : computeRoiPct(trade.direction, entryPrice, px, lev);
+    const slCapRoi = computeRoiPct(trade.direction, entryPrice, nextSl, lev);
+    const prevMae = Number.isFinite(Number(trade.mae_pct)) ? Number(trade.mae_pct) : 0;
+    const prevMfe = Number.isFinite(Number(trade.mfe_pct)) ? Number(trade.mfe_pct) : 0;
+    // On SL hit, freeze MAE (capped at SL ROI) and MFE immediately
+    const nextMae = Number(
+      (stoppedOut ? Math.max(Math.min(prevMae, slCapRoi), slCapRoi) : Math.min(prevMae, currentRoi)).toFixed(2)
+    );
+    const nextMfe = Number(
+      (
+        stoppedOut
+          ? prevMfe
+          : Math.max(prevMfe, currentRoi, ...targets.filter((t) => t.hit).map((t) => Number(t.hitRoiPct || 0)))
+      ).toFixed(2)
+    );
+    const maeChanged = Math.abs(nextMae - prevMae) >= 0.01;
+    const mfeChanged = Math.abs(nextMfe - prevMfe) >= 0.01;
+
+    if (changed || maeChanged || mfeChanged) {
       const nowIso = new Date(startedAt).toISOString();
+      const lifecycleStatus = normalizeLifecycleStatus(status, {
+        slHit: stoppedOut,
+        highestTpHit,
+        archived,
+        entryHit: true
+      });
+
       const updatedDoc = {
         ...trade,
         live_price: px,
@@ -676,9 +896,18 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         breakevenActive,
         targets,
         highestTpHit,
+        tp1_hit: highestTpHit >= 1,
+        tp2_hit: highestTpHit >= 2,
+        tp3_hit: highestTpHit >= 3,
+        sl_hit: stoppedOut,
         stoppedOut,
-        status: archived ? 'CLOSED' : status,
-        raw_status: status,
+        roi_pct: Number(currentRoi.toFixed(2)),
+        mae_pct: nextMae,
+        mfe_pct: nextMfe,
+        frozen: Boolean(stoppedOut || archived),
+        status: lifecycleStatus,
+        status_label: lifecycleStatus,
+        raw_status: lifecycleStatus,
         isClosedHistory: archived,
         archived,
         ...nextFlags,
@@ -686,11 +915,21 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         updated_date_key: getDateKeyDhaka(startedAt)
       };
 
-      await appendPermanentTrade(updatedDoc, archived ? 'WORKER_TRADE_CLOSED' : 'WORKER_TRADE_UPDATE');
-      await safeFirestoreSet(db, COL_TRADES, trade.doc_id, updatedDoc);
-      await sleep(200);
+      activeTrades[idx] = updatedDoc;
+      if (archived) {
+        activeSymbols.delete(sym);
+      }
+
+      const persisted = await upsertSignalHistoryIfChanged(supabase, updatedDoc, changed);
+      if (changed || persisted) {
+        updatedTrades += 1;
+        await appendPermanentTrade(updatedDoc, archived ? 'WORKER_TRADE_CLOSED' : 'WORKER_TRADE_UPDATE');
+        await sleep(150);
+      }
     }
   }
+  // Prune archived/frozen trades from active in-memory array after persisting final closed state
+  inMemoryActiveTrades = activeTrades.filter((t) => !t.archived && !t.frozen && !t.stoppedOut);
 
   // 4. Evaluate ALL symbols in small rate-limit-safe batches via super_ten_engine.py
   const cooldownUpdates = {};
@@ -702,6 +941,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
 
     const batch = symbols.slice(i, i + SCAN_BATCH_SIZE);
     await Promise.all(batch.map(async (symbol) => {
+    let slotReservedForSymbol = false;
     try {
       const [candlesPrimary, candles1h, candles4h, orderbook] = await Promise.all([
         fetchKlines(symbol, ENTRY_TIMEFRAME, 160),
@@ -724,6 +964,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
           btc_candles_primary: btcRef,
           agg_trades: [],
           orderbook,
+          leverage: DEFAULT_LEVERAGE,
           ts: startedAt
         },
         8000
@@ -741,14 +982,21 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         }
       }
 
-      const statusLabel = String(superTen.master.status_label || 'NEUTRAL').toUpperCase();
-      const direction = String(superTen.master.signal || 'NEUTRAL').toUpperCase();
+      const rawStatusLabel = String(superTen.master.status_label || superTen.status_label || 'PENDING').toUpperCase();
+      const direction = String(superTen.master.direction || superTen.master.signal || superTen.direction || 'NEUTRAL').toUpperCase();
+      const lifecycleStatusLabel =
+        rawStatusLabel === 'LONG' || rawStatusLabel === 'SHORT'
+          ? 'ACTIVE'
+          : rawStatusLabel === 'NEUTRAL'
+          ? 'PENDING'
+          : rawStatusLabel;
       const vetoReasons = Array.isArray(superTen.master.veto_reasons) ? superTen.master.veto_reasons : [];
       const docId = `${symbol}_${ENTRY_TIMEFRAME}_${candleTime}`;
       const dedupKey = `${symbol}_${ENTRY_TIMEFRAME}_${direction}_${candleTime}`;
       const nowIso = new Date(startedAt).toISOString();
       const dateKey = getDateKeyDhaka(candleTime);
 
+      // Intermediate scan snapshots stay strictly in memory (NO Supabase write for NEUTRAL/VETOED/unchanged scans)
       const signalSnapshot = {
         id: docId,
         doc_id: docId,
@@ -756,7 +1004,8 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         symbol,
         pair: formatPair(symbol),
         timeframe: ENTRY_TIMEFRAME,
-        status_label: statusLabel,
+        status: lifecycleStatusLabel,
+        status_label: lifecycleStatusLabel,
         direction,
         master_score_pct: Number(superTen.master.score_pct || 0),
         agree_long: Number(superTen.master.agree_long || 0),
@@ -772,28 +1021,87 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         archived: false
       };
 
-      // Append-only snapshot persistence for actionable or vetoed readings
-      await appendPermanentSignal(signalSnapshot, `SUPER_TEN_${statusLabel}`);
-      await safeFirestoreSet(db, COL_SIGNALS, docId, signalSnapshot);
+      await appendPermanentSignal(signalSnapshot, `SUPER_TEN_${lifecycleStatusLabel}`);
+
+      const rawEntry = Number(superTen.risk?.entry ?? superTen.risk?.entry_price ?? latestCandle.close);
+      const rawSl = Number(superTen.risk?.stop_loss ?? superTen.risk?.sl_price ?? 0);
 
       const isActionable =
-        (statusLabel === 'LONG' || statusLabel === 'SHORT') &&
+        (lifecycleStatusLabel === 'ACTIVE' || rawStatusLabel === 'LONG' || rawStatusLabel === 'SHORT') &&
         (direction === 'LONG' || direction === 'SHORT') &&
         vetoReasons.length === 0 &&
         superTen.risk &&
-        Number(superTen.risk.entry || latestCandle.close) > 0 &&
-        Number(superTen.risk.stop_loss || 0) > 0;
+        rawEntry > 0 &&
+        rawSl > 0;
 
       if (!isActionable) return;
+
+      // Dynamic Leverage Cap & SL Distance Guard (Risk Safety)
+      const slDistancePct = Math.abs((rawSl - rawEntry) / rawEntry) * 100;
+      const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : 1;
+      if (!Number.isFinite(slDistancePct) || slDistancePct <= 0 || slDistancePct > 10.0 || (slDistancePct > 3.5 && DEFAULT_LEVERAGE >= 15)) {
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: SL distance ${slDistancePct.toFixed(2)}% exceeds safe limit for ${DEFAULT_LEVERAGE}x.`
+        );
+        return;
+      }
+
+      // Safety filter: reject signal if 4 or more indicators warn against the entry direction
+      const opposingDirCount =
+        direction === 'LONG'
+          ? Number(superTen.master.agree_short || 0)
+          : Number(superTen.master.agree_long || 0);
+      let opposingGuardCount = 0;
+      if (superTen.indicators && typeof superTen.indicators === 'object') {
+        const btcInd = superTen.indicators.ml_btc_dump_guard;
+        const mtfInd = superTen.indicators.smc_mtf_align;
+        if (direction === 'LONG' && btcInd?.veto_long) opposingGuardCount += 1;
+        if (direction === 'LONG' && mtfInd?.blocks_long) opposingGuardCount += 1;
+        if (direction === 'SHORT' && mtfInd?.blocks_short) opposingGuardCount += 1;
+      }
+      const totalOpposingCount = opposingDirCount + opposingGuardCount;
+      if (totalOpposingCount >= 4) {
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: ${totalOpposingCount} indicators warn against entry.`
+        );
+        return;
+      }
+
       if (cooldownMap[dedupKey]) return;
       if (activeSymbols.has(symbol)) return;
-      if (activeTrades.length >= MAX_ACTIVE_TRADES) return;
+      if (reservedOpenSlots >= MAX_ACTIVE_TRADES) return;
 
-      const entryPrice = Number(superTen.risk.entry || latestCandle.close);
-      const stopLossPrice = Number(superTen.risk.stop_loss);
-      const tp1 = Number(superTen.risk.tp1 || (direction === 'LONG' ? entryPrice * 1.012 : entryPrice * 0.988));
-      const tp2 = Number(superTen.risk.tp2 || (direction === 'LONG' ? entryPrice * 1.022 : entryPrice * 0.978));
-      const tp3 = Number(superTen.risk.tp3 || (direction === 'LONG' ? entryPrice * 1.036 : entryPrice * 0.964));
+      // Synchronously reserve slot before awaiting Telegram/Firestore I/O to avoid batch race conditions
+      activeSymbols.add(symbol);
+      reservedOpenSlots += 1;
+      slotReservedForSymbol = true;
+
+      const leverageNum = Math.min(DEFAULT_LEVERAGE, maxSafeLeverage);
+      const entryPrice = rawEntry;
+      const stopLossPrice = rawSl;
+      const tp1SpotMove = 0.10 / leverageNum;
+      const tp1 =
+        direction === 'LONG'
+          ? entryPrice * (1 + tp1SpotMove)
+          : Math.max(entryPrice * 0.05, entryPrice * (1 - tp1SpotMove));
+      const rawTp2 = Number(
+        superTen.risk.tp2 ??
+          superTen.risk.tp2_price ??
+          (direction === 'LONG' ? entryPrice * 1.022 : entryPrice * 0.978)
+      );
+      const rawTp3 = Number(
+        superTen.risk.tp3 ??
+          superTen.risk.tp3_price ??
+          (direction === 'LONG' ? entryPrice * 1.036 : entryPrice * 0.964)
+      );
+      const tp2 =
+        direction === 'LONG'
+          ? Math.max(rawTp2, tp1 * 1.005)
+          : Math.max(entryPrice * 0.05, Math.min(rawTp2, tp1 * 0.995));
+      const tp3 =
+        direction === 'LONG'
+          ? Math.max(rawTp3, tp2 * 1.008)
+          : Math.max(entryPrice * 0.05, Math.min(rawTp3, tp2 * 0.992));
 
       const targets = [
         {
@@ -801,7 +1109,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
           label: 'TP1',
           price: tp1,
           priceFormatted: formatPrice(tp1),
-          expectedRoiPct: computeRoiPct(direction, entryPrice, tp1, DEFAULT_LEVERAGE),
+          expectedRoiPct: computeRoiPct(direction, entryPrice, tp1, leverageNum),
           hit: false
         },
         {
@@ -809,7 +1117,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
           label: 'TP2',
           price: tp2,
           priceFormatted: formatPrice(tp2),
-          expectedRoiPct: computeRoiPct(direction, entryPrice, tp2, DEFAULT_LEVERAGE),
+          expectedRoiPct: computeRoiPct(direction, entryPrice, tp2, leverageNum),
           hit: false
         },
         {
@@ -817,7 +1125,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
           label: 'TP3',
           price: tp3,
           priceFormatted: formatPrice(tp3),
-          expectedRoiPct: computeRoiPct(direction, entryPrice, tp3, DEFAULT_LEVERAGE),
+          expectedRoiPct: computeRoiPct(direction, entryPrice, tp3, leverageNum),
           hit: false
         }
       ];
@@ -831,7 +1139,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         pair: formatPair(symbol),
         timeframe: ENTRY_TIMEFRAME,
         direction,
-        leverageNum: DEFAULT_LEVERAGE,
+        leverageNum,
         entryRange: `$${formatPrice(entryPrice)}`,
         entryPrice,
         stopLossFormatted: `$${formatPrice(stopLossPrice)}`,
@@ -854,8 +1162,8 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         pair: formatPair(symbol),
         direction,
         timeframe: ENTRY_TIMEFRAME,
-        leverageNum: DEFAULT_LEVERAGE,
-        leverageLabel: `Cross ${DEFAULT_LEVERAGE}x`,
+        leverageNum,
+        leverageLabel: `Cross ${leverageNum}x`,
         entryPrice,
         entryRange: `$${formatPrice(entryPrice)}`,
         live_price: Number(livePrices[symbol] || entryPrice),
@@ -867,9 +1175,19 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
         highestTpHit: 0,
         stoppedOut: false,
         status: 'ACTIVE',
+        status_label: 'ACTIVE',
         raw_status: 'ACTIVE',
         isClosedHistory: false,
         archived: false,
+        frozen: false,
+        tp1_hit: false,
+        tp2_hit: false,
+        tp3_hit: false,
+        sl_hit: false,
+        mae_pct: 0,
+        mfe_pct: 0,
+        roi_pct: 0,
+        super_ten_indicators: superTen.indicators || null,
         score: Number(superTen.master.score_pct || 0),
         riskReward: `1:${riskReward}`,
         analysisSentiment: direction === 'LONG' ? 'Bullish' : 'Bearish',
@@ -888,16 +1206,21 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
       };
 
       await appendPermanentTrade(tradeDoc, 'WORKER_TRADE_OPENED');
-      await safeFirestoreSet(db, COL_TRADES, docId, tradeDoc);
+      await upsertSignalHistoryIfChanged(supabase, tradeDoc, true);
+      slotReservedForSymbol = false;
 
       cooldownMap[dedupKey] = nowIso;
       cooldownUpdates[dedupKey] = nowIso;
-      activeTrades.push(tradeDoc);
+      inMemoryActiveTrades.push(tradeDoc);
       activeSymbols.add(symbol);
       newSignalsEmitted += 1;
       console.log(`[Worker] NEW SIGNAL emitted: ${tradeDoc.pair} ${direction} (${tradeDoc.score}%) | docId=${docId}`);
       await sleep(300);
     } catch (err) {
+      if (slotReservedForSymbol) {
+        activeSymbols.delete(symbol);
+        reservedOpenSlots = Math.max(0, reservedOpenSlots - 1);
+      }
       console.warn(`[Worker] Error processing ${symbol}:`, err?.message || err);
     }
     }));
@@ -907,18 +1230,9 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
     }
   }
 
-  // 5. Persist updated cooldown keys & SUPER TEN dynamic weights (append-only snapshot + latest)
+  // 5. Persist local JSONL snapshot of SUPER TEN dynamic weights (no unnecessary DB writes)
   const nowIso = new Date().toISOString();
   const dateKey = getDateKeyDhaka(Date.now());
-  if (Object.keys(cooldownUpdates).length > 0 && db && !firestoreUnavailableInRun) {
-    await safeFirestoreSet(db, COL_SETTINGS, 'worker_cooldowns', {
-      doc_id: 'worker_cooldowns',
-      keys: cooldownMap,
-      updated_at: nowIso,
-      date_key: dateKey
-    });
-  }
-
   if (Object.keys(latestDynWeights).length > 0) {
     const weightsPayload = {
       doc_id: 'super_ten_weights',
@@ -930,7 +1244,6 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
       archived: false
     };
     await appendPermanentSettings(weightsPayload, 'SUPER_TEN_DYN_WEIGHTS');
-    await safeFirestoreSet(db, COL_SETTINGS, 'super_ten_weights', weightsPayload);
   }
 
   console.log(
@@ -940,7 +1253,7 @@ async function runSingleScanCycle(db, bridge, runStartedAtMs = Date.now()) {
 
 async function main() {
   const runStartedAtMs = Date.now();
-  const db = initFirebaseAdmin();
+  const supabase = initSupabaseClient();
   const bridge = new SuperTenBridge({ autoStart: false });
 
   const handleShutdownSignal = (sig) => {
@@ -952,7 +1265,7 @@ async function main() {
 
   try {
     if (SINGLE_RUN) {
-      await runSingleScanCycle(db, bridge, runStartedAtMs);
+      await runSingleScanCycle(supabase, bridge, runStartedAtMs);
       return;
     }
 
@@ -964,7 +1277,7 @@ async function main() {
     while (!stopRequested && Date.now() - runStartedAtMs < MAX_RUNTIME_MS) {
       cycle += 1;
       try {
-        await runSingleScanCycle(db, bridge, runStartedAtMs);
+        await runSingleScanCycle(supabase, bridge, runStartedAtMs);
       } catch (err) {
         console.warn(`[Worker] Cycle #${cycle} error (continuing loop):`, err?.message || err);
       }
@@ -973,8 +1286,8 @@ async function main() {
         break;
       }
 
-      console.log(`[Worker] Cycle #${cycle} complete — pausing 15s before next full scan...`);
-      await new Promise((r) => setTimeout(r, 15000));
+      console.log(`[Worker] Cycle #${cycle} complete — pausing ${LOOP_INTERVAL_MS / 1000}s before next full scan...`);
+      await new Promise((r) => setTimeout(r, LOOP_INTERVAL_MS));
     }
 
     console.log(

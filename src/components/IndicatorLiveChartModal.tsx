@@ -1422,19 +1422,19 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
                     className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${
                       superTenPollError
                         ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
-                        : stMaster?.status_label === 'LONG'
-                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                        : stMaster?.status_label === 'SHORT'
-                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
                         : stMaster?.status_label === 'VETOED'
                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : stMaster?.signal === 'LONG'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : stMaster?.signal === 'SHORT'
+                        ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
                         : 'bg-slate-700/40 border-slate-600/50 text-slate-300'
                     }`}
                   >
                     {superTenPollError
                       ? 'BRIDGE ERR'
                       : stMaster
-                      ? `${stMaster.score_pct >= 0 ? '+' : ''}${stMaster.score_pct.toFixed(0)}% ${stMaster.status_label}`
+                      ? `${stMaster.score_pct >= 0 ? '+' : ''}${stMaster.score_pct.toFixed(0)}% ${stMaster.status_label === 'VETOED' ? 'VETOED' : stMaster.signal}`
                       : 'LIVE 4S'}
                   </span>
                 </div>

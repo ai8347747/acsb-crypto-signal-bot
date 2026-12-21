@@ -1548,6 +1548,8 @@ export class AcsbScannerService {
             statusLabel = `COOLDOWN (${Math.ceil(cooldownRemainingMs / 60_000)}m)`;
           } else if (evalResult.passed) {
             statusLabel = `SIGNAL READY (${evalResult.direction})`;
+          } else if (evalResult.rejectionStage === 'OPPOSING_INDICATORS') {
+            statusLabel = 'OPPOSING VETO (4+)';
           } else if (evalResult.rejectionStage === 'ADX_LOW') {
             statusLabel = `ADX ${evalResult.adx14.toFixed(1)} < ${this.config.minAdx}`;
           } else if (evalResult.rejectionStage === 'HTF_MISALIGNED') {

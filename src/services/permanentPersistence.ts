@@ -1,12 +1,16 @@
 /**
  * Permanent, append-only dual-layer persistence for ACSB.
- * - Primary cloud store: Firebase Firestore (`signals_history`, `trades_portfolio`,
- *   `indicator_settings`, `postmortem_logs`) — ZERO deleteDoc() calls, soft-archive only.
+ * - Primary cloud store: Supabase PostgreSQL (`signals_history`) — soft-archive only.
  * - Secondary backup: Backend append-only JSONL logs (`/api/backup/append`).
  * - Offline resilience: localStorage cache + automatic reconnect sync queue.
  */
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import {
+  supabase,
+  isSupabaseConfigured,
+  TABLE_SIGNALS_HISTORY,
+  normalizeSignalDirection,
+  normalizeSignalStatus
+} from '../lib/supabase';
 import { DEFAULT_PORTFOLIO_TIMEZONE, getTimezoneDateKey, classifyTradeOutcome } from '../utils/tradeOutcome';
 
 export const COLLECTION_SIGNALS_HISTORY = 'signals_history';
@@ -179,23 +183,74 @@ async function appendToBackendLog(
   }
 }
 
+function toSupabaseRow(data: Record<string, unknown>, docId: string): Record<string, unknown> | null {
+  const direction = normalizeSignalDirection(data.direction);
+  if (!direction) return null;
+  const entryPrice = Number(data.entryPrice ?? data.entry_price ?? 0);
+  const slPrice = Number(data.stopLossPrice ?? data.sl_price ?? 0);
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(slPrice) || slPrice <= 0) {
+    return null;
+  }
+  const targets = Array.isArray(data.targets) ? (data.targets as Array<Record<string, unknown>>) : [];
+  const highestTpHit = Number(data.highestTpHit ?? 0);
+  const slHit = Boolean(data.stoppedOut || data.sl_hit);
+  const archived = Boolean(data.archived || data.isClosedHistory || slHit);
+  const status = normalizeSignalStatus(data.status ?? data.status_label, {
+    slHit,
+    highestTpHit,
+    archived,
+    entryHit: Boolean(data.entryHit ?? true)
+  });
+
+  return {
+    id: String(data.id || docId),
+    symbol: String(data.symbol || '').toUpperCase(),
+    timeframe: String(data.timeframe || '15m'),
+    direction,
+    status,
+    date_key: String(data.date_key || getTimezoneDateKey(Date.now(), DEFAULT_PORTFOLIO_TIMEZONE)),
+    entry_price: entryPrice,
+    sl_price: slPrice,
+    tp1_price: Number(targets[0]?.price ?? data.tp1_price ?? 0) || null,
+    tp2_price: Number(targets[1]?.price ?? data.tp2_price ?? 0) || null,
+    tp3_price: Number(targets[2]?.price ?? data.tp3_price ?? 0) || null,
+    leverage: Number(data.leverageNum ?? data.leverage ?? 10),
+    roi_pct: Number(data.display_roi_pct ?? data.roi_pct ?? 0),
+    mae_pct: Number(data.mae_pct ?? 0),
+    mfe_pct: Number(data.mfe_pct ?? 0),
+    score: Number(data.score ?? data.master_score_pct ?? 0),
+    archived,
+    raw_data: sanitizeForFirestore(data) as Record<string, unknown>,
+    created_at: typeof data.created_at === 'string' ? data.created_at : new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+}
+
 async function writeFirestoreSafe(
   collection: string,
   docId: string,
   data: Record<string, unknown>
 ): Promise<boolean> {
+  // Only mirror signals/trades to Supabase `signals_history`; settings/postmortem stay in local JSONL backup
+  if (collection !== COLLECTION_SIGNALS_HISTORY && collection !== COLLECTION_TRADES_PORTFOLIO) {
+    return true;
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return false;
+  }
+  const row = toSupabaseRow(data, docId);
+  if (!row) return false;
   try {
-    const clean = sanitizeForFirestore(data) as Record<string, unknown>;
-    await setDoc(
-      doc(db, collection, docId),
-      {
-        ...clean,
-        userId: auth.currentUser?.uid || null,
-        projectId: 'acsb-crypto-bot',
-        syncedAt: serverTimestamp()
-      },
-      { merge: true }
-    );
+    const { error } = await supabase
+      .from(TABLE_SIGNALS_HISTORY)
+      .upsert(row, { onConflict: 'id' });
+    if (error) {
+      // RLS may intentionally restrict writes to service_role (bot_worker.js) — fail quietly without queue spam
+      if (!/row-level security|permission denied|42501/i.test(error.message)) {
+        enqueueOfflineWrite(collection, docId, data);
+      }
+      return false;
+    }
     return true;
   } catch {
     enqueueOfflineWrite(collection, docId, data);
@@ -206,6 +261,7 @@ async function writeFirestoreSafe(
 export async function flushPendingSyncQueue(): Promise<number> {
   if (isFlushingQueue || typeof window === 'undefined') return 0;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+  if (!isSupabaseConfigured || !supabase) return 0;
 
   const queue = readSyncQueue();
   if (queue.length === 0) return 0;
@@ -216,19 +272,22 @@ export async function flushPendingSyncQueue(): Promise<number> {
 
   try {
     for (const item of queue) {
+      if (item.collection !== COLLECTION_SIGNALS_HISTORY && item.collection !== COLLECTION_TRADES_PORTFOLIO) {
+        continue;
+      }
+      const row = toSupabaseRow(item.data, item.docId);
+      if (!row) continue;
       try {
-        const clean = sanitizeForFirestore(item.data) as Record<string, unknown>;
-        await setDoc(
-          doc(db, item.collection, item.docId),
-          {
-            ...clean,
-            userId: auth.currentUser?.uid || null,
-            projectId: 'acsb-crypto-bot',
-            syncedAt: serverTimestamp()
-          },
-          { merge: true }
-        );
-        flushed += 1;
+        const { error } = await supabase
+          .from(TABLE_SIGNALS_HISTORY)
+          .upsert(row, { onConflict: 'id' });
+        if (error) {
+          if (!/row-level security|permission denied|42501/i.test(error.message)) {
+            remaining.push(item);
+          }
+        } else {
+          flushed += 1;
+        }
       } catch {
         remaining.push(item);
       }
@@ -428,7 +487,7 @@ export async function persistIndicatorSettings(state: {
   updatedAt: number;
 }): Promise<boolean> {
   ensureOnlineSyncListener();
-  const docId = auth.currentUser?.uid || 'global_terminal';
+  const docId = 'global_terminal';
   const nowMs = state.updatedAt || Date.now();
   const sig = `${docId}_${state.updatedAt}_${state.indicators.length}_${state.regimeAutoPauseEnabled}`;
   if (lastSettingsSignature === sig) return false;

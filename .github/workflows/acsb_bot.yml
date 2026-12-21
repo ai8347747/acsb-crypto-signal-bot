@@ -1,8 +1,6 @@
 name: ACSB 24/7 Super Ten Bot Worker
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:

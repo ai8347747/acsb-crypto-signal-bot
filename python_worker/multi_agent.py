@@ -198,6 +198,16 @@ def evaluate_multi_agent_pipeline(
         if mtf_1h == "BULLISH" or mtf_4h == "BULLISH":
             veto_reasons.append(f"MTF Bullish Veto (1H={mtf_1h}, 4H={mtf_4h})")
 
+    # Safety filter: reject signal if 4 or more indicators warn against the entry direction
+    if raw_action == "STRONG BUY":
+        opposing_count = sum(1 for ind in indicators if ind.z_score < -0.15)
+        if opposing_count >= 4:
+            veto_reasons.append(f"Opposing Indicators Veto ({opposing_count} indicators warn bearish)")
+    elif raw_action == "STRONG SELL":
+        opposing_count = sum(1 for ind in indicators if ind.z_score > 0.15)
+        if opposing_count >= 4:
+            veto_reasons.append(f"Opposing Indicators Veto ({opposing_count} indicators warn bullish)")
+
     vetoed = raw_action != "NO TRADE / NEUTRAL" and len(veto_reasons) > 0
     final_action = "NO TRADE / NEUTRAL" if vetoed else raw_action
 
@@ -232,7 +242,15 @@ def evaluate_multi_agent_pipeline(
 
     is_short = final_action == "STRONG SELL" or raw_score < 0
     sl_dist = 1.5 * atr_14
-    tp1_dist = 2.0 * atr_14
+    leverage = float(public_feeds.get("leverage") or 10.0)
+    if leverage <= 0:
+        leverage = 10.0
+    tp1_spot_move = 0.10 / leverage
+    tp1_price_exact = (
+        max(last_close * 0.05, last_close * (1.0 - tp1_spot_move))
+        if is_short
+        else last_close * (1.0 + tp1_spot_move)
+    )
     tp2_dist = 3.5 * atr_14
 
     execute_signal = (
@@ -292,7 +310,7 @@ def evaluate_multi_agent_pipeline(
             "direction": "SHORT" if (execute_signal and is_short) else "LONG" if execute_signal else "NONE",
             "entry_price": last_close,
             "stop_loss": round(last_close + sl_dist if is_short else max(last_close * 0.1, last_close - sl_dist), 6),
-            "tp1": round(max(last_close * 0.1, last_close - tp1_dist) if is_short else last_close + tp1_dist, 6),
+            "tp1": round(tp1_price_exact, 6),
             "tp2": round(max(last_close * 0.1, last_close - tp2_dist) if is_short else last_close + tp2_dist, 6),
             "atr_14": round(atr_14, 6),
             "final_risk_pct": final_risk_pct,

@@ -42,12 +42,15 @@ import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
 import { PythonEngineStatusBadge, type PythonEngineStatus } from './PythonEngineStatusBadge';
 import {
   persistSignalHistory,
-  persistPostMortemLogs,
-  COLLECTION_SIGNALS_HISTORY,
-  COLLECTION_INDICATOR_SETTINGS
+  persistPostMortemLogs
 } from '../services/permanentPersistence';
-import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import {
+  supabase,
+  isSupabaseConfigured,
+  TABLE_SIGNALS_HISTORY,
+  normalizeSignalDirection,
+  type SignalsHistoryRow
+} from '../lib/supabase';
 
 interface InstitutionalTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -312,95 +315,94 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     };
   }, [activeSymbol]);
 
-  // Real-time Firestore onSnapshot sync for GitHub Actions worker SUPER TEN snapshots & dyn_weights
+  // Real-time Supabase sync for worker SUPER TEN snapshots on signals_history
   useEffect(() => {
-    let unsubSig: (() => void) | null = null;
-    let unsubWeights: (() => void) | null = null;
+    if (!isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    const sb = supabase;
+    const targetSym = activeSymbol.toUpperCase();
 
-    try {
-      const q = query(
-        collection(db, COLLECTION_SIGNALS_HISTORY),
-        where('symbol', '==', activeSymbol.toUpperCase()),
-        limit(5)
-      );
-      unsubSig = onSnapshot(
-        q,
-        (snapshot) => {
-          if (snapshot.empty) return;
-          const docs = snapshot.docs
-            .map((d) => d.data() as Record<string, unknown>)
-            .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
-          const latest = docs[0];
-          if (latest && latest.super_ten_indicators && typeof latest.super_ten_indicators === 'object') {
-            setSuperTen((prev) => {
-              if (prev && prev.symbol === activeSymbol.toUpperCase()) {
-                // Keep live bridge response if fresher than Firestore doc
-                const remoteMs = Date.parse(String(latest.updated_at || '')) || 0;
-                const localMs = prev.ts ? (prev.ts < 1e12 ? prev.ts * 1000 : prev.ts) : 0;
-                if (localMs > remoteMs) return prev;
-              }
-              return {
-                symbol: String(latest.symbol || activeSymbol).toUpperCase(),
-                ts: Date.parse(String(latest.updated_at || '')) || Date.now(),
-                master: {
-                  signal: (latest.direction as 'LONG' | 'SHORT' | 'NEUTRAL') || 'NEUTRAL',
-                  status_label: (latest.status_label as 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED') || 'NEUTRAL',
-                  score_pct: Number(latest.master_score_pct || 0),
-                  agree_long: Number(latest.agree_long || 0),
-                  agree_short: Number(latest.agree_short || 0),
-                  directional_total: Number(latest.directional_total || 0),
-                  veto_reasons: Array.isArray(latest.veto_reasons) ? (latest.veto_reasons as string[]) : []
-                },
-                risk: (latest.risk as SuperTenPayload['risk']) || {
-                  direction: 'LONG',
-                  entry: 0,
-                  stop_loss: 0,
-                  tp1: 0,
-                  tp2: 0,
-                  tp3: 0,
-                  atr: 0,
-                  risk_pct: 0
-                },
-                indicators: latest.super_ten_indicators as SuperTenPayload['indicators']
-              };
-            });
+    const applyRow = (row: SignalsHistoryRow | null) => {
+      if (!row || cancelled) return;
+      const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+      const inds = raw.super_ten_indicators as SuperTenPayload['indicators'] | undefined;
+      if (!inds || typeof inds !== 'object') return;
+      const direction = normalizeSignalDirection(row.direction) || 'NEUTRAL';
+      const remoteMs = Date.parse(String(row.updated_at || row.created_at || '')) || 0;
+
+      setSuperTen((prev) => {
+        if (prev && prev.symbol === targetSym) {
+          const localMs = prev.ts ? (prev.ts < 1e12 ? prev.ts * 1000 : prev.ts) : 0;
+          if (localMs > remoteMs) return prev;
+        }
+        return {
+          symbol: targetSym,
+          ts: remoteMs || Date.now(),
+          master: {
+            signal: direction,
+            status_label: (row.status as 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED') || 'NEUTRAL',
+            score_pct: Number(row.score || 0),
+            agree_long: Number(raw.agree_long || 0),
+            agree_short: Number(raw.agree_short || 0),
+            directional_total: Number(raw.directional_total || 0),
+            veto_reasons: Array.isArray(raw.veto_reasons) ? (raw.veto_reasons as string[]) : []
+          },
+          risk: (() => {
+            const entry = Number(row.entry_price || 0);
+            const sl = Number(row.sl_price || 0);
+            const tp1 = Number(row.tp1_price || 0);
+            const tp2 = Number(row.tp2_price || 0);
+            const riskDist = Math.abs(entry - sl);
+            return {
+              direction: direction === 'SHORT' ? 'SHORT' : 'LONG',
+              entry_price: entry,
+              atr14: 0,
+              sl_price: sl,
+              tp1_price: tp1,
+              tp2_price: tp2,
+              rr_tp1: riskDist > 0 && tp1 > 0 ? Number((Math.abs(tp1 - entry) / riskDist).toFixed(2)) : 0,
+              rr_tp2: riskDist > 0 && tp2 > 0 ? Number((Math.abs(tp2 - entry) / riskDist).toFixed(2)) : 0
+            };
+          })(),
+          indicators: inds
+        };
+      });
+    };
+
+    const loadLatest = async () => {
+      try {
+        const { data } = await sb
+          .from(TABLE_SIGNALS_HISTORY)
+          .select('*')
+          .eq('symbol', targetSym)
+          .order('updated_at', { ascending: false })
+          .limit(1);
+        if (Array.isArray(data) && data[0]) {
+          applyRow(data[0] as SignalsHistoryRow);
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    };
+
+    void loadLatest();
+
+    const channel = sb
+      .channel(`indicators_${targetSym}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: TABLE_SIGNALS_HISTORY, filter: `symbol=eq.${targetSym}` },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            applyRow(payload.new as SignalsHistoryRow);
           }
-        },
-        () => {
-          // Non-fatal fallback if offline
         }
-      );
-
-      unsubWeights = onSnapshot(
-        doc(db, COLLECTION_INDICATOR_SETTINGS, 'super_ten_weights'),
-        (snap) => {
-          if (!snap.exists()) return;
-          const weights = snap.data()?.dyn_weights as Record<string, number> | undefined;
-          if (!weights || typeof weights !== 'object') return;
-          setSuperTen((prev) => {
-            if (!prev || !prev.indicators) return prev;
-            const nextInds = { ...prev.indicators };
-            let modified = false;
-            for (const [id, w] of Object.entries(weights)) {
-              if (nextInds[id] && typeof w === 'number') {
-                nextInds[id] = { ...nextInds[id], dyn_weight: w };
-                modified = true;
-              }
-            }
-            return modified ? { ...prev, indicators: nextInds } : prev;
-          });
-        },
-        () => {
-          // Non-fatal fallback if offline
-        }
-      );
-    } catch {
-      // Non-fatal fallback if Firestore listener unavailable
-    }
+      )
+      .subscribe();
 
     return () => {
-      if (unsubSig) unsubSig();
-      if (unsubWeights) unsubWeights();
+      cancelled = true;
+      void sb.removeChannel(channel);
     };
   }, [activeSymbol]);
 

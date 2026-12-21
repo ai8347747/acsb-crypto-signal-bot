@@ -44,8 +44,8 @@ interface PortfolioProps {
 
 const STORAGE_AUTO_BE_KEY = 'acsb_auto_breakeven_v1';
 
-function formatExecutionDateTime(ms: number | undefined): string {
-  if (!ms || !Number.isFinite(ms) || ms <= 0) return 'Pending Entry';
+function formatExecutionDateTime(ms: number | undefined, fallbackLabel = 'Pending Entry'): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return fallbackLabel;
   const d = new Date(ms);
   const datePart = new Intl.DateTimeFormat('en-GB', {
     day: '2-digit',
@@ -511,24 +511,38 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
       const tp1Price = sig.targets[0]?.price || sig.entryPrice;
       const tp2Price = sig.targets[1]?.price || tp1Price;
       const tp1Dist = Math.abs(tp1Price - sig.entryPrice);
+      const outcome = classifyTradeOutcome(sig);
+      const anyTpHit = sig.highestTpHit >= 1 || sig.targets.some((t) => Boolean(t.hit));
+      const isTradeClosed = Boolean(
+        sig.stoppedOut ||
+          outcome.isStrictLoss ||
+          sig.isClosedHistory ||
+          (sig.targets.length > 0 && sig.highestTpHit >= sig.targets.length)
+      );
 
-      const trackedHigh = Math.max(
-        sig.highestPriceSinceSignal || sig.entryPrice,
-        hasLivePrice ? livePrice : sig.entryPrice
-      );
-      const trackedLow = Math.min(
-        sig.lowestPriceSinceSignal || sig.entryPrice,
-        hasLivePrice ? livePrice : sig.entryPrice
-      );
+      // Freeze MAE/MFE immediately once SL or final TP closes the trade
+      const trackedHigh = isTradeClosed
+        ? sig.highestPriceSinceSignal || sig.entryPrice
+        : Math.max(
+            sig.highestPriceSinceSignal || sig.entryPrice,
+            hasLivePrice ? livePrice : sig.entryPrice
+          );
+      const trackedLow = isTradeClosed
+        ? sig.lowestPriceSinceSignal || sig.entryPrice
+        : Math.min(
+            sig.lowestPriceSinceSignal || sig.entryPrice,
+            hasLivePrice ? livePrice : sig.entryPrice
+          );
 
       // Favorable move vs TP1 (for 60% Auto Break-Even threshold)
       const maxFavDistance = isLong
         ? Math.max(0, trackedHigh - sig.entryPrice)
         : Math.max(0, sig.entryPrice - trackedLow);
-      const outcome = classifyTradeOutcome(sig);
       const tp1ProgressRatio = tp1Dist > 0 ? maxFavDistance / tp1Dist : 0;
-      const reached60PctTp1 = tp1ProgressRatio >= 0.6 || sig.highestTpHit >= 1;
-      const isBreakEvenProtected = autoBreakEven && reached60PctTp1 && outcome.isPending;
+      const reached60PctTp1 = tp1ProgressRatio >= 0.6 || anyTpHit;
+      const isBreakEvenProtected = Boolean(
+        sig.breakevenActive || anyTpHit || (autoBreakEven && reached60PctTp1 && outcome.isPending)
+      );
 
       const rawPriceDiffPct =
         hasLivePrice && sig.entryPrice > 0
@@ -548,7 +562,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           : outcome.displayRoiPct;
 
       // Apply Auto Break-Even protection floor if active and open price pulls back past entry
-      if (isBreakEvenProtected && roiPct < 0) {
+      if (isBreakEvenProtected && outcome.isPending && roiPct < 0) {
         roiPct = 0;
       }
 
@@ -576,9 +590,18 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                 : ((sig.entryPrice - trackedHigh) / sig.entryPrice) * sig.leverageNum * 100
             )
           : 0;
-      const rawMaePct = sig.stoppedOut ? Math.min(rawMaeCandidate, slRoiPct) : rawMaeCandidate;
+      // Freeze MAE at SL loss on SL hit — never let post-SL candles push MAE beyond SL (e.g., -83% on a -37% SL)
+      const rawMaePct =
+        sig.stoppedOut || outcome.isStrictLoss
+          ? Math.max(Math.min(rawMaeCandidate, 0), Math.min(slRoiPct, sig.stoppedOutRoiPct ?? slRoiPct))
+          : rawMaeCandidate;
 
-      const effectiveSl = isBreakEvenProtected ? sig.entryPrice : sig.stopLossPrice;
+      // Move SL display to Break-Even (Entry Price) or better trailing SL whenever TP1+ is hit
+      const effectiveSl = isBreakEvenProtected
+        ? isLong
+          ? Math.max(sig.stopLossPrice, sig.entryPrice)
+          : Math.min(sig.stopLossPrice, sig.entryPrice)
+        : sig.stopLossPrice;
       const referencePrice =
         outcome.isTenPercentWin && outcome.bestTpHit && (outcome.hadRunnerStopOut || sig.isClosedHistory || !hasLivePrice)
           ? outcome.bestTpHit.price
@@ -1220,7 +1243,39 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
 
                 {!isLiveInTrade && (
                   <div className="flex items-center justify-between text-[10px] font-mono mb-2.5 px-1 text-[#94A3B8]">
-                    <span>{formatExecutionDateTime(execTimestamp)}</span>
+                    <span>
+                      {formatExecutionDateTime(
+                        execTimestamp || sig.outcome.bestTpHit?.hitAt || sig.stoppedOutAt,
+                        (() => {
+                          const sLabel = String(sig.statusLabel || sig.status || '').toUpperCase();
+                          if (sLabel.includes('SL HIT') || sig.outcome.isStrictLoss || sig.stoppedOut) {
+                            return 'Trade Closed (SL)';
+                          }
+                          if (sLabel.includes('TP2') || sig.highestTpHit === 2) {
+                            return 'TP2 Hit';
+                          }
+                          if (sLabel.includes('TP1') || sig.highestTpHit === 1) {
+                            return 'TP1 Hit';
+                          }
+                          if (sig.outcome.isTenPercentWin) {
+                            return `${sig.outcome.bestTpHit?.label || 'TP'} Hit`;
+                          }
+                          if (sig.outcome.isBreakevenSmall) {
+                            return 'Trade Closed (BE)';
+                          }
+                          if (sLabel === 'CLOSED' || sig.isClosedHistory) {
+                            return 'Trade Closed';
+                          }
+                          if (sig.highestTpHit >= 1 || sig.targets.some((t) => Boolean(t.hit))) {
+                            return `Active • TP${sig.highestTpHit} Hit`;
+                          }
+                          if (sLabel === 'ACTIVE' || sig.entryHit || !sig.outcome.isPending) {
+                            return 'Active Trade';
+                          }
+                          return 'Pending Entry';
+                        })()
+                      )}
+                    </span>
                     <span className="text-slate-300 font-bold flex items-center gap-1">
                       <Clock className="w-3 h-3 text-slate-400" />
                       <span>{durationText}</span>
@@ -1400,6 +1455,9 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       sig.leverageNum
                     );
                     const isRunnerStopAfterWin = sig.outcome.isTenPercentWin && sig.outcome.hadRunnerStopOut;
+                    const isSlAtBreakEven =
+                      sig.entryPrice > 0 &&
+                      Math.abs(sig.effectiveSl - sig.entryPrice) / sig.entryPrice < 0.001;
                     return (
                       <div
                         className={`rounded-xl py-1.5 px-1 border ${
@@ -1414,11 +1472,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       >
                         <div className="text-[#94A3B8] text-[9px]">
                           {isRunnerStopAfterWin
-                            ? 'Runner SL'
+                            ? isSlAtBreakEven
+                              ? 'Break-Even • BE/SL'
+                              : 'Trailing SL'
                             : sig.isBreakEvenProtected
-                            ? 'Break-Even'
+                            ? isSlAtBreakEven
+                              ? 'Break-Even'
+                              : 'Trailing SL'
                             : 'Stop Loss'}{' '}
-                          {sig.stoppedOut ? (isRunnerStopAfterWin ? '• BE/SL' : '❌') : ''}
+                          {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${

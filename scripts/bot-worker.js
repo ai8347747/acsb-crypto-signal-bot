@@ -484,7 +484,17 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   // 5. Minimum 1:2 Risk-to-Reward (R:R) ratio guaranteed by ATR stop-loss buffer
   confluenceConditionsMet++;
 
-  const isVerifiedInstitutional = confluenceConditionsMet >= 4;
+  // Safety Filter: Reject signal if 4 or more indicators warn against the entry direction
+  const isLongDir = direction === 'LONG';
+  const opposingWarnings = [];
+  if (isLongDir ? tf15m.bias < 0 : tf15m.bias > 0) opposingWarnings.push('15m Bias');
+  if (isLongDir ? tf1h.bias < 0 : tf1h.bias > 0) opposingWarnings.push('1H Bias');
+  if (isLongDir ? tf4h.bias < 0 : tf4h.bias > 0) opposingWarnings.push('4H Bias');
+  if (isLongDir ? tf15m.takerBuyRatio < 0.46 : tf15m.takerBuyRatio > 0.54) opposingWarnings.push('15m Flow');
+  if (isLongDir ? tf1h.takerBuyRatio < 0.46 : tf1h.takerBuyRatio > 0.54) opposingWarnings.push('1H Flow');
+  const opposingBlocked = opposingWarnings.length >= 4;
+
+  const isVerifiedInstitutional = !opposingBlocked && confluenceConditionsMet >= 4;
   const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
   const score = isVerifiedInstitutional
     ? Math.max(80, Math.min(99, Math.round(rawScore * 1.15)))
@@ -492,7 +502,9 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
 
   const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
   const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
-  if (isVerifiedInstitutional) {
+  if (opposingBlocked) {
+    combinedReasons.unshift(`Opposing Indicators Veto (${opposingWarnings.length}/4+)`);
+  } else if (isVerifiedInstitutional) {
     combinedReasons.unshift(`Institutional Confluence (${confluenceConditionsMet}/5 Met)`);
   }
 
@@ -531,11 +543,22 @@ function createSignalFromAnalysis(analysis, nowMs) {
   const slMove = Math.min(0.025, Math.max(0.018, (avgAtrPct / 100) * 1.35));
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
 
-  // Full TP1..TP8 progression (Scalping 1-3, Day Trading 4-6, Swing 7-8)
-  const targetMoves = [0.0075, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
+  // Dynamic Leverage Cap & SL Distance Guard (prevent liquidation before SL)
+  const slDistancePct = avgEntry > 0 ? (Math.abs(avgEntry - stopLossPrice) / avgEntry) * 100 : 2.0;
+  const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : DEFAULT_LEVERAGE;
+  if (slDistancePct > 10.0 || (slDistancePct > 3.5 && DEFAULT_LEVERAGE >= 15)) {
+    return null;
+  }
+  const safeLeverageNum = Math.max(1, Math.min(leverageNum, maxSafeLeverage));
+  const safePositionSizeUsd = margin * safeLeverageNum;
+
+  // Exact leverage-based +10% ROI for TP1; keep TP2..TP8 progression relative to strategy
+  const tp1SpotMove = 0.10 / safeLeverageNum;
+  const targetMoves = [tp1SpotMove, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
   const targets = targetMoves.map((move, idx) => {
-    const price = isLong ? avgEntry * (1 + move) : avgEntry * (1 - move);
-    const roiPct = computeLevelRoiPct(direction, avgEntry, price, leverageNum);
+    const rawPrice = isLong ? avgEntry * (1 + move) : avgEntry * (1 - move);
+    const price = Math.max(avgEntry * 0.05, rawPrice);
+    const roiPct = computeLevelRoiPct(direction, avgEntry, price, safeLeverageNum);
     return {
       level: idx + 1,
       label: `TP${idx + 1}`,
@@ -546,25 +569,36 @@ function createSignalFromAnalysis(analysis, nowMs) {
       hitAtMs: null
     };
   });
+  for (let i = 1; i < targets.length; i++) {
+    const prev = targets[i - 1].price;
+    const cur = targets[i].price;
+    const ordered = isLong ? cur <= prev : cur >= prev;
+    if (ordered) {
+      const nextPrice = Math.max(avgEntry * 0.05, isLong ? prev * 1.005 : prev * 0.995);
+      targets[i].price = nextPrice;
+      targets[i].priceFormatted = formatDynamicPrice(nextPrice);
+      targets[i].expectedRoiPct = computeLevelRoiPct(direction, avgEntry, nextPrice, safeLeverageNum);
+    }
+  }
 
   const tp3Price = targets[2].price;
   const riskMetrics = computeSignalRiskMetrics({
     avgEntry,
     stoplossPrice: stopLossPrice,
     tp3Price,
-    leverageNum,
-    positionSizeUsd
+    leverageNum: safeLeverageNum,
+    positionSizeUsd: safePositionSizeUsd
   });
 
-  const riskUsd = ((positionSizeUsd * riskMetrics.slPercentNum) / 100).toFixed(2);
+  const riskUsd = ((safePositionSizeUsd * riskMetrics.slPercentNum) / 100).toFixed(2);
 
   return {
     id: `acsb-${symbol.toLowerCase()}-${nowMs}`,
     symbol,
     pair,
     direction,
-    leverageNum,
-    leverageLabel: `Cross ${leverageNum}x`,
+    leverageNum: safeLeverageNum,
+    leverageLabel: `Cross ${safeLeverageNum}x`,
     entryPrice: avgEntry,
     entryRange,
     stopLossPrice,
@@ -970,6 +1004,7 @@ async function runWorker() {
       }
 
       const newSig = createSignalFromAnalysis(analysis, startedAt);
+      if (!newSig) continue;
       const msg = formatTelegramNewSignalHtml(newSig);
       if (!newSig.newAlertSent && !newSig.entryTelegramSent) {
         const res = await sendTelegramMessage(botToken, chatId, msg.html, {

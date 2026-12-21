@@ -32,9 +32,18 @@ import {
   isSignalWithinDayBounds,
   getSignalLatestActivityMs
 } from '../utils/tradeOutcome';
-import { persistTradePortfolio, ensureOnlineSyncListener, COLLECTION_TRADES_PORTFOLIO } from '../services/permanentPersistence';
-import { collection, onSnapshot, query, limit } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import {
+  persistTradePortfolio,
+  ensureOnlineSyncListener
+} from '../services/permanentPersistence';
+import {
+  supabase,
+  isSupabaseConfigured,
+  TABLE_SIGNALS_HISTORY,
+  normalizeSignalDirection,
+  normalizeSignalStatus,
+  type SignalsHistoryRow
+} from '../lib/supabase';
 
 export type SyncedTradeStatus =
   | 'MONITORING'
@@ -111,6 +120,12 @@ export interface SyncedSignalItem {
   lockedAtMs?: number;
   lockedPrice?: number;
   lockedRoiPct?: number;
+  dateKey?: string;
+  statusLabel?: string;
+  slHit?: boolean;
+  frozen?: boolean;
+  maePct?: number;
+  mfePct?: number;
 }
 
 export interface TelegramFeedPost {
@@ -357,64 +372,182 @@ function getLocalDateKey(date: Date = new Date()): string {
   return getTimezoneDateKey(date.getTime(), DEFAULT_PORTFOLIO_TIMEZONE);
 }
 
+function extractLifecycleFlags(raw: Record<string, unknown>, riskObj: Record<string, unknown>) {
+  const statusStr = String(raw.status ?? '').toUpperCase().trim();
+  const statusLabelStr = String(raw.status_label ?? '').toUpperCase().trim();
+  const lifecycleTokens = [statusStr, statusLabelStr].filter(
+    t => t && t !== 'LONG' && t !== 'SHORT' && t !== 'NEUTRAL'
+  );
+
+  let highestFromFlags = 0;
+  for (let lvl = 1; lvl <= 8; lvl++) {
+    const hitBool =
+      raw[`tp${lvl}_hit`] === true ||
+      riskObj[`tp${lvl}_hit`] === true ||
+      lifecycleTokens.some(t => t.includes(`TP${lvl} HIT`) || t.includes(`TP${lvl}_HIT`));
+    if (hitBool && lvl > highestFromFlags) {
+      highestFromFlags = lvl;
+    }
+  }
+
+  const slFromFlags =
+    raw.stoppedOut === true ||
+    raw.sl_hit === true ||
+    riskObj.sl_hit === true ||
+    lifecycleTokens.some(t => t.includes('SL HIT') || t.includes('SL_HIT') || t.includes('STOPPED OUT'));
+
+  const isClosedToken =
+    raw.isClosedHistory === true ||
+    raw.archived === true ||
+    raw.frozen === true ||
+    lifecycleTokens.some(t => t === 'CLOSED' || t === 'COMPLETED' || t === 'EXPIRED');
+
+  return { highestFromFlags, slFromFlags, isClosedToken, statusStr, statusLabelStr };
+}
+
 function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignalItem | null {
-  if (
-    typeof raw.id !== 'string' ||
-    typeof raw.symbol !== 'string' ||
-    typeof raw.pair !== 'string' ||
-    (raw.direction !== 'LONG' && raw.direction !== 'SHORT') ||
-    typeof raw.entryPrice !== 'number' ||
-    raw.entryPrice <= 0 ||
-    typeof raw.stopLossPrice !== 'number' ||
-    raw.stopLossPrice <= 0 ||
-    !Array.isArray(raw.targets) ||
-    raw.targets.length === 0
-  ) {
+  const id =
+    typeof raw.id === 'string' && raw.id.trim().length > 0
+      ? raw.id.trim()
+      : typeof raw.signal_id === 'string' && raw.signal_id.trim().length > 0
+      ? raw.signal_id.trim()
+      : '';
+  if (!id) return null;
+
+  const riskObj =
+    raw.risk && typeof raw.risk === 'object' ? (raw.risk as Record<string, unknown>) : {};
+  const masterObj =
+    raw.master && typeof raw.master === 'object' ? (raw.master as Record<string, unknown>) : {};
+
+  // STRICT: derive direction ONLY from direction / risk.direction / master.direction / master.signal
+  // NEVER derive direction from status_label
+  const rawDirCandidate = String(
+    raw.direction ?? riskObj.direction ?? masterObj.direction ?? masterObj.signal ?? ''
+  )
+    .toUpperCase()
+    .trim();
+  const direction: 'LONG' | 'SHORT' | null =
+    rawDirCandidate === 'LONG' || rawDirCandidate === 'BUY'
+      ? 'LONG'
+      : rawDirCandidate === 'SHORT' || rawDirCandidate === 'SELL'
+      ? 'SHORT'
+      : null;
+  if (!direction) return null;
+
+  const rawPair =
+    typeof raw.pair === 'string' && raw.pair.trim().length > 0
+      ? raw.pair.trim().toUpperCase()
+      : typeof raw.coin === 'string' && raw.coin.trim().length > 0
+      ? raw.coin.trim().toUpperCase()
+      : '';
+  const rawSymbol =
+    typeof raw.symbol === 'string' && raw.symbol.trim().length > 0
+      ? raw.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+      : rawPair.replace(/[^A-Z0-9]/g, '');
+  if (!rawSymbol) return null;
+
+  const symbol = rawSymbol.endsWith('USDT') ? rawSymbol : `${rawSymbol}USDT`;
+  const pair =
+    rawPair && rawPair.includes('/')
+      ? rawPair
+      : `${symbol.replace(/USDT$/, '')}/USDT`;
+
+  const entryPrice = Number(
+    raw.entryPrice ?? raw.entry_price ?? riskObj.entry_price ?? riskObj.entryPrice ?? 0
+  );
+  const stopLossPrice = Number(
+    raw.stopLossPrice ?? raw.sl_price ?? raw.stop_loss ?? riskObj.sl_price ?? riskObj.stopLossPrice ?? 0
+  );
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(stopLossPrice) || stopLossPrice <= 0) {
     return null;
   }
 
-  const direction = raw.direction;
-  const leverageNum = typeof raw.leverageNum === 'number' && raw.leverageNum > 0 ? raw.leverageNum : 20;
-  const margin = typeof raw.margin === 'number' && raw.margin > 0 ? raw.margin : 50;
-  const entryPrice = raw.entryPrice;
-  const stopLossPrice = raw.stopLossPrice;
+  const rawLev = Number(raw.leverageNum ?? raw.leverage ?? riskObj.leverage ?? 20);
+  const leverageNum = Number.isFinite(rawLev) && rawLev > 0 ? rawLev : 20;
+  const rawMargin = Number(raw.margin ?? raw.margin_usd ?? riskObj.margin ?? 50);
+  const margin = Number.isFinite(rawMargin) && rawMargin > 0 ? rawMargin : 50;
 
-  const rawTargets = raw.targets as Array<Record<string, unknown>>;
-  const fiveTargets: SyncedTargetLevel[] = rawTargets.slice(0, 5).map((t, idx) => {
-    const level = typeof t.level === 'number' ? t.level : idx + 1;
-    const price = typeof t.price === 'number' ? t.price : entryPrice;
-    const priceFormatted =
-      typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(price);
-    const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, price, leverageNum);
-    const hit = Boolean(t.hit);
-    const hitAt = typeof t.hitAtMs === 'number' ? t.hitAtMs : typeof t.hitAt === 'number' ? t.hitAt : undefined;
-    return {
-      level,
-      label: typeof t.label === 'string' ? t.label : `TP${level}`,
-      price,
-      priceFormatted,
-      expectedRoiPct,
-      hit,
-      hitAt,
-      hitRoiPct: hit ? expectedRoiPct : undefined
-    };
-  });
+  let fiveTargets: SyncedTargetLevel[] = [];
+  let extraTargets: Array<{ targetNum: number; price: string; roi: string; hit?: boolean }> = [];
 
-  const extraTargets = rawTargets.slice(5, 8).map((t, idx) => {
-    const level = typeof t.level === 'number' ? t.level : idx + 6;
-    const price = typeof t.price === 'number' ? t.price : entryPrice;
-    const priceFormatted =
-      typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(price);
-    const roiPct = computeLevelRoiPct(direction, entryPrice, price, leverageNum);
-    return {
-      targetNum: level,
-      price: priceFormatted,
-      roi: `+${roiPct.toFixed(1)}% ROI`,
-      hit: Boolean(t.hit)
-    };
-  });
+  if (Array.isArray(raw.targets) && raw.targets.length > 0) {
+    const rawTargets = raw.targets as Array<Record<string, unknown>>;
+    fiveTargets = rawTargets.slice(0, 5).map((t, idx) => {
+      const level = typeof t.level === 'number' ? t.level : idx + 1;
+      const price = Number(t.price ?? entryPrice);
+      const safePrice = Number.isFinite(price) && price > 0 ? price : entryPrice;
+      const priceFormatted =
+        typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(safePrice);
+      const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, safePrice, leverageNum);
+      const hit = Boolean(t.hit || raw[`tp${level}_hit`] === true || riskObj[`tp${level}_hit`] === true);
+      const hitAt =
+        typeof t.hitAtMs === 'number' ? t.hitAtMs : typeof t.hitAt === 'number' ? t.hitAt : undefined;
+      return {
+        level,
+        label: typeof t.label === 'string' ? t.label : `TP${level}`,
+        price: safePrice,
+        priceFormatted,
+        expectedRoiPct,
+        hit,
+        hitAt,
+        hitRoiPct: hit ? expectedRoiPct : undefined
+      };
+    });
 
-  const tp3Price = fiveTargets[2]?.price || entryPrice;
+    extraTargets = rawTargets.slice(5, 8).map((t, idx) => {
+      const level = typeof t.level === 'number' ? t.level : idx + 6;
+      const price = Number(t.price ?? entryPrice);
+      const safePrice = Number.isFinite(price) && price > 0 ? price : entryPrice;
+      const priceFormatted =
+        typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(safePrice);
+      const roiPct = computeLevelRoiPct(direction, entryPrice, safePrice, leverageNum);
+      return {
+        targetNum: level,
+        price: priceFormatted,
+        roi: `+${roiPct.toFixed(1)}% ROI`,
+        hit: Boolean(t.hit)
+      };
+    });
+  } else {
+    // Support Firestore signals_history docs using nested risk.tp1_price..tp5_price
+    const builtLevels: SyncedTargetLevel[] = [];
+    for (let lvl = 1; lvl <= 5; lvl++) {
+      const tpVal = Number(
+        raw[`tp${lvl}_price`] ?? riskObj[`tp${lvl}_price`] ?? (lvl === 1 ? raw.tp1 : lvl === 2 ? raw.tp2 : lvl === 3 ? raw.tp3 : 0)
+      );
+      if (Number.isFinite(tpVal) && tpVal > 0) {
+        const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, tpVal, leverageNum);
+        const hit = Boolean(raw[`tp${lvl}_hit`] === true || riskObj[`tp${lvl}_hit`] === true);
+        builtLevels.push({
+          level: lvl,
+          label: `TP${lvl}`,
+          price: tpVal,
+          priceFormatted: formatDynamicPrice(tpVal),
+          expectedRoiPct,
+          hit,
+          hitRoiPct: hit ? expectedRoiPct : undefined
+        });
+      }
+    }
+    if (builtLevels.length === 0) {
+      // Fallback only to exact leverage-based 10% ROI TP1 if doc omitted tp prices
+      const tp1Fallback = computeTenPercentTargetPrice(direction, entryPrice, leverageNum);
+      if (tp1Fallback > 0) {
+        builtLevels.push({
+          level: 1,
+          label: 'TP1',
+          price: tp1Fallback,
+          priceFormatted: formatDynamicPrice(tp1Fallback),
+          expectedRoiPct: computeLevelRoiPct(direction, entryPrice, tp1Fallback, leverageNum),
+          hit: Boolean(raw.tp1_hit === true || riskObj.tp1_hit === true)
+        });
+      }
+    }
+    if (builtLevels.length === 0) return null;
+    fiveTargets = builtLevels;
+  }
+
+  const tp3Price = fiveTargets[2]?.price || fiveTargets[fiveTargets.length - 1]?.price || entryPrice;
   const riskMetrics = computeSignalRiskMetrics({
     avgEntry: entryPrice,
     stoplossPrice: stopLossPrice,
@@ -423,14 +556,24 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     positionSizeUsd: margin * leverageNum
   });
 
+  const dateKeyRaw =
+    typeof raw.date_key === 'string' && raw.date_key.trim().length > 0
+      ? raw.date_key.trim()
+      : typeof raw.dateKey === 'string' && raw.dateKey.trim().length > 0
+      ? raw.dateKey.trim()
+      : undefined;
+
   const parsedCreatedAtMs =
     parseSignalTimestampMs(raw.createdAtMs) ??
+    parseSignalTimestampMs(raw.created_at_ms) ??
     parseSignalTimestampMs(raw.createdAt) ??
+    parseSignalTimestampMs(raw.created_at) ??
     parseSignalTimestampMs(raw.generatedAtMs) ??
     parseSignalTimestampMs(raw.generatedAt) ??
     parseSignalTimestampMs(raw.timestamp);
   const createdAtMs = parsedCreatedAtMs ?? 0;
-  const lastCheckedAtMs = parseSignalTimestampMs(raw.lastCheckedAtMs) ?? createdAtMs;
+  const lastCheckedAtMs = parseSignalTimestampMs(raw.lastCheckedAtMs ?? raw.updated_at_ms) ?? createdAtMs;
+
   const highestPriceSinceSignal =
     typeof raw.highestPriceSinceSignal === 'number' && raw.highestPriceSinceSignal > 0
       ? raw.highestPriceSinceSignal
@@ -451,9 +594,21 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     highestPriceSinceSignal >= entryPrice * 0.998 &&
     lowestPriceSinceSignal <= entryPrice * 1.002;
 
-  const highestTpHit = typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0;
-  const stoppedOut = Boolean(raw.stoppedOut);
-  const entryHit = Boolean(raw.entryHit) || Boolean(raw.entryTelegramSent) || highestTpHit > 0 || stoppedOut || straddledEntry;
+  const { highestFromFlags, slFromFlags, isClosedToken, statusLabelStr } = extractLifecycleFlags(raw, riskObj);
+  const highestTargetHit = fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0);
+  const highestTpHit = Math.max(
+    typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0,
+    highestFromFlags,
+    highestTargetHit
+  );
+  const stoppedOut = slFromFlags;
+  const entryHit =
+    Boolean(raw.entryHit) ||
+    Boolean(raw.entry_hit) ||
+    Boolean(raw.entryTelegramSent) ||
+    highestTpHit > 0 ||
+    stoppedOut ||
+    straddledEntry;
   const entryHitAt =
     parseSignalTimestampMs(raw.entryHitAtMs) ??
     parseSignalTimestampMs(raw.entryHitAt) ??
@@ -467,6 +622,8 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     ? 'STOPPED OUT'
     : highestTpHit > 0
     ? (`TP${highestTpHit} HIT ✅` as SyncedTradeStatus)
+    : isClosedToken
+    ? 'MONITORING'
     : 'MONITORING';
 
   const rawLocked =
@@ -475,7 +632,7 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
       : raw.locked_status === 'WIN_10_ROI' || raw.locked_status === 'LOSS_SL'
       ? raw.locked_status
       : undefined;
-  const localLock = readLockedOutcomeMap()[raw.id];
+  const localLock = readLockedOutcomeMap()[id];
   const lockedStatus = localLock?.status ?? rawLocked;
   const lockedAtMs =
     localLock?.lockedAtMs ??
@@ -487,10 +644,27 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     localLock?.lockedRoiPct ??
     (typeof raw.lockedRoiPct === 'number' && Number.isFinite(raw.lockedRoiPct) ? raw.lockedRoiPct : undefined);
 
+  const normalizedStatusLabel =
+    statusLabelStr && statusLabelStr !== 'LONG' && statusLabelStr !== 'SHORT'
+      ? statusLabelStr
+      : stoppedOut
+      ? 'SL HIT'
+      : highestTpHit > 0
+      ? `TP${highestTpHit} HIT`
+      : isClosedToken
+      ? 'CLOSED'
+      : entryHit
+      ? 'ACTIVE'
+      : 'PENDING';
+
+  const frozen = Boolean(raw.frozen || stoppedOut || isClosedToken || highestTpHit >= 5);
+  const rawMae = Number(raw.mae_pct ?? raw.maePct);
+  const rawMfe = Number(raw.mfe_pct ?? raw.mfePct);
+
   return {
-    id: raw.id,
-    symbol: raw.symbol.toUpperCase(),
-    pair: raw.pair,
+    id,
+    symbol,
+    pair,
     direction,
     leverageNum,
     leverageLabel: typeof raw.leverageLabel === 'string' ? raw.leverageLabel : `Cross ${leverageNum}x`,
@@ -506,11 +680,11 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     marginLabel: typeof raw.marginLabel === 'string' ? raw.marginLabel : `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
     positionSizeLabel: riskMetrics.positionSizeLabel,
     riskReward: riskMetrics.riskRewardLabel,
-    score: typeof raw.score === 'number' ? raw.score : 75,
+    score: typeof raw.score === 'number' ? raw.score : typeof masterObj.confidence === 'number' ? masterObj.confidence : 75,
     analysisSentiment:
       raw.analysisSentiment === 'Bearish' || direction === 'SHORT' ? 'Bearish' : 'Bullish',
     reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
-    exchange: typeof raw.exchange === 'string' ? raw.exchange : 'Binance / Bybit / OKX',
+    exchange: typeof raw.exchange === 'string' ? raw.exchange : 'Binance Futures',
     timeframe: typeof raw.timeframe === 'string' ? raw.timeframe : '1H',
     createdAtMs,
     trackingStartedAtMs: Math.max(createdAtMs, lastCheckedAtMs),
@@ -523,8 +697,11 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     stoppedOut,
     stoppedOutAt,
     stoppedOutRoiPct: stoppedOut
-      ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
+      ? (typeof raw.stoppedOutRoiPct === 'number' && Number.isFinite(raw.stoppedOutRoiPct)
+          ? raw.stoppedOutRoiPct
+          : computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum))
       : undefined,
+    isClosedHistory: Boolean(isClosedToken || stoppedOut),
     anchoredToLive: true,
     source: 'GITHUB_BOT',
     signalCode: typeof raw.signalCode === 'string' ? raw.signalCode : undefined,
@@ -532,7 +709,7 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
       typeof raw.telegramMessageId === 'number' && Number.isFinite(raw.telegramMessageId) && raw.telegramMessageId > 0
         ? Math.floor(raw.telegramMessageId)
         : null,
-    breakevenActive: Boolean(raw.breakevenActive),
+    breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
     newAlertSent: Boolean(raw.newAlertSent ?? raw.entryTelegramSent),
     tp1AlertSent: Boolean(raw.tp1AlertSent),
     tp2AlertSent: Boolean(raw.tp2AlertSent),
@@ -541,7 +718,13 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     lockedStatus,
     lockedAtMs,
     lockedPrice,
-    lockedRoiPct
+    lockedRoiPct,
+    dateKey: dateKeyRaw,
+    statusLabel: normalizedStatusLabel,
+    slHit: stoppedOut,
+    frozen,
+    maePct: Number.isFinite(rawMae) ? rawMae : undefined,
+    mfePct: Number.isFinite(rawMfe) ? rawMfe : undefined
   };
 }
 
@@ -864,89 +1047,358 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [syncFromGitHub]);
 
-  // Real-time Firestore onSnapshot sync from GitHub Actions worker (trades_portfolio)
-  useEffect(() => {
-    let unsub: (() => void) | null = null;
-    try {
-      const q = query(collection(db, COLLECTION_TRADES_PORTFOLIO), limit(250));
-      unsub = onSnapshot(
-        q,
-        (snapshot) => {
-          const liveActive: SyncedSignalItem[] = [];
-          const liveClosed: SyncedSignalItem[] = [];
+  // Map a flat Supabase PostgreSQL signals_history row (+ raw_data jsonb) into SyncedSignalItem
+  const mapSupabaseRowToSyncedItem = useCallback((row: SignalsHistoryRow): SyncedSignalItem | null => {
+    const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+    const direction = normalizeSignalDirection(row.direction);
+    if (!direction) return null;
 
-          snapshot.forEach((docSnap) => {
-            const raw = docSnap.data() as Record<string, unknown>;
-            if (!raw) return;
-            const mapped = mapGitHubSignalToSyncedItem({ ...raw, id: typeof raw.id === 'string' ? raw.id : docSnap.id });
-            if (!mapped) return;
-            const isClosed = Boolean(raw.isClosedHistory || raw.archived || mapped.stoppedOut || mapped.highestTpHit >= 8);
-            if (isClosed) {
-              liveClosed.push({ ...mapped, isClosedHistory: true });
-            } else {
-              liveActive.push(mapped);
-            }
-          });
-
-          if (liveActive.length > 0) {
-            setSyncedSignals((prev) => {
-              const map = new Map<string, SyncedSignalItem>();
-              prev.forEach((s) => map.set(s.id, s));
-              liveActive.forEach((s) => {
-                const existing = map.get(s.id);
-                if (existing?.lockedStatus && !s.lockedStatus) {
-                  map.set(s.id, {
-                    ...s,
-                    lockedStatus: existing.lockedStatus,
-                    lockedAtMs: existing.lockedAtMs,
-                    lockedPrice: existing.lockedPrice,
-                    lockedRoiPct: existing.lockedRoiPct
-                  });
-                } else {
-                  map.set(s.id, s);
-                }
-              });
-              return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-            });
-          }
-
-          if (liveClosed.length > 0) {
-            setClosedSignals((prev) => {
-              const map = new Map<string, SyncedSignalItem>();
-              prev.forEach((s) => map.set(s.id, s));
-              liveClosed.forEach((s) => {
-                const existing = map.get(s.id);
-                if (existing?.lockedStatus && !s.lockedStatus) {
-                  map.set(s.id, {
-                    ...s,
-                    lockedStatus: existing.lockedStatus,
-                    lockedAtMs: existing.lockedAtMs,
-                    lockedPrice: existing.lockedPrice,
-                    lockedRoiPct: existing.lockedRoiPct
-                  });
-                } else {
-                  map.set(s.id, s);
-                }
-              });
-              return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-            });
-          }
-
-          setFirestoreReady(true);
-        },
-        () => {
-          // Graceful fallback when Firestore rules/network are unavailable
-          setFirestoreReady(true);
-        }
-      );
-    } catch {
-      setFirestoreReady(true);
+    const entryPrice = Number(row.entry_price || 0);
+    const stopLossPrice = Number(row.sl_price || 0);
+    if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(stopLossPrice) || stopLossPrice <= 0) {
+      return null;
     }
 
-    return () => {
-      if (unsub) unsub();
+    const leverageNum = Number(row.leverage) > 0 ? Number(row.leverage) : 10;
+    const symbolClean = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const symbol = symbolClean.endsWith('USDT') ? symbolClean : `${symbolClean}USDT`;
+    const pair =
+      typeof raw.pair === 'string' && raw.pair.includes('/')
+        ? raw.pair
+        : `${symbol.replace(/USDT$/, '')}/USDT`;
+
+    const lifecycleStatus = normalizeSignalStatus(row.status, {
+      slHit: Boolean(raw.sl_hit || raw.stoppedOut || row.status === 'SL HIT'),
+      highestTpHit: Number(raw.highestTpHit || 0),
+      archived: Boolean(row.archived || raw.frozen),
+      entryHit: row.status !== 'PENDING'
+    });
+
+    const rawTargets = Array.isArray(raw.targets) ? (raw.targets as Array<Record<string, unknown>>) : [];
+    const fiveTargets: SyncedTargetLevel[] =
+      rawTargets.length > 0
+        ? rawTargets.slice(0, 5).map((t, idx) => {
+            const level = typeof t.level === 'number' ? t.level : idx + 1;
+            const price = Number(t.price ?? entryPrice);
+            const safePrice = Number.isFinite(price) && price > 0 ? price : entryPrice;
+            const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, safePrice, leverageNum);
+            const hit = Boolean(
+              t.hit ||
+                raw[`tp${level}_hit`] === true ||
+                (level === 1 && (lifecycleStatus === 'TP1 HIT' || lifecycleStatus === 'TP2 HIT')) ||
+                (level === 2 && lifecycleStatus === 'TP2 HIT')
+            );
+            return {
+              level,
+              label: typeof t.label === 'string' ? t.label : `TP${level}`,
+              price: safePrice,
+              priceFormatted: typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(safePrice),
+              expectedRoiPct,
+              hit,
+              hitAt: typeof t.hitAt === 'number' ? t.hitAt : undefined,
+              hitRoiPct: hit ? expectedRoiPct : undefined
+            };
+          })
+        : ([
+            row.tp1_price ? { level: 1, price: Number(row.tp1_price) } : null,
+            row.tp2_price ? { level: 2, price: Number(row.tp2_price) } : null,
+            row.tp3_price ? { level: 3, price: Number(row.tp3_price) } : null
+          ].filter(Boolean) as Array<{ level: number; price: number }>).map((tp) => {
+            const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, tp.price, leverageNum);
+            const hit = Boolean(
+              raw[`tp${tp.level}_hit`] === true ||
+                (tp.level === 1 && (lifecycleStatus === 'TP1 HIT' || lifecycleStatus === 'TP2 HIT')) ||
+                (tp.level === 2 && lifecycleStatus === 'TP2 HIT')
+            );
+            return {
+              level: tp.level,
+              label: `TP${tp.level}`,
+              price: tp.price,
+              priceFormatted: formatDynamicPrice(tp.price),
+              expectedRoiPct,
+              hit,
+              hitRoiPct: hit ? expectedRoiPct : undefined
+            };
+          });
+
+    if (fiveTargets.length === 0) {
+      const tp1Fallback = computeTenPercentTargetPrice(direction, entryPrice, leverageNum);
+      if (tp1Fallback > 0) {
+        fiveTargets.push({
+          level: 1,
+          label: 'TP1',
+          price: tp1Fallback,
+          priceFormatted: formatDynamicPrice(tp1Fallback),
+          expectedRoiPct: computeLevelRoiPct(direction, entryPrice, tp1Fallback, leverageNum),
+          hit: lifecycleStatus === 'TP1 HIT' || lifecycleStatus === 'TP2 HIT'
+        });
+      }
+    }
+
+    const highestTpHit = Math.max(
+      Number(raw.highestTpHit || 0),
+      lifecycleStatus === 'TP2 HIT' ? 2 : lifecycleStatus === 'TP1 HIT' ? 1 : 0,
+      fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0)
+    );
+    const stoppedOut = lifecycleStatus === 'SL HIT' || Boolean(raw.sl_hit || raw.stoppedOut);
+    const isClosed = Boolean(row.archived || raw.frozen || stoppedOut || lifecycleStatus === 'CLOSED');
+    const entryHit = Boolean(lifecycleStatus !== 'PENDING' || highestTpHit > 0 || stoppedOut);
+
+    const createdAtMs = parseSignalTimestampMs(row.created_at) ?? 0;
+    const updatedAtMs = parseSignalTimestampMs(row.updated_at) ?? createdAtMs;
+    const margin = Number(raw.margin || 50);
+    const tp3Price = fiveTargets[2]?.price || fiveTargets[fiveTargets.length - 1]?.price || entryPrice;
+    const riskMetrics = computeSignalRiskMetrics({
+      avgEntry: entryPrice,
+      stoplossPrice: stopLossPrice,
+      tp3Price,
+      leverageNum,
+      positionSizeUsd: margin * leverageNum
+    });
+
+    const syncedStatus: SyncedTradeStatus = stoppedOut
+      ? 'STOPPED OUT'
+      : highestTpHit > 0
+      ? (`TP${highestTpHit} HIT ✅` as SyncedTradeStatus)
+      : lifecycleStatus === 'ACTIVE'
+      ? 'ACTIVE'
+      : 'MONITORING';
+
+    const localLock = readLockedOutcomeMap()[row.id];
+    const lockedStatus =
+      localLock?.status ??
+      (stoppedOut ? 'LOSS_SL' : highestTpHit >= 1 || Number(row.mfe_pct || 0) >= 10 ? 'WIN_10_ROI' : undefined);
+    const lockedAtMs = localLock?.lockedAtMs ?? (lockedStatus ? updatedAtMs : undefined);
+    const lockedPrice =
+      localLock?.lockedPrice ??
+      (lockedStatus === 'LOSS_SL'
+        ? stopLossPrice
+        : lockedStatus === 'WIN_10_ROI'
+        ? fiveTargets[0]?.price ?? entryPrice
+        : undefined);
+    const lockedRoiPct =
+      localLock?.lockedRoiPct ??
+      (lockedStatus === 'LOSS_SL'
+        ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
+        : lockedStatus === 'WIN_10_ROI'
+        ? Math.max(10, Number(row.mfe_pct || row.roi_pct || 10))
+        : undefined);
+
+    return {
+      id: row.id,
+      symbol,
+      pair,
+      direction,
+      leverageNum,
+      leverageLabel: typeof raw.leverageLabel === 'string' ? raw.leverageLabel : `Cross ${leverageNum}x`,
+      entryPrice,
+      entryRange: typeof raw.entryRange === 'string' ? raw.entryRange : formatDynamicPrice(entryPrice),
+      stopLossPrice,
+      stopLossFormatted: typeof raw.stopLossFormatted === 'string' ? raw.stopLossFormatted : formatDynamicPrice(stopLossPrice),
+      stopLossDetail: riskMetrics.stopLossDetail,
+      targets: fiveTargets,
+      extraTargets: [],
+      margin,
+      marginLabel: `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
+      positionSizeLabel: riskMetrics.positionSizeLabel,
+      riskReward: typeof raw.riskReward === 'string' ? raw.riskReward : riskMetrics.riskRewardLabel,
+      score: Number(row.score || 75),
+      analysisSentiment: direction === 'SHORT' ? 'Bearish' : 'Bullish',
+      reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
+      exchange: 'Binance Futures',
+      timeframe: row.timeframe || '15m',
+      createdAtMs,
+      trackingStartedAtMs: Math.max(createdAtMs, updatedAtMs),
+      highestPriceSinceSignal: entryPrice,
+      lowestPriceSinceSignal: entryPrice,
+      status: syncedStatus,
+      entryHit,
+      entryHitAt: entryHit ? (createdAtMs || updatedAtMs || undefined) : undefined,
+      highestTpHit,
+      stoppedOut,
+      stoppedOutAt: stoppedOut ? updatedAtMs : undefined,
+      stoppedOutRoiPct: stoppedOut ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum) : undefined,
+      isClosedHistory: isClosed,
+      anchoredToLive: true,
+      source: 'GITHUB_BOT',
+      signalCode: typeof raw.signalCode === 'string' ? raw.signalCode : undefined,
+      telegramMessageId:
+        typeof raw.telegramMessageId === 'number' && Number.isFinite(raw.telegramMessageId) && raw.telegramMessageId > 0
+          ? Math.floor(raw.telegramMessageId)
+          : null,
+      breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
+      newAlertSent: Boolean(raw.newAlertSent),
+      tp1AlertSent: Boolean(raw.tp1AlertSent),
+      tp2AlertSent: Boolean(raw.tp2AlertSent),
+      beAlertSent: Boolean(raw.beAlertSent),
+      slAlertSent: Boolean(raw.slAlertSent),
+      lockedStatus,
+      lockedAtMs,
+      lockedPrice,
+      lockedRoiPct,
+      dateKey: row.date_key,
+      statusLabel: lifecycleStatus,
+      slHit: stoppedOut,
+      frozen: isClosed,
+      maePct: Number.isFinite(Number(row.mae_pct)) ? Number(row.mae_pct) : undefined,
+      mfePct: Number.isFinite(Number(row.mfe_pct)) ? Number(row.mfe_pct) : undefined
     };
   }, []);
+
+  // Merge a single Supabase signal item into either active or closed state cleanly
+  const upsertMappedSupabaseSignal = useCallback((mapped: SyncedSignalItem) => {
+    const mergeLock = (existing: SyncedSignalItem | undefined, incoming: SyncedSignalItem): SyncedSignalItem => {
+      if (!existing) return incoming;
+      const keepExistingLock = Boolean(existing.lockedStatus && !incoming.lockedStatus);
+      return {
+        ...incoming,
+        highestPriceSinceSignal: Math.max(existing.highestPriceSinceSignal || 0, incoming.highestPriceSinceSignal || 0) || incoming.entryPrice,
+        lowestPriceSinceSignal:
+          existing.lowestPriceSinceSignal > 0 && incoming.lowestPriceSinceSignal > 0
+            ? Math.min(existing.lowestPriceSinceSignal, incoming.lowestPriceSinceSignal)
+            : incoming.lowestPriceSinceSignal || incoming.entryPrice,
+        lockedStatus: keepExistingLock ? existing.lockedStatus : incoming.lockedStatus,
+        lockedAtMs: keepExistingLock ? existing.lockedAtMs : incoming.lockedAtMs,
+        lockedPrice: keepExistingLock ? existing.lockedPrice : incoming.lockedPrice,
+        lockedRoiPct: keepExistingLock ? existing.lockedRoiPct : incoming.lockedRoiPct
+      };
+    };
+
+    if (mapped.isClosedHistory || mapped.stoppedOut || mapped.frozen) {
+      setSyncedSignals((prev) => prev.filter((s) => s.id !== mapped.id));
+      setClosedSignals((prev) => {
+        const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
+        map.set(mapped.id, mergeLock(map.get(mapped.id), { ...mapped, isClosedHistory: true }));
+        return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      });
+    } else {
+      setClosedSignals((prev) => prev.filter((s) => s.id !== mapped.id));
+      setSyncedSignals((prev) => {
+        const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
+        map.set(mapped.id, mergeLock(map.get(mapped.id), mapped));
+        return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      });
+    }
+  }, []);
+
+  // Real-time Supabase PostgreSQL fetch + Realtime subscription on signals_history
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setFirestoreReady(true);
+      return;
+    }
+
+    let cancelled = false;
+    const sb = supabase;
+
+    const loadInitial = async () => {
+      try {
+        const [todayRes, recentRes] = await Promise.all([
+          sb
+            .from(TABLE_SIGNALS_HISTORY)
+            .select('*')
+            .eq('date_key', todayDateKey)
+            .order('created_at', { ascending: false })
+            .limit(300),
+          sb
+            .from(TABLE_SIGNALS_HISTORY)
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(300)
+        ]);
+
+        if (cancelled) return;
+
+        const rowMap = new Map<string, SignalsHistoryRow>();
+        for (const r of (recentRes.data as SignalsHistoryRow[] | null) || []) {
+          if (r?.id) rowMap.set(r.id, r);
+        }
+        for (const r of (todayRes.data as SignalsHistoryRow[] | null) || []) {
+          if (r?.id) rowMap.set(r.id, r);
+        }
+
+        const liveActive: SyncedSignalItem[] = [];
+        const liveClosed: SyncedSignalItem[] = [];
+
+        rowMap.forEach((row) => {
+          const mapped = mapSupabaseRowToSyncedItem(row);
+          if (!mapped) return;
+          if (mapped.isClosedHistory || mapped.stoppedOut || mapped.frozen) {
+            liveClosed.push({ ...mapped, isClosedHistory: true });
+          } else {
+            liveActive.push(mapped);
+          }
+        });
+
+        if (liveActive.length > 0) {
+          setSyncedSignals((prev) => {
+            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
+            liveActive.forEach((s) => {
+              const ex = map.get(s.id);
+              map.set(
+                s.id,
+                ex?.lockedStatus && !s.lockedStatus
+                  ? { ...s, lockedStatus: ex.lockedStatus, lockedAtMs: ex.lockedAtMs, lockedPrice: ex.lockedPrice, lockedRoiPct: ex.lockedRoiPct }
+                  : s
+              );
+            });
+            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+          });
+        }
+
+        if (liveClosed.length > 0) {
+          setClosedSignals((prev) => {
+            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
+            liveClosed.forEach((s) => {
+              const ex = map.get(s.id);
+              map.set(
+                s.id,
+                ex?.lockedStatus && !s.lockedStatus
+                  ? { ...s, lockedStatus: ex.lockedStatus, lockedAtMs: ex.lockedAtMs, lockedPrice: ex.lockedPrice, lockedRoiPct: ex.lockedRoiPct }
+                  : s
+              );
+            });
+            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+          });
+        }
+      } catch {
+        // Non-fatal fallback
+      } finally {
+        if (!cancelled) setFirestoreReady(true);
+      }
+    };
+
+    void loadInitial();
+
+    const channel = sb
+      .channel(`signals_history_live_${todayDateKey}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: TABLE_SIGNALS_HISTORY },
+        (payload) => {
+          if (cancelled) return;
+          if (payload.eventType === 'DELETE') {
+            const deletedId = String((payload.old as Record<string, unknown> | null)?.id || '');
+            if (deletedId) {
+              setSyncedSignals((prev) => prev.filter((s) => s.id !== deletedId));
+              setClosedSignals((prev) => prev.filter((s) => s.id !== deletedId));
+            }
+            return;
+          }
+          const newRow = payload.new as SignalsHistoryRow | null;
+          if (!newRow?.id) return;
+          const mapped = mapSupabaseRowToSyncedItem(newRow);
+          if (!mapped) return;
+          upsertMappedSupabaseSignal(mapped);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void sb.removeChannel(channel);
+    };
+  }, [todayDateKey, mapSupabaseRowToSyncedItem, upsertMappedSupabaseSignal]);
 
   // Collect all symbols from GitHub syncedSignals + closedSignals + Spot Holdings / Market Overview / Top 50 Scanner
   const trackedSymbols = useMemo(() => {
@@ -1185,6 +1637,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const candidates = syncedSignals.filter(
       sig =>
         !sig.stoppedOut &&
+        !sig.frozen &&
+        !sig.isClosedHistory &&
         sig.highestTpHit < 5 &&
         now - sig.trackingStartedAtMs >= 60_000 &&
         !klinesCheckedRef.current.has(sig.id)
@@ -1229,7 +1683,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         setSyncedSignals(prev =>
           prev.map(current => {
-            if (current.id !== sig.id || current.stoppedOut || current.highestTpHit >= 5) {
+            if (current.id !== sig.id || current.stoppedOut || current.frozen || current.isClosedHistory || current.highestTpHit >= 5) {
               return current;
             }
             const isLong = current.direction === 'LONG';
@@ -1255,6 +1709,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             );
 
             for (const candle of postSignalCandles) {
+              // Immediately stop updating extremes once SL or final TP has been hit
+              if (stopped || highestHit >= 5) break;
+
               const candleHigh = parseFloat(candle[2]);
               const candleLow = parseFloat(candle[3]);
               const candleCloseTime = typeof candle[6] === 'number' ? candle[6] : candle[0] + 60_000;
@@ -1383,6 +1840,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               stoppedOut: stopped,
               stoppedOutAt: stoppedAt,
               stoppedOutRoiPct: stoppedRoi,
+              slHit: stopped,
+              frozen: Boolean(stopped || highestHit >= 5),
+              breakevenActive: Boolean(current.breakevenActive || highestHit >= 1),
+              statusLabel: stopped ? 'SL HIT' : highestHit > 0 ? `TP${highestHit} HIT` : current.statusLabel,
               status: nextStatus,
               lockedStatus,
               lockedAtMs,
@@ -1436,7 +1897,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return sig;
       }
 
-      if (sig.stoppedOut || sig.highestTpHit >= 5) {
+      if (sig.stoppedOut || sig.frozen || sig.isClosedHistory || sig.highestTpHit >= 5) {
         return sig;
       }
 

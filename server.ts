@@ -1840,9 +1840,18 @@ async function startServer() {
       const leverageNum = slPct > 3.5 ? 10 : slPct > 2.2 ? 15 : 20;
 
       const atrMults = [1.5, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0, 11.0];
-      const tPrices = atrMults.map((m) =>
-        Math.max(p * 0.05, isLong ? p + atr1h * m : p - atr1h * m)
+      const tp1SpotMove = 0.10 / leverageNum;
+      const tPrices = atrMults.map((m, idx) =>
+        idx === 0
+          ? Math.max(p * 0.05, isLong ? p * (1 + tp1SpotMove) : p * (1 - tp1SpotMove))
+          : Math.max(p * 0.05, isLong ? p + atr1h * m : p - atr1h * m)
       );
+      for (let i = 1; i < tPrices.length; i++) {
+        const prev = tPrices[i - 1];
+        if (isLong ? tPrices[i] <= prev : tPrices[i] >= prev) {
+          tPrices[i] = Math.max(p * 0.05, isLong ? prev * 1.005 : prev * 0.995);
+        }
+      }
       const tRois = tPrices.map((tp) => ((Math.abs(tp - p) / p) * leverageNum * 100).toFixed(1));
       const slRoiStr = (slPct * leverageNum).toFixed(1);
       const rrTp3 = ((Math.abs(tPrices[2] - p) / Math.max(1e-9, Math.abs(p - sl))) || 2.0).toFixed(2);
@@ -1866,7 +1875,7 @@ async function startServer() {
 
 ミ★ SCALPING ★彡
 
-🎯 Target 1 - ${live.fmt(tPrices[0])} (1.5x ATR)
+🎯 Target 1 - ${live.fmt(tPrices[0])} (+10% ROI Target)
 (+${tRois[0]}% ROI)
 
 🎯 Target 2 - ${live.fmt(tPrices[1])} (3.0x ATR)
@@ -1918,7 +1927,7 @@ async function startServer() {
       try {
         const response = await ai.models.generateContent({
           model: 'gemini-3.5-flash-lite',
-          contents: `You are ACSB (Amtola Crypto Signal Bot). Using the REAL-TIME Binance price $${live.fmt(p)} (1H ATR: $${live.fmt(atr1h)}, 2.0x ATR Stop Loss: $${live.fmt(sl)}, TP1 1.5x ATR: $${live.fmt(tPrices[0])}, TP2 3.0x ATR: $${live.fmt(tPrices[1])}, TP3 4.0x ATR: $${live.fmt(tPrices[2])}, Direction: ${dir}), format a clean ACSB futures signal anchored strictly to those exact real-time ATR levels.`
+          contents: `You are ACSB (Amtola Crypto Signal Bot). Using the REAL-TIME Binance price $${live.fmt(p)} (1H ATR: $${live.fmt(atr1h)}, 2.0x ATR Stop Loss: $${live.fmt(sl)}, TP1 (+10% ROI at ${leverageNum}x): $${live.fmt(tPrices[0])}, TP2 3.0x ATR: $${live.fmt(tPrices[1])}, TP3 4.0x ATR: $${live.fmt(tPrices[2])}, Direction: ${dir}), format a clean ACSB futures signal anchored strictly to those exact real-time levels.`
         });
         return res.json({ signal: response.text || signalTemplate });
       } catch {

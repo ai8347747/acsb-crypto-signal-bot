@@ -19,6 +19,8 @@ export interface TradeLike {
   stoppedOut?: boolean;
   stoppedOutRoiPct?: number;
   status?: string;
+  status_label?: string;
+  sl_hit?: boolean;
   isClosedHistory?: boolean;
   closedRoiPct?: number;
 }
@@ -106,7 +108,16 @@ export function getBestTpHit(trade: TradeLike): BestTpHitInfo | null {
 }
 
 export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
-  return Boolean(trade.stoppedOut || trade.status === 'STOPPED OUT');
+  const statusUpper = String(trade.status || '').toUpperCase();
+  const statusLabelUpper = String(trade.status_label || '').toUpperCase();
+  return Boolean(
+    trade.stoppedOut ||
+      trade.sl_hit ||
+      statusUpper === 'STOPPED OUT' ||
+      statusUpper === 'SL HIT' ||
+      statusLabelUpper === 'SL HIT' ||
+      statusLabelUpper === 'STOPPED OUT'
+  );
 }
 
 /**
@@ -364,6 +375,8 @@ export interface TimestampedTradeLike extends TradeLike {
   lockedAtMs?: number;
   lockedPrice?: number;
   lockedRoiPct?: number;
+  date_key?: string;
+  dateKey?: string;
 }
 
 export function resolveSignalCreatedAtMs(trade: TimestampedTradeLike): number {
@@ -410,6 +423,18 @@ export function isSignalWithinDayBounds(
   startOfDayMs: number,
   endOfDayMs: number
 ): boolean {
+  const rawDateKey = typeof trade.date_key === 'string' && trade.date_key.trim()
+    ? trade.date_key.trim()
+    : typeof trade.dateKey === 'string' && trade.dateKey.trim()
+    ? trade.dateKey.trim()
+    : null;
+  if (rawDateKey) {
+    const midDayKey = getTimezoneDateKey(
+      startOfDayMs + Math.floor((endOfDayMs - startOfDayMs) / 2),
+      DEFAULT_PORTFOLIO_TIMEZONE
+    );
+    if (rawDateKey === midDayKey) return true;
+  }
   const created = resolveSignalCreatedAtMs(trade);
   return Number.isFinite(created) && created > 0 && created >= startOfDayMs && created <= endOfDayMs;
 }
