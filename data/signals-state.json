@@ -1,37 +1,37 @@
 {
   "version": 1,
-  "lastRunAt": "2026-12-21T00:46:44.480Z",
+  "lastRunAt": "2026-12-21T06:29:11.467Z",
   "lastScanSummary": {
     "scannedPairs": 50,
     "activeSignalsCount": 4,
     "maxActiveSignalsCap": 10,
     "newSignalsGenerated": 0,
     "tpHitsThisRun": 0,
-    "slHitsThisRun": 2,
+    "slHitsThisRun": 0,
     "btcMacroFilter": {
-      "btcClose": 46142.05,
-      "btcEma50": 46463.49841064109,
-      "btcRsi14": 43.06022350940737,
+      "btcClose": 45925.05,
+      "btcEma50": 46313.593898703904,
+      "btcRsi14": 43.64183733369065,
       "blockAltcoinLongs": true,
       "blockAltcoinShorts": false,
       "biasLabel": "Bearish (Altcoin LONG Blocked)"
     },
     "topScores": [
       {
-        "symbol": "ALGOUSDT",
+        "symbol": "SOLUSDT",
         "direction": "LONG",
-        "score": 76,
-        "confluence": "4/5"
-      },
-      {
-        "symbol": "BTCUSDT",
-        "direction": "SHORT",
         "score": 68,
         "confluence": "3/5"
       },
       {
-        "symbol": "XRPUSDT",
-        "direction": "SHORT",
+        "symbol": "LINKUSDT",
+        "direction": "LONG",
+        "score": 68,
+        "confluence": "3/5"
+      },
+      {
+        "symbol": "INJUSDT",
+        "direction": "LONG",
         "score": 68,
         "confluence": "3/5"
       },
@@ -42,8 +42,8 @@
         "confluence": "3/5"
       },
       {
-        "symbol": "BCHUSDT",
-        "direction": "SHORT",
+        "symbol": "UNIUSDT",
+        "direction": "LONG",
         "score": 68,
         "confluence": "3/5"
       }
@@ -147,7 +147,7 @@
       "timeframe": "4H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797814004480,
+      "lastCheckedAtMs": 1797834551467,
       "highestPriceSinceSignal": 0.2837,
       "lowestPriceSinceSignal": 0.2708,
       "highestTpHit": 4,
@@ -254,9 +254,9 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797619410838,
-      "lastCheckedAtMs": 1797814004480,
+      "lastCheckedAtMs": 1797834551467,
       "highestPriceSinceSignal": 0.8028,
-      "lowestPriceSinceSignal": 0.7657,
+      "lowestPriceSinceSignal": 0.764,
       "highestTpHit": 2,
       "stoppedOut": false,
       "stoppedOutAtMs": null,
@@ -362,7 +362,7 @@
       "timeframe": "1H",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797619410838,
-      "lastCheckedAtMs": 1797814004480,
+      "lastCheckedAtMs": 1797834551467,
       "highestPriceSinceSignal": 0.04918,
       "lowestPriceSinceSignal": 0.04657,
       "highestTpHit": 1,
@@ -470,7 +470,7 @@
       "timeframe": "15m",
       "exchange": "Binance / Bybit / OKX",
       "createdAtMs": 1797074709684,
-      "lastCheckedAtMs": 1797814004480,
+      "lastCheckedAtMs": 1797834551467,
       "highestPriceSinceSignal": 44.41,
       "lowestPriceSinceSignal": 38.59,
       "highestTpHit": 7,
