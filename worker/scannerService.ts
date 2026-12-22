@@ -22,11 +22,36 @@ import {
   ResilientExchangeClient,
   DEFAULT_LIQUID_PERP_SYMBOLS
 } from './exchangeClient';
-import { appendPermanentSignal, appendPermanentTrade } from '../permanentLog.js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { appendPermanentSignal, appendPermanentTrade, getDateKeyDhaka } from '../permanentLog.js';
 import {
   buildNewSignalTelegramMessage,
   buildFollowUpTelegramMessage
 } from '../telegramDeepLinks.js';
+
+const TABLE_SIGNALS_HISTORY = 'signals_history';
+const MIN_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
+
+function buildDirCooldownKey(symbol: string, timeframe: string, direction: string): string {
+  return `${String(symbol || '').toUpperCase()}_${String(timeframe || '15m').toLowerCase()}_${String(direction || '').toUpperCase()}`;
+}
+
+let cachedScannerSupabase: SupabaseClient | null | undefined = undefined;
+function getScannerSupabase(): SupabaseClient | null {
+  if (cachedScannerSupabase !== undefined) return cachedScannerSupabase;
+  const url = (process.env.SUPABASE_URL || '').trim();
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) {
+    cachedScannerSupabase = null;
+    return null;
+  }
+  try {
+    cachedScannerSupabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  } catch {
+    cachedScannerSupabase = null;
+  }
+  return cachedScannerSupabase;
+}
 
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.json');
@@ -786,6 +811,49 @@ export class AcsbScannerService {
       await fs.writeFile(SIGNALS_STATE_FILE_PATH, JSON.stringify(existingJson, null, 2), 'utf8');
       await appendPermanentSignal(signalRecord, 'SCANNER_SIGNAL_GENERATED');
       await appendPermanentTrade({ ...signalRecord, isClosedHistory: false }, 'SCANNER_TRADE_OPENED');
+
+      // Mirror to Supabase public.signals_history so Portfolio Today's Pending matches Telegram
+      const sb = getScannerSupabase();
+      if (sb) {
+        const direction = trade.direction === 'SHORT' ? 'SHORT' : 'LONG';
+        const row = {
+          id: String(trade.id),
+          symbol: String(trade.symbol || '').toUpperCase(),
+          timeframe: String(trade.timeframe || '15m'),
+          direction,
+          status: trade.slHit ? 'SL HIT' : trade.tp2Hit ? 'TP2 HIT' : trade.tp1Hit ? 'TP1 HIT' : 'ACTIVE',
+          date_key: getDateKeyDhaka(trade.openedAt),
+          entry_price: Number(trade.entryPrice || 0),
+          sl_price: Number(trade.stopLoss || 0),
+          tp1_price: Number(trade.tp1 || 0) || null,
+          tp2_price: Number(trade.tp2 || 0) || null,
+          tp3_price: Number(trade.tp3 || 0) || null,
+          leverage: Number(signalRecord.leverageNum || 20),
+          roi_pct: Number(trade.netPnlPct || 0),
+          mae_pct: 0,
+          mfe_pct: 0,
+          score: Number(Number(trade.confluenceScore || 0).toFixed(2)),
+          archived: Boolean(trade.closedAt || trade.slHit),
+          raw_data: {
+            pair: trade.pair,
+            entryRange: `$${trade.entryPrice}`,
+            live_price: trade.lastPrice || trade.entryPrice,
+            targets: signalRecord.targets,
+            highestTpHit: trade.tp3Hit ? 3 : trade.tp2Hit ? 2 : trade.tp1Hit ? 1 : 0,
+            sl_hit: Boolean(trade.slHit),
+            riskReward: signalRecord.riskReward,
+            telegramMessageId: trade.telegramMessageId ?? null,
+            newAlertSent: Boolean(trade.newAlertSent),
+            source: 'SCANNER_SERVICE'
+          },
+          created_at: new Date(trade.openedAt).toISOString(),
+          updated_at: new Date(trade.updatedAt || Date.now()).toISOString()
+        };
+        const { error } = await sb.from(TABLE_SIGNALS_HISTORY).upsert(row, { onConflict: 'id' });
+        if (error) {
+          console.warn(`[ScannerService] Supabase upsert error (${row.id}):`, error.message);
+        }
+      }
     } catch (err: any) {
       console.warn('[ScannerService] Failed syncing signal to signals-state.json:', err?.message || err);
     }
@@ -1650,6 +1718,35 @@ export class AcsbScannerService {
         if (!setup.direction) continue;
 
         const now = Date.now();
+        const dirCooldownKey = buildDirCooldownKey(setup.symbol, setup.timeframe, setup.direction);
+        const dirCooldownExpires = this.state.cooldowns[dirCooldownKey] || 0;
+        const alreadyActiveSameSymbol = this.state.activeTrades.some(
+          (t) => t.symbol === setup.symbol && (t.timeframe === setup.timeframe || !t.closedAt)
+        );
+        if (alreadyActiveSameSymbol || dirCooldownExpires > now) {
+          rejectedCooldown += 1;
+          continue;
+        }
+
+        const effectiveCooldownMs = Math.max(MIN_DEDUP_COOLDOWN_MS, this.config.coinCooldownMs);
+        const sb = getScannerSupabase();
+        if (sb) {
+          const cutoffIso = new Date(now - effectiveCooldownMs).toISOString();
+          const { data: recentDup } = await sb
+            .from(TABLE_SIGNALS_HISTORY)
+            .select('id')
+            .eq('symbol', setup.symbol)
+            .eq('timeframe', setup.timeframe)
+            .eq('direction', setup.direction)
+            .gte('created_at', cutoffIso)
+            .limit(1);
+          if (Array.isArray(recentDup) && recentDup.length > 0) {
+            rejectedCooldown += 1;
+            this.state.cooldowns[dirCooldownKey] = now + effectiveCooldownMs;
+            continue;
+          }
+        }
+
         const feePct = this.config.roundTripFeePct;
         const trade: ForwardTestTrade = {
           id: `ft-${setup.symbol.toLowerCase()}-${now}`,
@@ -1692,17 +1789,18 @@ export class AcsbScannerService {
         };
 
         this.state.activeTrades.unshift(trade);
-        this.state.cooldowns[setup.symbol] = now + this.config.coinCooldownMs;
+        this.state.cooldowns[setup.symbol] = now + effectiveCooldownMs;
+        this.state.cooldowns[dirCooldownKey] = now + effectiveCooldownMs;
         this.state.stats.totalSignalsGenerated += 1;
         emittedCount += 1;
 
         if (this.state.latestVerdicts[setup.symbol]) {
           this.state.latestVerdicts[setup.symbol].statusLabel = 'ACTIVE TRADE';
-          this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = this.config.coinCooldownMs;
+          this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = effectiveCooldownMs;
         }
 
-        await this.emitTelegramSignal(trade);
         await this.syncEmittedSignalToSignalsState(trade);
+        await this.emitTelegramSignal(trade);
       }
 
       const topNearMisses = nearMissPool

@@ -478,7 +478,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                     </span>
                     <span className={`font-black ${!getLivePrice(sig.coin) && hasFeedError ? 'text-rose-400' : 'text-white'}`}>
                       {(() => {
-                        const lp = getLivePrice(sig.coin);
+                        const lp = getLivePrice(sig.coin) || syncedSig.lastKnownPrice || syncedSig.entryPrice || 0;
                         if (!lp || lp <= 0) return hasFeedError ? 'API Connection Error' : 'Fetching...';
                         return `$${
                           lp >= 1000

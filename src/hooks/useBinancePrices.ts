@@ -1,6 +1,16 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
-export type PriceSource = 'WebSocket' | 'REST' | 'CoinGecko' | 'CoinPaprika' | 'OKX';
+export type PriceSource = 'WebSocket' | 'REST' | 'Futures' | 'CoinGecko' | 'CoinPaprika' | 'OKX' | 'DB';
+
+async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface PriceTick {
   symbol: string;
@@ -84,7 +94,10 @@ export function calibrateToRealMarket(_symbol: string, rawPrice: number): number
   return rawPrice;
 }
 
-export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
+export function useBinancePrices(
+  inputSymbols: string[] = DEFAULT_SYMBOLS,
+  fallbackPrices?: Record<string, number>
+) {
   const symbolsKey = inputSymbols.map(s => s.replace(/[^A-Za-z0-9]/g, '').toUpperCase()).sort().join(',');
 
   const symbols = useMemo(() => {
@@ -95,7 +108,12 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     return Array.from(set);
   }, [symbolsKey]);
 
-  // Zero hardcoded/fallback/mock prices: starts empty and hydrates strictly from live APIs
+  const fallbackPricesRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    fallbackPricesRef.current = fallbackPrices || {};
+  }, [fallbackPrices]);
+
+  // Starts empty and hydrates strictly from live exchange APIs (falling back to last known DB price only if live API misses a symbol)
   const [prices, setPrices] = useState<Record<string, PriceTick>>({});
 
   const [isConnected, setIsConnected] = useState(false);
@@ -237,9 +255,9 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
       items.forEach(item => {
         const norm = normalizeSymbol(item.symbol);
         const current = prev[norm];
-        const livePrice = overwritePrice
+        const livePrice = overwritePrice || !current || current.price <= 0 || current.source === 'DB'
           ? item.lastPrice
-          : (current && current.price > 0 ? current.price : item.lastPrice);
+          : current.price;
         if (!livePrice || livePrice <= 0) return;
         const oldPrice = current ? current.price : livePrice;
         const tick: 'up' | 'down' | 'none' = overwritePrice
@@ -279,7 +297,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
 
     try {
       const url = 'https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=150&page=1&price_change_percentage=24h';
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, 4500);
       if (res.ok) {
         const list = await res.json();
         if (Array.isArray(list)) {
@@ -324,7 +342,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     if (missingIds.length > 0) {
       try {
         const simpleUrl = `https://api.coingecko.com/api/v3/simple/price?ids=${encodeURIComponent(missingIds.join(','))}&vs_currencies=usd&include_24hr_change=true&include_24hr_vol=true`;
-        const simpleRes = await fetch(simpleUrl);
+        const simpleRes = await fetchWithTimeout(simpleUrl, 4500);
         if (simpleRes.ok) {
           const simpleJson = await simpleRes.json();
           missing.forEach(sym => {
@@ -366,7 +384,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   // Helper: fetch CORS-friendly OKX SPOT public tickers backup
   const fetchOkxBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
     try {
-      const res = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT');
+      const res = await fetchWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 4500);
       if (!res.ok) return false;
       const json = await res.json();
       const rows = Array.isArray(json?.data) ? json.data : [];
@@ -429,7 +447,7 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
   // Helper: fetch CORS-friendly CoinPaprika public tickers backup
   const fetchCoinPaprikaBackup = useCallback(async (includeStats: boolean): Promise<boolean> => {
     try {
-      const res = await fetch('https://api.coinpaprika.com/v1/tickers?limit=250');
+      const res = await fetchWithTimeout('https://api.coinpaprika.com/v1/tickers?limit=250', 4500);
       if (!res.ok) return false;
       const rows = await res.json();
       if (!Array.isArray(rows) || !rows.length) return false;
@@ -485,88 +503,160 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
     }
   }, [symbols, batchUpdate24hrStats, batchUpdatePrices]);
 
-  // REST Polling Function: Binance Public REST -> Server Proxy -> CORS-friendly Public Backups (CoinGecko / OKX / CoinPaprika)
+  // REST Polling Function: Merge Binance Futures -> Spot -> Vision -> Server Proxy -> Public Backups -> Last Known DB Price
   const fetchBinanceRestPrices = useCallback(async () => {
     if (symbols.length === 0) return;
 
-    const applyTickerArray = (data: Array<{ symbol: string; price: string }>) => {
-      const symbolSet = new Set(symbols);
-      const updates: Array<{ symbol: string; rawPrice: number }> = [];
+    const symbolSet = new Set(symbols);
+    const mergedMap = new Map<string, { price: number; source: PriceSource }>();
+
+    const mergeTickerArray = (data: Array<{ symbol: string; price: string }>, source: PriceSource) => {
+      if (!Array.isArray(data)) return;
       data.forEach((item) => {
-        if (symbolSet.has(item.symbol)) {
+        if (item?.symbol && symbolSet.has(item.symbol) && !mergedMap.has(item.symbol)) {
           const raw = parseFloat(item.price);
-          if (!isNaN(raw) && raw > 0) {
-            updates.push({ symbol: item.symbol, rawPrice: raw });
+          if (Number.isFinite(raw) && raw > 0) {
+            mergedMap.set(item.symbol, { price: raw, source });
           }
         }
       });
-      if (updates.length > 0) {
-        batchUpdatePrices(updates, 'REST');
-        return true;
-      }
-      return false;
     };
 
     try {
-      if (symbols.length <= 10) {
-        const encodedSymbols = encodeURIComponent(JSON.stringify(symbols));
-        const res = await fetch(`https://api.binance.com/api/v3/ticker/price?symbols=${encodedSymbols}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data) && applyTickerArray(data)) return;
-        }
-      }
-
-      for (const endpoint of [
-        'https://api.binance.com/api/v3/ticker/price',
-        'https://data-api.binance.vision/api/v3/ticker/price',
-        '/api/binance/prices'
-      ]) {
-        try {
-          const res = await fetch(endpoint);
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data) && applyTickerArray(data)) return;
+      // 1. Primary: Binance Futures (USDT-M perp — covers PIEVERSEUSDT, PUMPUSDT, and all bot signals)
+      //    and Binance Spot / Vision in parallel; Futures takes priority for matching symbols.
+      const [fapiRes, spotRes] = await Promise.all([
+        fetchWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4500)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        (async () => {
+          if (symbols.length <= 10) {
+            const encodedSymbols = encodeURIComponent(JSON.stringify(symbols));
+            const r = await fetchWithTimeout(
+              `https://api.binance.com/api/v3/ticker/price?symbols=${encodedSymbols}`,
+              4000
+            ).catch(() => null);
+            if (r?.ok) {
+              const d = await r.json().catch(() => null);
+              if (Array.isArray(d) && d.length > 0) return d;
+            }
           }
-        } catch {
-          // Try next endpoint
+          for (const endpoint of [
+            'https://api.binance.com/api/v3/ticker/price',
+            'https://data-api.binance.vision/api/v3/ticker/price'
+          ]) {
+            const r = await fetchWithTimeout(endpoint, 4500).catch(() => null);
+            if (r?.ok) {
+              const d = await r.json().catch(() => null);
+              if (Array.isArray(d) && d.length > 0) return d;
+            }
+          }
+          return null;
+        })()
+      ]);
+
+      if (Array.isArray(fapiRes)) mergeTickerArray(fapiRes, 'Futures');
+      if (Array.isArray(spotRes)) mergeTickerArray(spotRes, 'REST');
+
+      // 2. If any tracked symbol is still missing (e.g., CORS/geo-block on fapi.binance.com), hit server proxy /api/binance/prices
+      if (mergedMap.size < symbols.length) {
+        const proxyRes = await fetchWithTimeout('/api/binance/prices', 5000)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (Array.isArray(proxyRes)) {
+          mergeTickerArray(proxyRes, 'Futures');
         }
       }
 
-      // Public CORS-friendly backups if Binance REST/Proxy are blocked or unavailable
-      if (await fetchCoinGeckoBackup(false)) return;
-      if (await fetchOkxBackup(false)) return;
-      if (await fetchCoinPaprikaBackup(false)) return;
+      if (mergedMap.size > 0) {
+        const futuresUpdates: Array<{ symbol: string; rawPrice: number }> = [];
+        const restUpdates: Array<{ symbol: string; rawPrice: number }> = [];
+        mergedMap.forEach((val, sym) => {
+          if (val.source === 'Futures') futuresUpdates.push({ symbol: sym, rawPrice: val.price });
+          else restUpdates.push({ symbol: sym, rawPrice: val.price });
+        });
+        if (futuresUpdates.length > 0) batchUpdatePrices(futuresUpdates, 'Futures');
+        if (restUpdates.length > 0) batchUpdatePrices(restUpdates, 'REST');
+      }
 
-      markConnectionError();
+      // 3. Apply public CORS-friendly backups only if exchange APIs returned zero prices
+      if (mergedMap.size === 0) {
+        const okGecko = await fetchCoinGeckoBackup(false);
+        const okOkx = okGecko ? true : await fetchOkxBackup(false);
+        const okPaprika = okOkx ? true : await fetchCoinPaprikaBackup(false);
+        if (!okPaprika) {
+          markConnectionError();
+        }
+      }
+
+      // 4. Fill any still-missing symbol with its last known DB price (never overwrite live exchange ticks)
+      const fb = fallbackPricesRef.current;
+      const missingFallbackUpdates: Array<{ symbol: string; rawPrice: number }> = [];
+      symbols.forEach((sym) => {
+        if (!mergedMap.has(sym)) {
+          const fbPrice = Number(fb[sym]);
+          if (Number.isFinite(fbPrice) && fbPrice > 0) {
+            missingFallbackUpdates.push({ symbol: sym, rawPrice: fbPrice });
+          }
+        }
+      });
+      if (missingFallbackUpdates.length > 0) {
+        const now = Date.now();
+        setPrices((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          missingFallbackUpdates.forEach(({ symbol, rawPrice }) => {
+            const norm = normalizeSymbol(symbol);
+            const cur = prev[norm];
+            // Only populate if we have NO live price at all
+            if (!cur || cur.price <= 0) {
+              changed = true;
+              next[norm] = {
+                symbol: norm,
+                price: rawPrice,
+                rawApiPrice: rawPrice,
+                change24h: 0,
+                high24h: rawPrice,
+                low24h: rawPrice,
+                volume24h: '--',
+                tickDirection: 'none',
+                lastUpdated: now,
+                source: 'DB'
+              };
+            }
+          });
+          return changed ? next : prev;
+        });
+      }
     } catch {
       markConnectionError();
     }
-  }, [symbols, batchUpdatePrices, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup, markConnectionError]);
+  }, [symbols, normalizeSymbol, batchUpdatePrices, fetchCoinGeckoBackup, fetchOkxBackup, fetchCoinPaprikaBackup, markConnectionError]);
 
-  // Fetch 24hr stats (real 24h % change, high, low, volume) from Binance or CORS-friendly public backups
+  // Fetch 24hr stats (Futures + Spot merged with timeout) or CORS-friendly public backups
   const fetchBinance24hrStats = useCallback(async () => {
     if (symbols.length === 0) return;
     const symbolSet = new Set(symbols);
+    const mergedUpdates = new Map<string, {
+      symbol: string;
+      lastPrice: number;
+      change24h: number;
+      high24h: number;
+      low24h: number;
+      quoteVolume: number;
+    }>();
 
-    const apply24hrArray = (data: any[]) => {
-      const updates: Array<{
-        symbol: string;
-        lastPrice: number;
-        change24h: number;
-        high24h: number;
-        low24h: number;
-        quoteVolume: number;
-      }> = [];
+    const merge24hrArray = (data: any[]) => {
+      if (!Array.isArray(data)) return;
       data.forEach(d => {
-        if (d && symbolSet.has(d.symbol)) {
+        if (d && d.symbol && symbolSet.has(d.symbol) && !mergedUpdates.has(d.symbol)) {
           const lastPrice = parseFloat(d.lastPrice);
           const change24h = parseFloat(d.priceChangePercent);
           const high24h = parseFloat(d.highPrice);
           const low24h = parseFloat(d.lowPrice);
           const quoteVolume = parseFloat(d.quoteVolume);
           if (Number.isFinite(lastPrice) && lastPrice > 0) {
-            updates.push({
+            mergedUpdates.set(d.symbol, {
               symbol: d.symbol,
               lastPrice,
               change24h: Number.isFinite(change24h) ? change24h : 0,
@@ -577,29 +667,31 @@ export function useBinancePrices(inputSymbols: string[] = DEFAULT_SYMBOLS) {
           }
         }
       });
-      if (updates.length > 0) {
-        batchUpdate24hrStats(updates, 'REST', false);
-        return true;
-      }
-      return false;
     };
 
     for (const url of [
+      'https://fapi.binance.com/fapi/v1/ticker/24hr',
       'https://api.binance.com/api/v3/ticker/24hr',
       'https://data-api.binance.vision/api/v3/ticker/24hr',
       '/api/binance/ticker24hr'
     ]) {
       try {
-        const res = await fetch(url);
+        const res = await fetchWithTimeout(url, 4500);
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data) && apply24hrArray(data)) {
-            return;
+          if (Array.isArray(data)) {
+            merge24hrArray(data);
           }
         }
       } catch {
         // Try next endpoint
       }
+      if (mergedUpdates.size >= symbols.length) break;
+    }
+
+    if (mergedUpdates.size > 0) {
+      batchUpdate24hrStats(Array.from(mergedUpdates.values()), 'REST', false);
+      return;
     }
 
     if (await fetchCoinGeckoBackup(true)) return;

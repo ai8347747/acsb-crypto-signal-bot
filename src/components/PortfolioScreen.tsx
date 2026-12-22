@@ -630,6 +630,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
         hasLivePrice,
         livePrice,
         tickDirection: priceData?.tickDirection || 'none',
+        priceSource: priceData?.source,
         roiPct,
         pnlUsd,
         maxHitTpRoi,
@@ -1295,6 +1296,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         ? 'STOPPED AT SL'
                         : sig.outcome.isBreakevenSmall
                         ? 'BREAKEVEN / SMALL GAIN'
+                        : sig.priceSource === 'DB'
+                        ? 'LAST DB PRICE'
                         : 'LIVE BINANCE FEED'}
                     </span>
                     <span className="text-[10px] text-[#94A3B8] font-mono tabular-nums">
@@ -1328,6 +1331,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         ? `$${formatDynamicPrice(sig.livePrice)}`
                         : sig.outcome.bestTpHit
                         ? `$${formatDynamicPrice(sig.outcome.bestTpHit.price)}`
+                        : (sig.lastKnownPrice || sig.entryPrice) > 0
+                        ? `$${formatDynamicPrice(sig.lastKnownPrice || sig.entryPrice)}`
                         : 'Fetching...'}
                     </div>
 

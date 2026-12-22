@@ -218,7 +218,10 @@ function toSupabaseRow(data: Record<string, unknown>, docId: string): Record<str
     roi_pct: Number(data.display_roi_pct ?? data.roi_pct ?? 0),
     mae_pct: Number(data.mae_pct ?? 0),
     mfe_pct: Number(data.mfe_pct ?? 0),
-    score: Number(data.score ?? data.master_score_pct ?? 0),
+    score: (() => {
+      const n = Number(data.score ?? data.master_score_pct ?? 0);
+      return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+    })(),
     archived,
     raw_data: sanitizeForFirestore(data) as Record<string, unknown>,
     created_at: typeof data.created_at === 'string' ? data.created_at : new Date().toISOString(),

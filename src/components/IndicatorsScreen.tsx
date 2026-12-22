@@ -341,7 +341,10 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
           master: {
             signal: direction,
             status_label: (row.status as 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED') || 'NEUTRAL',
-            score_pct: Number(row.score || 0),
+            score_pct: (() => {
+              const n = Number(row.score);
+              return Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
+            })(),
             agree_long: Number(raw.agree_long || 0),
             agree_short: Number(raw.agree_short || 0),
             directional_total: Number(raw.directional_total || 0),

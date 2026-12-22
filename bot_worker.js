@@ -66,6 +66,8 @@ const EXCHANGE_INFO_CACHE_TTL_MS = 30 * 60 * 1000;
 const SCAN_BATCH_SIZE = Math.max(1, Math.min(8, Number(process.env.SCAN_BATCH_SIZE || 4)));
 const SCAN_BATCH_DELAY_MS = Math.max(100, Number(process.env.SCAN_BATCH_DELAY_MS || 350));
 const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 12));
+const SIGNAL_COOLDOWN_MINUTES = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60));
+const SIGNAL_COOLDOWN_MS = SIGNAL_COOLDOWN_MINUTES * 60 * 1000;
 
 const DEFAULT_SYMBOLS = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
@@ -88,8 +90,38 @@ let rateLimitPauseUntilMs = 0;
 let stopRequested = false;
 let stateHydrated = false;
 const inMemoryCooldownMap = {};
+const inMemorySymbolCooldownMs = new Map(); // key: `${SYMBOL}_${TF}_${DIRECTION}` -> timestamp ms
 let inMemoryActiveTrades = [];
 const lastPersistedTradeSignatures = new Map();
+
+function getCooldownKey(symbol, timeframe, direction) {
+  return `${String(symbol || '').toUpperCase().trim()}_${String(timeframe || '').toLowerCase().trim()}_${String(direction || '').toUpperCase().trim()}`;
+}
+
+function getActivePairTfKey(symbol, timeframe) {
+  return `${String(symbol || '').toUpperCase().trim()}_${String(timeframe || '').toLowerCase().trim()}`;
+}
+
+function recordCooldownTimestamp(symbol, timeframe, direction, tsMs, dedupKey = null) {
+  const safeTs = Number.isFinite(Number(tsMs)) && Number(tsMs) > 0 ? Number(tsMs) : Date.now();
+  const cKey = getCooldownKey(symbol, timeframe, direction);
+  const prev = inMemorySymbolCooldownMs.get(cKey) || 0;
+  if (safeTs > prev) {
+    inMemorySymbolCooldownMs.set(cKey, safeTs);
+  }
+  if (dedupKey) {
+    inMemoryCooldownMap[dedupKey] = new Date(safeTs).toISOString();
+  }
+}
+
+function isInMemoryCooldown(symbol, timeframe, direction, nowMs = Date.now()) {
+  const cKey = getCooldownKey(symbol, timeframe, direction);
+  const lastTs = inMemorySymbolCooldownMs.get(cKey) || 0;
+  if (lastTs > 0 && nowMs - lastTs < SIGNAL_COOLDOWN_MS) {
+    return { blocked: true, remainingMin: Math.ceil((SIGNAL_COOLDOWN_MS - (nowMs - lastTs)) / 60_000), key: cKey };
+  }
+  return { blocked: false, remainingMin: 0, key: cKey };
+}
 
 async function fetchAllActiveFuturesPairs() {
   const now = Date.now();
@@ -429,34 +461,142 @@ async function upsertSignalHistoryIfChanged(supabase, tradeDoc, force = false) {
   }
 }
 
+async function upsertSignalHistoryWithRetry(supabase, tradeDoc, maxAttempts = 3) {
+  const row = buildSignalHistoryRow(tradeDoc);
+  if (!row) return { ok: false, reason: 'invalid_row' };
+  const sig = buildTradeSignature(row);
+
+  if (!supabase) {
+    lastPersistedTradeSignatures.set(row.id, sig);
+    return { ok: false, skipped: true, reason: 'supabase_unconfigured' };
+  }
+
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const { error } = await supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .upsert(row, { onConflict: 'id' });
+      if (!error) {
+        lastPersistedTradeSignatures.set(row.id, sig);
+        return { ok: true, row };
+      }
+      lastErr = error.message;
+      console.warn(`[Worker] Supabase upsert attempt ${attempt}/${maxAttempts} failed (${row.id}):`, error.message);
+    } catch (err) {
+      lastErr = err?.message || String(err);
+      console.warn(`[Worker] Supabase upsert exception attempt ${attempt}/${maxAttempts} (${row.id}):`, lastErr);
+    }
+    if (attempt < maxAttempts) {
+      await sleep(400 * attempt);
+    }
+  }
+  return { ok: false, skipped: false, reason: lastErr || 'unknown_error' };
+}
+
+async function hasRecentOrActiveSupabaseSignal(supabase, symbol, timeframe, direction, nowMs = Date.now()) {
+  if (!supabase) return { blocked: false, reason: null };
+  const sym = String(symbol || '').toUpperCase().trim();
+  const tf = String(timeframe || '').trim();
+  const dir = String(direction || '').toUpperCase().trim();
+  const cutoffIso = new Date(nowMs - SIGNAL_COOLDOWN_MS).toISOString();
+
+  try {
+    const [activeRes, recentRes] = await Promise.all([
+      supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id, status, created_at')
+        .eq('symbol', sym)
+        .eq('timeframe', tf)
+        .eq('archived', false)
+        .limit(1),
+      supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id, direction, created_at')
+        .eq('symbol', sym)
+        .eq('timeframe', tf)
+        .eq('direction', dir)
+        .gte('created_at', cutoffIso)
+        .order('created_at', { ascending: false })
+        .limit(1)
+    ]);
+
+    if (activeRes.error) {
+      console.warn(`[Worker] Supabase active dedup check warning (${sym} ${tf}):`, activeRes.error.message);
+    } else if (Array.isArray(activeRes.data) && activeRes.data.length > 0) {
+      return { blocked: true, reason: `ACTIVE signal exists (${activeRes.data[0].id})` };
+    }
+
+    if (recentRes.error) {
+      console.warn(`[Worker] Supabase cooldown dedup check warning (${sym} ${tf} ${dir}):`, recentRes.error.message);
+    } else if (Array.isArray(recentRes.data) && recentRes.data.length > 0) {
+      const existingTs = Date.parse(recentRes.data[0].created_at || '') || nowMs;
+      recordCooldownTimestamp(sym, tf, dir, existingTs);
+      const minsAgo = Math.max(0, Math.round((nowMs - existingTs) / 60_000));
+      return { blocked: true, reason: `Duplicate within ${SIGNAL_COOLDOWN_MINUTES}m (${recentRes.data[0].id}, ${minsAgo}m ago)` };
+    }
+  } catch (err) {
+    console.warn(`[Worker] Supabase dedup check exception (${sym} ${tf} ${dir}):`, err?.message || err);
+  }
+  return { blocked: false, reason: null };
+}
+
 async function hydrateStateFromSupabase(supabase) {
   if (stateHydrated || !supabase) return;
   stateHydrated = true;
   try {
-    const { data, error } = await supabase
-      .from(TABLE_SIGNALS_HISTORY)
-      .select('*')
-      .eq('archived', false)
-      .order('created_at', { ascending: false })
-      .limit(100);
+    const cutoffIso = new Date(Date.now() - SIGNAL_COOLDOWN_MS).toISOString();
+    const [activeRes, recentRes] = await Promise.all([
+      supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('*')
+        .eq('archived', false)
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id, symbol, timeframe, direction, created_at, updated_at, raw_data')
+        .gte('created_at', cutoffIso)
+        .order('created_at', { ascending: false })
+        .limit(200)
+    ]);
 
-    if (error) {
-      console.warn('[Worker] Supabase hydrate active trades error:', error.message);
+    if (activeRes.error) {
+      console.warn('[Worker] Supabase hydrate active trades error:', activeRes.error.message);
       return;
     }
 
     const hydrated = [];
-    for (const row of data || []) {
+    for (const row of activeRes.data || []) {
       const trade = hydrateTradeFromRow(row);
       if (trade) {
         hydrated.push(trade);
-        if (trade.dedup_key) {
-          inMemoryCooldownMap[trade.dedup_key] = trade.created_at || new Date().toISOString();
-        }
+        recordCooldownTimestamp(
+          trade.symbol,
+          trade.timeframe,
+          trade.direction,
+          Date.parse(trade.created_at || '') || trade.createdAtMs || Date.now(),
+          trade.dedup_key
+        );
       }
     }
     inMemoryActiveTrades = hydrated;
-    console.log(`[Worker] Hydrated ${hydrated.length} active trade(s) from Supabase.`);
+
+    // Seed 60-minute symbol+timeframe+direction cooldown even for recently closed signals
+    let seededCooldowns = 0;
+    if (!recentRes.error && Array.isArray(recentRes.data)) {
+      for (const r of recentRes.data) {
+        const tsMs = Date.parse(r.created_at || r.updated_at || '') || Date.now();
+        const dedupKey = r.raw_data?.dedup_key || null;
+        if (r.symbol && r.timeframe && r.direction) {
+          recordCooldownTimestamp(r.symbol, r.timeframe, r.direction, tsMs, dedupKey);
+          seededCooldowns += 1;
+        }
+      }
+    }
+    console.log(
+      `[Worker] Hydrated ${hydrated.length} active trade(s) and ${seededCooldowns} recent cooldown entry(s) (${SIGNAL_COOLDOWN_MINUTES}m window) from Supabase.`
+    );
   } catch (err) {
     console.warn('[Worker] Supabase hydrate exception:', err?.message || err);
   }
@@ -641,6 +781,9 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       t.status !== 'CLOSED'
   );
   const activeSymbols = new Set(openOnlyTrades.map((t) => String(t.symbol || '').toUpperCase()));
+  const activePairTfKeys = new Set(
+    openOnlyTrades.map((t) => getActivePairTfKey(t.symbol, t.timeframe || ENTRY_TIMEFRAME))
+  );
   let reservedOpenSlots = openOnlyTrades.length;
 
   // 3. Evaluate existing open trades for TP1 / TP2 / TP3 / BE / SL / MAE / MFE updates
@@ -918,6 +1061,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       activeTrades[idx] = updatedDoc;
       if (archived) {
         activeSymbols.delete(sym);
+        activePairTfKeys.delete(getActivePairTfKey(sym, trade.timeframe || ENTRY_TIMEFRAME));
       }
 
       const persisted = await upsertSignalHistoryIfChanged(supabase, updatedDoc, changed);
@@ -1067,14 +1211,41 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      if (cooldownMap[dedupKey]) return;
-      if (activeSymbols.has(symbol)) return;
+      const emitNowMs = Date.now();
+      const pairTfKey = getActivePairTfKey(symbol, ENTRY_TIMEFRAME);
+      const cooldownKey = getCooldownKey(symbol, ENTRY_TIMEFRAME, direction);
+      const memCooldown = isInMemoryCooldown(symbol, ENTRY_TIMEFRAME, direction, emitNowMs);
+
+      if (cooldownMap[dedupKey] || memCooldown.blocked) {
+        if (memCooldown.blocked) {
+          console.log(`[Worker] DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: cooldown active (${memCooldown.remainingMin}m left).`);
+        }
+        return;
+      }
+      if (activeSymbols.has(symbol) || activePairTfKeys.has(pairTfKey)) {
+        console.log(`[Worker] DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: ACTIVE trade already open.`);
+        return;
+      }
       if (reservedOpenSlots >= MAX_ACTIVE_TRADES) return;
 
-      // Synchronously reserve slot before awaiting Telegram/Firestore I/O to avoid batch race conditions
+      // Synchronously reserve slot & cooldown key before awaiting Supabase/Telegram I/O to avoid batch race conditions
       activeSymbols.add(symbol);
+      activePairTfKeys.add(pairTfKey);
       reservedOpenSlots += 1;
       slotReservedForSymbol = true;
+      const prevCooldownTs = inMemorySymbolCooldownMs.get(cooldownKey) || 0;
+      recordCooldownTimestamp(symbol, ENTRY_TIMEFRAME, direction, emitNowMs, dedupKey);
+
+      // Live Supabase dedup check (blocks duplicates across overlapping runners or new candle boundaries)
+      const dbDedup = await hasRecentOrActiveSupabaseSignal(supabase, symbol, ENTRY_TIMEFRAME, direction, emitNowMs);
+      if (dbDedup.blocked) {
+        console.log(`[Worker] DB DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: ${dbDedup.reason}`);
+        activeSymbols.delete(symbol);
+        activePairTfKeys.delete(pairTfKey);
+        reservedOpenSlots = Math.max(0, reservedOpenSlots - 1);
+        slotReservedForSymbol = false;
+        return;
+      }
 
       const leverageNum = Math.min(DEFAULT_LEVERAGE, maxSafeLeverage);
       const entryPrice = rawEntry;
@@ -1151,13 +1322,15 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         reasonBreakdown: `SUPER TEN (${superTen.master.agree_long}L/${superTen.master.agree_short}S of ${superTen.master.directional_total})`
       });
 
-      const tgRes = await sendTelegram(tgMsg.html, { reply_markup: tgMsg.reply_markup });
+      const emittedIso = new Date(emitNowMs).toISOString();
+      const emittedDateKey = getDateKeyDhaka(emitNowMs);
 
       const tradeDoc = {
         id: docId,
         doc_id: docId,
         signalCode,
         dedup_key: dedupKey,
+        cooldown_key: cooldownKey,
         symbol,
         pair: formatPair(symbol),
         direction,
@@ -1192,33 +1365,61 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         riskReward: `1:${riskReward}`,
         analysisSentiment: direction === 'LONG' ? 'Bullish' : 'Bearish',
         reasonBreakdown: `SUPER TEN Confluence ${Number(superTen.master.score_pct || 0).toFixed(1)}%`,
-        telegramMessageId: tgRes.messageId ?? null,
-        newAlertSent: Boolean(tgRes.ok),
+        telegramMessageId: null,
+        newAlertSent: false,
         tp1AlertSent: false,
         tp2AlertSent: false,
         beAlertSent: false,
         slAlertSent: false,
         source: 'GITHUB_ACTIONS_SUPER_TEN',
-        createdAtMs: candleTime,
-        created_at: new Date(candleTime).toISOString(),
-        updated_at: nowIso,
-        date_key: dateKey
+        createdAtMs: emitNowMs,
+        created_at: emittedIso,
+        updated_at: emittedIso,
+        date_key: emittedDateKey
       };
 
+      // Save to Supabase FIRST so Telegram and Portfolio Today's Pending never drift out of sync
+      const preSaveRes = await upsertSignalHistoryWithRetry(supabase, tradeDoc, 3);
+      if (supabase && !preSaveRes.ok) {
+        console.error(
+          `[Worker] CRITICAL: Supabase save failed for ${tradeDoc.pair} ${direction} (${docId}) — skipping Telegram send (${preSaveRes.reason}).`
+        );
+        if (prevCooldownTs > 0) {
+          inMemorySymbolCooldownMs.set(cooldownKey, prevCooldownTs);
+        } else {
+          inMemorySymbolCooldownMs.delete(cooldownKey);
+        }
+        delete cooldownMap[dedupKey];
+        activeSymbols.delete(symbol);
+        activePairTfKeys.delete(pairTfKey);
+        reservedOpenSlots = Math.max(0, reservedOpenSlots - 1);
+        slotReservedForSymbol = false;
+        return;
+      }
+
+      const tgRes = await sendTelegram(tgMsg.html, { reply_markup: tgMsg.reply_markup });
+      tradeDoc.telegramMessageId = tgRes.messageId ?? null;
+      tradeDoc.newAlertSent = Boolean(tgRes.ok);
+      tradeDoc.updated_at = new Date().toISOString();
+
       await appendPermanentTrade(tradeDoc, 'WORKER_TRADE_OPENED');
-      await upsertSignalHistoryIfChanged(supabase, tradeDoc, true);
+      if (supabase && tgRes.ok) {
+        await upsertSignalHistoryWithRetry(supabase, tradeDoc, 2);
+      }
       slotReservedForSymbol = false;
 
-      cooldownMap[dedupKey] = nowIso;
-      cooldownUpdates[dedupKey] = nowIso;
+      cooldownMap[dedupKey] = emittedIso;
+      cooldownUpdates[cooldownKey] = emittedIso;
       inMemoryActiveTrades.push(tradeDoc);
       activeSymbols.add(symbol);
+      activePairTfKeys.add(pairTfKey);
       newSignalsEmitted += 1;
-      console.log(`[Worker] NEW SIGNAL emitted: ${tradeDoc.pair} ${direction} (${tradeDoc.score}%) | docId=${docId}`);
+      console.log(`[Worker] NEW SIGNAL emitted & synced: ${tradeDoc.pair} ${ENTRY_TIMEFRAME} ${direction} (${tradeDoc.score}%) | docId=${docId} | tg=${tgRes.ok ? 'SENT' : 'SKIPPED'}`);
       await sleep(300);
     } catch (err) {
       if (slotReservedForSymbol) {
         activeSymbols.delete(symbol);
+        activePairTfKeys.delete(getActivePairTfKey(symbol, ENTRY_TIMEFRAME));
         reservedOpenSlots = Math.max(0, reservedOpenSlots - 1);
       }
       console.warn(`[Worker] Error processing ${symbol}:`, err?.message || err);

@@ -35,8 +35,61 @@ export interface SignalsHistoryRow {
 
 export const TABLE_SIGNALS_HISTORY = 'signals_history';
 
-export const supabaseUrl = String(import.meta.env.VITE_SUPABASE_URL || '').trim();
-export const supabaseAnonKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+export const DEFAULT_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
+
+function isServiceRoleOrSecretKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('sb_secret_')) return true;
+  // Detect legacy JWT service_role tokens without logging the key
+  const parts = trimmed.split('.');
+  if (parts.length === 3) {
+    try {
+      const payloadJson = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
+      const payload = JSON.parse(payloadJson) as { role?: string };
+      if (String(payload?.role || '').toLowerCase() === 'service_role') {
+        return true;
+      }
+    } catch {
+      // Non-JWT key format (e.g., sb_publishable_...)
+    }
+  }
+  return false;
+}
+
+function normalizeSupabaseUrl(raw: string): string {
+  let trimmed = raw.trim();
+  const mdMatch = trimmed.match(/\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/i);
+  if (mdMatch?.[1]) {
+    trimmed = mdMatch[1];
+  } else if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+export const supabaseUrl = normalizeSupabaseUrl(
+  String(import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL)
+);
+
+const rawPublishableKey = String(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+const rawLegacyAnonKey = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+const publishableKeyUnsafe = isServiceRoleOrSecretKey(rawPublishableKey);
+const usingPublishableKey = Boolean(rawPublishableKey && !publishableKeyUnsafe);
+const legacyAnonUnsafe = !usingPublishableKey && isServiceRoleOrSecretKey(rawLegacyAnonKey);
+
+if ((publishableKeyUnsafe || legacyAnonUnsafe) && typeof console !== 'undefined') {
+  console.error(
+    '[Supabase] Blocked secret/service_role key on the frontend. Use your public Publishable key (sb_publishable_...) in VITE_SUPABASE_PUBLISHABLE_KEY.'
+  );
+}
+
+export const supabaseAnonKey = usingPublishableKey
+  ? rawPublishableKey
+  : legacyAnonUnsafe
+  ? ''
+  : rawLegacyAnonKey;
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&

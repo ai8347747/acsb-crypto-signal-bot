@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createClient } from '@supabase/supabase-js';
+import { getDateKeyDhaka } from '../permanentLog.js';
 import {
   buildNewSignalTelegramMessage,
   buildFollowUpTelegramMessage
@@ -73,7 +75,97 @@ const STRICT_SCORE_THRESHOLD = 80;
 const DEFAULT_LEVERAGE = 20;
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_CLOSED_HISTORY = 100;
-const COOLDOWN_AFTER_CLOSE_MS = 30 * 60 * 1000; // 30 minutes before re-signaling same symbol after close
+const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000; // 60 minutes before re-signaling same symbol+timeframe+direction
+const SIGNAL_COOLDOWN_MS = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60)) * 60 * 1000;
+const TABLE_SIGNALS_HISTORY = 'signals_history';
+
+function getSignalCooldownKey(symbol, timeframe, direction) {
+  return `${String(symbol || '').toUpperCase().trim()}_${String(timeframe || '15m').toLowerCase().trim()}_${String(direction || '').toUpperCase().trim()}`;
+}
+
+function initOptionalSupabase() {
+  const url = (process.env.SUPABASE_URL || '').trim();
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) return null;
+  try {
+    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  } catch {
+    return null;
+  }
+}
+
+async function hasSupabaseDuplicate(supabase, symbol, timeframe, direction, nowMs) {
+  if (!supabase) return { blocked: false, reason: null };
+  const sym = String(symbol || '').toUpperCase().trim();
+  const tf = String(timeframe || '15m').trim();
+  const dir = String(direction || '').toUpperCase().trim();
+  const cutoffIso = new Date(nowMs - SIGNAL_COOLDOWN_MS).toISOString();
+  try {
+    const [activeRes, recentRes] = await Promise.all([
+      supabase.from(TABLE_SIGNALS_HISTORY).select('id').eq('symbol', sym).eq('timeframe', tf).eq('archived', false).limit(1),
+      supabase.from(TABLE_SIGNALS_HISTORY).select('id').eq('symbol', sym).eq('timeframe', tf).eq('direction', dir).gte('created_at', cutoffIso).limit(1)
+    ]);
+    if (Array.isArray(activeRes.data) && activeRes.data.length > 0) {
+      return { blocked: true, reason: `ACTIVE in Supabase (${activeRes.data[0].id})` };
+    }
+    if (Array.isArray(recentRes.data) && recentRes.data.length > 0) {
+      return { blocked: true, reason: `Duplicate in Supabase within 60m (${recentRes.data[0].id})` };
+    }
+  } catch {
+    // Non-fatal fallback to local state
+  }
+  return { blocked: false, reason: null };
+}
+
+async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
+  if (!supabase || !sig) return { ok: false, skipped: true };
+  const direction = String(sig.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+  const targets = Array.isArray(sig.targets) ? sig.targets : [];
+  const createdMs = Number(sig.createdAtMs || nowMs);
+  const row = {
+    id: String(sig.id),
+    symbol: String(sig.symbol || '').toUpperCase(),
+    timeframe: String(sig.timeframe || '15m'),
+    direction,
+    status: sig.stoppedOut ? 'SL HIT' : 'ACTIVE',
+    date_key: getDateKeyDhaka(createdMs),
+    entry_price: Number(sig.entryPrice || 0),
+    sl_price: Number(sig.stopLossPrice || 0),
+    tp1_price: Number(targets[0]?.price || 0) || null,
+    tp2_price: Number(targets[1]?.price || 0) || null,
+    tp3_price: Number(targets[2]?.price || 0) || null,
+    leverage: Number(sig.leverageNum || DEFAULT_LEVERAGE),
+    roi_pct: 0,
+    mae_pct: 0,
+    mfe_pct: 0,
+    score: Number(Number(sig.score || 0).toFixed(2)),
+    archived: Boolean(sig.stoppedOut),
+    raw_data: {
+      signalCode: sig.signalCode ?? null,
+      pair: sig.pair,
+      leverageLabel: sig.leverageLabel,
+      entryRange: sig.entryRange,
+      stopLossFormatted: sig.stopLossFormatted,
+      live_price: sig.entryPrice,
+      targets,
+      highestTpHit: Number(sig.highestTpHit || 0),
+      sl_hit: Boolean(sig.stoppedOut),
+      riskReward: sig.riskReward ?? null,
+      telegramMessageId: sig.telegramMessageId ?? null,
+      newAlertSent: Boolean(sig.newAlertSent),
+      source: 'ACSB_SCRIPTS_BOT_WORKER'
+    },
+    created_at: new Date(createdMs).toISOString(),
+    updated_at: new Date(nowMs).toISOString()
+  };
+  try {
+    const { error } = await supabase.from(TABLE_SIGNALS_HISTORY).upsert(row, { onConflict: 'id' });
+    if (error) return { ok: false, skipped: false, error: error.message };
+    return { ok: true, skipped: false };
+  } catch (err) {
+    return { ok: false, skipped: false, error: err?.message || String(err) };
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Formatting & Math Helpers (matching ACSB app formulas identically)
@@ -940,13 +1032,23 @@ async function runWorker() {
     `[ACSB Worker] Active signals monitored: ${state.activeSignals.length} | TP hits: ${monitorStats.tpHitsCount} | SL hits: ${monitorStats.slHitsCount}`
   );
 
-  // 2. Scan pairs for new high-probability setups (>= 65%)
+  // 2. Scan pairs for new high-probability setups (>= 80%)
+  const supabase = initOptionalSupabase();
   const activeSymbols = new Set(state.activeSignals.map((s) => s.symbol));
   const recentlyClosedMap = new Map();
+  const signalCooldownMap = new Map();
+  for (const active of state.activeSignals) {
+    const key = getSignalCooldownKey(active.symbol, active.timeframe || '15m', active.direction);
+    const ts = Number(active.createdAtMs || 0);
+    if (ts > (signalCooldownMap.get(key) || 0)) signalCooldownMap.set(key, ts);
+  }
   for (const closed of state.closedSignals) {
     const closedAt = closed.stoppedOutAtMs || closed.lastCheckedAtMs || closed.createdAtMs;
     const prev = recentlyClosedMap.get(closed.symbol) || 0;
     if (closedAt > prev) recentlyClosedMap.set(closed.symbol, closedAt);
+    const key = getSignalCooldownKey(closed.symbol, closed.timeframe || '15m', closed.direction);
+    const ts = Math.max(Number(closed.createdAtMs || 0), Number(closedAt || 0));
+    if (ts > (signalCooldownMap.get(key) || 0)) signalCooldownMap.set(key, ts);
   }
 
   let scannedCount = 0;
@@ -1005,6 +1107,28 @@ async function runWorker() {
 
       const newSig = createSignalFromAnalysis(analysis, startedAt);
       if (!newSig) continue;
+
+      const cooldownKey = getSignalCooldownKey(newSig.symbol, newSig.timeframe || '15m', newSig.direction);
+      const lastKeyTs = signalCooldownMap.get(cooldownKey) || 0;
+      if (activeSymbols.has(newSig.symbol) || (lastKeyTs > 0 && startedAt - lastKeyTs < SIGNAL_COOLDOWN_MS)) {
+        console.log(`[ACSB Worker] DEDUP SKIPPED ${newSig.pair} ${newSig.timeframe} ${newSig.direction}: active or within 60m cooldown.`);
+        continue;
+      }
+      const dbDup = await hasSupabaseDuplicate(supabase, newSig.symbol, newSig.timeframe || '15m', newSig.direction, startedAt);
+      if (dbDup.blocked) {
+        console.log(`[ACSB Worker] DB DEDUP SKIPPED ${newSig.pair} ${newSig.timeframe} ${newSig.direction}: ${dbDup.reason}`);
+        continue;
+      }
+
+      signalCooldownMap.set(cooldownKey, startedAt);
+      if (supabase) {
+        const preSave = await upsertSignalToSupabase(supabase, newSig, startedAt);
+        if (!preSave.ok) {
+          console.error(`[ACSB Worker] Skipping Telegram for ${newSig.pair}: Supabase save failed (${preSave.error}).`);
+          continue;
+        }
+      }
+
       const msg = formatTelegramNewSignalHtml(newSig);
       if (!newSig.newAlertSent && !newSig.entryTelegramSent) {
         const res = await sendTelegramMessage(botToken, chatId, msg.html, {
@@ -1014,6 +1138,9 @@ async function runWorker() {
           newSig.newAlertSent = true;
           newSig.entryTelegramSent = true;
           newSig.telegramMessageId = res.messageId ?? null;
+          if (supabase) {
+            await upsertSignalToSupabase(supabase, newSig, Date.now());
+          }
         }
       }
 

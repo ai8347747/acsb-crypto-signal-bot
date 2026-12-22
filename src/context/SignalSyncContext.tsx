@@ -126,6 +126,7 @@ export interface SyncedSignalItem {
   frozen?: boolean;
   maePct?: number;
   mfePct?: number;
+  lastKnownPrice?: number;
 }
 
 export interface TelegramFeedPost {
@@ -680,7 +681,10 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
     marginLabel: typeof raw.marginLabel === 'string' ? raw.marginLabel : `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
     positionSizeLabel: riskMetrics.positionSizeLabel,
     riskReward: riskMetrics.riskRewardLabel,
-    score: typeof raw.score === 'number' ? raw.score : typeof masterObj.confidence === 'number' ? masterObj.confidence : 75,
+    score: (() => {
+      const n = Number(raw.score ?? masterObj.confidence);
+      return Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
+    })(),
     analysisSentiment:
       raw.analysisSentiment === 'Bearish' || direction === 'SHORT' ? 'Bearish' : 'Bullish',
     reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
@@ -1053,13 +1057,18 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const direction = normalizeSignalDirection(row.direction);
     if (!direction) return null;
 
-    const entryPrice = Number(row.entry_price || 0);
-    const stopLossPrice = Number(row.sl_price || 0);
-    if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(stopLossPrice) || stopLossPrice <= 0) {
+    const parseNum = (val: unknown, fallback = 0): number => {
+      if (val === null || val === undefined || val === '') return fallback;
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const entryPrice = parseNum(row.entry_price, 0);
+    const stopLossPrice = parseNum(row.sl_price, 0);
+    if (entryPrice <= 0 || stopLossPrice <= 0) {
       return null;
     }
 
-    const leverageNum = Number(row.leverage) > 0 ? Number(row.leverage) : 10;
+    const leverageNum = parseNum(row.leverage, 10) > 0 ? parseNum(row.leverage, 10) : 10;
     const symbolClean = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const symbol = symbolClean.endsWith('USDT') ? symbolClean : `${symbolClean}USDT`;
     const pair =
@@ -1202,7 +1211,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       marginLabel: `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
       positionSizeLabel: riskMetrics.positionSizeLabel,
       riskReward: typeof raw.riskReward === 'string' ? raw.riskReward : riskMetrics.riskRewardLabel,
-      score: Number(row.score || 75),
+      score: Number(parseNum(row.score, 0).toFixed(1)),
       analysisSentiment: direction === 'SHORT' ? 'Bearish' : 'Bullish',
       reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
       exchange: 'Binance Futures',
@@ -1241,7 +1250,11 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       slHit: stoppedOut,
       frozen: isClosed,
       maePct: Number.isFinite(Number(row.mae_pct)) ? Number(row.mae_pct) : undefined,
-      mfePct: Number.isFinite(Number(row.mfe_pct)) ? Number(row.mfe_pct) : undefined
+      mfePct: Number.isFinite(Number(row.mfe_pct)) ? Number(row.mfe_pct) : undefined,
+      lastKnownPrice: (() => {
+        const rawLp = parseNum(raw.live_price, 0);
+        return rawLp > 0 ? rawLp : entryPrice;
+      })()
     };
   }, []);
 
@@ -1308,6 +1321,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         ]);
 
         if (cancelled) return;
+
+        if (todayRes.error || recentRes.error) {
+          const errMsg = todayRes.error?.message || recentRes.error?.message || 'Supabase query failed';
+          const errCode = todayRes.error?.code || recentRes.error?.code || '';
+          console.error(`[Supabase] signals_history fetch error${errCode ? ` (${errCode})` : ''}:`, errMsg);
+          setGitHubSyncError(`Supabase (${errCode || 'error'}): ${errMsg}`);
+        }
 
         const rowMap = new Map<string, SignalsHistoryRow>();
         for (const r of (recentRes.data as SignalsHistoryRow[] | null) || []) {
@@ -1412,7 +1432,20 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return Array.from(syms);
   }, [syncedSignals, closedSignals]);
 
-  // Single global Binance WebSocket + 5s REST feed for all tracked pairs
+  const fallbackPriceMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    closedSignals.forEach(s => {
+      const p = Number(s.lastKnownPrice || s.entryPrice || 0);
+      if (Number.isFinite(p) && p > 0 && !map[s.symbol]) map[s.symbol] = p;
+    });
+    syncedSignals.forEach(s => {
+      const p = Number(s.lastKnownPrice || s.entryPrice || 0);
+      if (Number.isFinite(p) && p > 0) map[s.symbol] = p;
+    });
+    return map;
+  }, [syncedSignals, closedSignals]);
+
+  // Single global Binance WebSocket + 5s REST (Futures + Spot merged + timeout + DB fallback) feed for all tracked pairs
   const {
     prices,
     isConnected,
@@ -1421,7 +1454,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     getLivePrice,
     getPriceData,
     refetchNow
-  } = useBinancePrices(trackedSymbols);
+  } = useBinancePrices(trackedSymbols, fallbackPriceMap);
 
   // Shared Today's Live Portfolio Summary computation (strictly BST UTC+6 date boundary 00:00:00–23:59:59)
   // Filters strictly by generation timestamp (`createdAtMs`) and splits into 3 mutually exclusive locked buckets:
