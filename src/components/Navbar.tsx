@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Zap, PieChart, BarChart3, User } from 'lucide-react';
+import { Home, Zap, PieChart, Bot, BarChart3, User } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync } from '../context/SignalSyncContext';
 
@@ -14,6 +14,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
     { id: 'home' as ScreenType, label: 'Home', icon: Home },
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap },
     { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart },
+    { id: 'aibot' as ScreenType, label: 'AIBot', icon: Bot },
     { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3 },
     { id: 'profile' as ScreenType, label: 'Profile', icon: User },
   ];
@@ -35,7 +36,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
       : currentScreen;
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#131722]/95 backdrop-blur-xl border-t border-slate-800/80 px-4 py-3 z-50 flex items-center justify-between">
+    <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-[#131722]/95 backdrop-blur-xl border-t border-slate-800/80 px-2 py-2.5 z-50 flex items-center justify-between">
       {navItems.map((item) => {
         const Icon = item.icon;
         const isActive = activeNavId === item.id;

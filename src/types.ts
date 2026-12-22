@@ -10,6 +10,7 @@ export type ScreenType =
   | 'scanner'
   | 'indicators'
   | 'ai-analysis'
+  | 'aibot'
   | 'analytics'
   | 'portfolio'
   | 'journal'

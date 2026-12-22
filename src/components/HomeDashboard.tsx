@@ -137,7 +137,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   const features = [
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap, color: 'from-amber-500 to-yellow-400' },
     { id: 'scanner' as ScreenType, label: 'Scanner', icon: Search, color: 'from-blue-600 to-cyan-400' },
-    { id: 'ai-analysis' as ScreenType, label: 'AI Bot', icon: Bot, color: 'from-purple-600 to-indigo-500' },
+    { id: 'aibot' as ScreenType, label: 'AI Bot', icon: Bot, color: 'from-purple-600 to-indigo-500' },
     { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3, color: 'from-emerald-500 to-teal-400' },
     { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart, color: 'from-pink-500 to-rose-400' },
     { id: 'journal' as ScreenType, label: 'Journal', icon: BookOpen, color: 'from-blue-500 to-indigo-500' },

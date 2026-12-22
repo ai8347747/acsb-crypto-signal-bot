@@ -924,14 +924,23 @@ class SuperTenEngine:
             pass
         return self.get_dyn_weight(ind_id)
 
+    DEFAULT_DYN_WEIGHTS = {
+        "tr_supertrend": 1.25,
+        "of_cvd": 1.25,
+        "smc_mtf_align": 1.25,
+        "osc_rsi_14": 0.80,
+    }
+
     def get_dyn_weight(self, indicator_id: str) -> float:
+        base_w = float(self.DEFAULT_DYN_WEIGHTS.get(indicator_id, 1.0))
         if indicator_id == "ml_obi_dom":
             return self.obi_engine.get_dyn_weight()
         q = self._outcomes.get(indicator_id)
         if not q or len(q) < 5:
-            return 1.0
+            return round(base_w, 2)
         win_rate = sum(q) / len(q)
-        return round(max(0.5, min(3.0, 0.5 + (win_rate * 2.5))), 2)
+        raw = (0.5 + (win_rate * 2.5)) * base_w
+        return round(max(0.5, min(3.0, raw)), 2)
 
     def evaluate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         symbol = str(payload.get("symbol", "BTCUSDT")).upper()
@@ -1069,19 +1078,59 @@ class SuperTenEngine:
         status_label = "PENDING"
         veto_reasons: List[str] = []
 
+        # Precompute 4 Hard Veto Filter metrics directly from primary bars
+        vwap_z = _safe_float(vwap.get("z_score", 0.0))
+        st_dist_atr = abs(_safe_float(st.get("distance_in_atr", 0.0)))
+        rsi_val = _safe_float(rsi.get("rsi", 50.0))
+
+        # Candle volume ratio vs previous 20-bar average (fallback to btc_guard vol_ratio if insufficient bars)
+        if len(bars) >= 21:
+            prev_vols = [_safe_float(b.get("volume", 0.0)) for b in bars[-21:-1]]
+            avg_prev_vol = sum(prev_vols) / len(prev_vols) if prev_vols else 0.0
+            last_vol = max(_safe_float(bars[-1].get("volume", 0.0)), _safe_float(bars[-2].get("volume", 0.0)))
+            vol_ratio = (last_vol / avg_prev_vol) if avg_prev_vol > 0 else 1.0
+        else:
+            vol_ratio = _safe_float(btc_guard.get("vol_ratio", 1.0), 1.0)
+
+        # EMA Ribbon (9/21/55) no-conflict check
+        ema_ribbon_bias = "NEUTRAL"
+        if len(bars) >= 25:
+            closes_p = [b["close"] for b in bars]
+            e9 = _ema_series(closes_p, 9)[-1]
+            e21 = _ema_series(closes_p, 21)[-1]
+            e55 = _ema_series(closes_p, min(55, len(closes_p)))[-1]
+            last_px = closes_p[-1]
+            if (e9 > e21 and e21 > e55) or (last_px > e21 and e9 > e21):
+                ema_ribbon_bias = "BULLISH"
+            elif (e9 < e21 and e21 < e55) or (last_px < e21 and e9 < e21):
+                ema_ribbon_bias = "BEARISH"
+
         # Safety filter: count opposing directional votes + opposing guard warnings
         opposing_long = agree_short + (1 if btc_guard["veto_long"] else 0) + (1 if mtf["blocks_long"] else 0) + (1 if rsi["block_new_long"] else 0)
         opposing_short = agree_long + (1 if mtf["blocks_short"] else 0) + (1 if rsi["block_new_short"] else 0)
+
+        def _apply_common_vetoes(side: str) -> None:
+            if abs(vwap_z) > 1.20:
+                veto_reasons.append(f"VWAP_STRETCH_VETO ({vwap_z:+.2f}σ > ±1.20σ)")
+            if st_dist_atr > 2.0:
+                veto_reasons.append(f"SUPERTREND_ATR_STRETCH_VETO ({st_dist_atr:.2f} ATR > 2.0)")
+            if vol_ratio < 0.85:
+                veto_reasons.append(f"MIN_VOLUME_RATIO_VETO ({vol_ratio:.2f}x < 0.85x)")
+            if side == "LONG" and ema_ribbon_bias == "BEARISH":
+                veto_reasons.append("EMA_RIBBON_CONFLICT_VETO (BEARISH vs LONG)")
+            if side == "SHORT" and ema_ribbon_bias == "BULLISH":
+                veto_reasons.append("EMA_RIBBON_CONFLICT_VETO (BULLISH vs SHORT)")
 
         if boosted_score_pct >= 65.0 and agree_long >= 5:
             if btc_guard["veto_long"]:
                 veto_reasons.append("BTC_DUMP_GUARD")
             if mtf["blocks_long"]:
                 veto_reasons.append("MTF_BEARISH_LOCK")
-            if rsi["block_new_long"]:
-                veto_reasons.append("RSI_OVERBOUGHT_72")
+            if rsi["block_new_long"] or rsi_val > 60.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_LONG_60 ({rsi_val:.1f} > 60)")
             if opposing_long >= 4:
                 veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_long}>=4)")
+            _apply_common_vetoes("LONG")
             if veto_reasons:
                 direction = "NEUTRAL"
                 status_label = "VETOED"
@@ -1091,10 +1140,11 @@ class SuperTenEngine:
         elif boosted_score_pct <= -65.0 and agree_short >= 5:
             if mtf["blocks_short"]:
                 veto_reasons.append("MTF_BULLISH_LOCK")
-            if rsi["block_new_short"]:
-                veto_reasons.append("RSI_OVERSOLD_28")
+            if rsi["block_new_short"] or rsi_val < 40.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_SHORT_40 ({rsi_val:.1f} < 40)")
             if opposing_short >= 4:
                 veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_short}>=4)")
+            _apply_common_vetoes("SHORT")
             if veto_reasons:
                 direction = "NEUTRAL"
                 status_label = "VETOED"

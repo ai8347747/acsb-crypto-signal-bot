@@ -8,6 +8,7 @@ import { SignalDetailsScreen } from './components/SignalDetailsScreen';
 import { MarketScannerScreen } from './components/MarketScannerScreen';
 import { IndicatorsScreen } from './components/IndicatorsScreen';
 import { AiAnalysisScreen } from './components/AiAnalysisScreen';
+import { AIBotScreen } from './components/AIBotScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { PortfolioScreen } from './components/PortfolioScreen';
 import { TradingJournalScreen } from './components/TradingJournalScreen';
@@ -33,6 +34,7 @@ const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   home: 'home',
   signals: 'signals',
   portfolio: 'portfolio',
+  aibot: 'aibot',
   analytics: 'analytics',
   profile: 'profile',
   indicators: 'indicators',
@@ -276,6 +278,7 @@ function AppContent() {
         {currentScreen === 'scanner' && <MarketScannerScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'indicators' && <IndicatorsScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'aibot' && <AIBotScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'portfolio' && (
           <PortfolioScreen

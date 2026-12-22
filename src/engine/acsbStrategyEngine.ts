@@ -327,8 +327,8 @@ function calcWilderAdx(
   return { adx, plusDi: lastPlusDi, minusDi: lastMinusDi };
 }
 
-function calcSessionVwap(candles: OhlcvCandle[]): number {
-  if (candles.length === 0) return 0;
+function calcSessionVwapWithZ(candles: OhlcvCandle[]): { vwap: number; zScore: number } {
+  if (candles.length === 0) return { vwap: 0, zScore: 0 };
   const lastTime = candles[candles.length - 1].openTime;
   const d = new Date(lastTime);
   const utcDayStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
@@ -343,7 +343,17 @@ function calcSessionVwap(candles: OhlcvCandle[]): number {
     pv += typical * c.volume;
     vol += c.volume;
   }
-  return vol > 0 ? pv / vol : candles[candles.length - 1].close;
+  const lastClose = candles[candles.length - 1].close;
+  const vwap = vol > 0 ? pv / vol : lastClose;
+  let varianceSum = 0;
+  for (const c of sessionCandles) {
+    const typical = (c.high + c.low + c.close) / 3;
+    const diff = typical - vwap;
+    varianceSum += diff * diff * Math.max(c.volume, 0);
+  }
+  const std = vol > 0 ? Math.sqrt(varianceSum / vol) : 0;
+  const zScore = std > 1e-12 ? (lastClose - vwap) / std : 0;
+  return { vwap, zScore };
 }
 
 function evaluateSmcStructure(
@@ -550,7 +560,8 @@ export function evaluateMultiConfluenceSignal(params: {
   const adxData = calcWilderAdx(primary, 14);
   const atrSeries = calcAtrSeries(primary, 14);
   const atr14 = atrSeries[atrSeries.length - 1] || livePrice * 0.008;
-  const vwap = calcSessionVwap(primary);
+  const { vwap, zScore: vwapZ } = calcSessionVwapWithZ(primary);
+  const stDistAtr = atr14 > 0 ? Math.abs(livePrice - stPrimary.line) / atr14 : 0;
 
   // Volume spike confirmation vs 20-period completed average
   const volCompleted20 = primary.slice(-21, -1).map((c) => c.volume);
@@ -637,21 +648,56 @@ export function evaluateMultiConfluenceSignal(params: {
     missingCriteria.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}`);
   }
 
-  // Anti-chase RSI guard (pragmatic extreme cutoffs)
-  const rsiOverboughtChase = isLong && rsi14 > 76;
-  const rsiOversoldChase = !isLong && rsi14 < 24;
+  // -------------------------------------------------------------------------
+  // 4 Hard Veto Filters (prevent over-extended, weak-volume & conflicting entries)
+  // -------------------------------------------------------------------------
+  // 1) VWAP & ATR Stretch Guard
+  const vwapStretchVeto = Math.abs(vwapZ) > 1.20;
+  if (vwapStretchVeto) {
+    blockReasons.push(`VETOED: VWAP stretch ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ (> ±1.20σ)`);
+    missingCriteria.push(`VWAP ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ`);
+  }
+  const stAtrStretchVeto = stDistAtr > 2.0;
+  if (stAtrStretchVeto) {
+    blockReasons.push(`VETOED: SuperTrend stretch ${stDistAtr.toFixed(2)} ATR (> 2.0 ATR)`);
+    missingCriteria.push(`ST ${stDistAtr.toFixed(2)} ATR`);
+  }
+
+  // 2) Minimum Volume Ratio Filter (>= 0.85x)
+  const minVolumeRatioVeto = volumeRatio < 0.85;
+  if (minVolumeRatioVeto) {
+    blockReasons.push(`VETOED: Volume ratio ${volumeRatio.toFixed(2)}x (< 0.85x minimum)`);
+    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < 0.85x`);
+  }
+
+  // 3) Strict RSI Safe Zone (LONG <= 60, SHORT >= 40)
+  const rsiOverboughtChase = isLong && rsi14 > 60;
+  const rsiOversoldChase = !isLong && rsi14 < 40;
   if (rsiOverboughtChase) {
-    blockReasons.push(`RSI ${rsi14.toFixed(1)} Overbought (>76 anti-chase)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 76`);
+    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} > 60 (LONG safe-zone limit)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 60`);
   }
   if (rsiOversoldChase) {
-    blockReasons.push(`RSI ${rsi14.toFixed(1)} Oversold (<24 anti-chase)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 24`);
+    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} < 40 (SHORT safe-zone limit)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 40`);
+  }
+
+  // 4) EMA Ribbon No-Conflict Guard
+  const emaRibbonBearish = (ema9 < ema21 && ema21 < ema55) || (livePrice < ema21 && ema9 < ema21);
+  const emaRibbonBullish = (ema9 > ema21 && ema21 > ema55) || (livePrice > ema21 && ema9 > ema21);
+  const emaRibbonConflictVeto = (isLong && emaRibbonBearish) || (!isLong && emaRibbonBullish);
+  if (emaRibbonConflictVeto) {
+    blockReasons.push(
+      `VETOED: EMA Ribbon ${isLong ? 'BEARISH' : 'BULLISH'} opposes ${evalDirection}`
+    );
+    missingCriteria.push(`EMA Ribbon ${isLong ? 'BEARISH' : 'BULLISH'}`);
   }
 
   // -------------------------------------------------------------------------
   // Weighted Confluence Scoring (0 - 100)
+  // Lower weight on EMA Ribbon / RSI / MACD relative to SuperTrend & Volume/VWAP
   // -------------------------------------------------------------------------
+  // 1) Trend (25): EMA Ribbon (11) + SuperTrend (14)
   let trendScore = 0;
   const emaStackFull = isLong
     ? ema9 > ema21 && ema21 > ema55 && livePrice > ema200
@@ -661,30 +707,30 @@ export function evaluateMultiConfluenceSignal(params: {
     : livePrice < ema21 && ema9 < ema21;
 
   if (emaStackFull) {
-    trendScore += 15;
+    trendScore += 11;
     alignedIndicators.push('EMA Ribbon (9/21/55/200)');
   } else if (emaStackPartial) {
-    trendScore += 11;
+    trendScore += 8;
     alignedIndicators.push('EMA Ribbon (9/21)');
   } else if (isLong ? livePrice > ema21 : livePrice < ema21) {
-    trendScore += 6;
+    trendScore += 4;
   }
 
   const stAligned = isLong ? stPrimary.direction === 'BULLISH' : stPrimary.direction === 'BEARISH';
   if (stAligned) {
-    trendScore += 10;
+    trendScore += 14;
     alignedIndicators.push('SuperTrend (10,3)');
   }
 
-  // 2) Momentum (20): RSI healthy zone (10) + MACD alignment (10)
+  // 2) Momentum (16): RSI safe zone (8) + MACD alignment (8)
   let momentumScore = 0;
-  const rsiHealthy = isLong ? rsi14 >= 42 && rsi14 <= 68 : rsi14 >= 32 && rsi14 <= 58;
-  const rsiAcceptable = isLong ? rsi14 >= 35 && rsi14 <= 76 : rsi14 >= 24 && rsi14 <= 65;
+  const rsiHealthy = isLong ? rsi14 >= 40 && rsi14 <= 56 : rsi14 >= 44 && rsi14 <= 60;
+  const rsiAcceptable = isLong ? rsi14 >= 32 && rsi14 <= 60 : rsi14 >= 40 && rsi14 <= 68;
   if (rsiHealthy) {
-    momentumScore += 10;
+    momentumScore += 8;
     alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Optimal`);
   } else if (rsiAcceptable && !rsiOverboughtChase && !rsiOversoldChase) {
-    momentumScore += 6;
+    momentumScore += 5;
   }
 
   const macdAligned = isLong
@@ -692,10 +738,10 @@ export function evaluateMultiConfluenceSignal(params: {
     : macd.macdLine < macd.signalLine && macd.histogram <= macd.prevHistogram;
   const macdCross = isLong ? macd.histogram > 0 : macd.histogram < 0;
   if (macdAligned && macdCross) {
-    momentumScore += 10;
+    momentumScore += 8;
     alignedIndicators.push('MACD Momentum');
   } else if (macdAligned || macdCross) {
-    momentumScore += 7;
+    momentumScore += 5;
   }
 
   // 3) Volatility & Trend Strength (20): ADX >= minAdx + DI alignment
@@ -712,28 +758,29 @@ export function evaluateMultiConfluenceSignal(params: {
     }
   }
 
-  // 4) Liquidity / Volume (20): Volume Spike >= multiplier (12) + Session VWAP (8)
+  // 4) Liquidity / Volume / Flow (24): Volume Spike (14) + Session VWAP (10)
   let volumeScore = 0;
   if (volumeRatio >= Math.max(1.5, cfg.volumeSpikeMultiplier + 0.35)) {
-    volumeScore += 12;
+    volumeScore += 14;
     alignedIndicators.push(`Vol Spike ${volumeRatio.toFixed(2)}x`);
   } else if (volumeRatio >= cfg.volumeSpikeMultiplier) {
-    volumeScore += 9;
+    volumeScore += 10;
     alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x SMA20`);
-  } else if (volumeRatio >= 0.9) {
-    volumeScore += 5;
+  } else if (volumeRatio >= 0.85) {
+    volumeScore += 6;
   }
 
   const vwapAligned = isLong ? livePrice >= vwap : livePrice <= vwap;
   if (vwapAligned) {
-    volumeScore += 8;
+    volumeScore += 10;
     alignedIndicators.push(isLong ? 'Above VWAP' : 'Below VWAP');
   }
 
-  // Volume/VWAP Gate: Require either volume spike >= multiplier OR VWAP alignment with decent (>= 0.85x) flow
+  // Volume/VWAP Gate: Require minimum 0.85x volume AND either volume spike >= multiplier OR VWAP alignment
   const volumeVwapBlocked =
-    volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.85);
-  if (volumeVwapBlocked) {
+    minVolumeRatioVeto ||
+    (volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.85));
+  if (volumeVwapBlocked && !minVolumeRatioVeto) {
     blockReasons.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x & VWAP unaligned`);
     missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x`);
   }
@@ -839,15 +886,31 @@ export function evaluateMultiConfluenceSignal(params: {
   }
 
   let rejectionStage: RejectionStage = 'NONE';
-  if (opposingIndicatorsBlocked) rejectionStage = 'OPPOSING_INDICATORS';
-  else if (htfBlocked) rejectionStage = 'HTF_MISALIGNED';
-  else if (adxBlocked) rejectionStage = 'ADX_LOW';
-  else if (volumeVwapBlocked) rejectionStage = 'VOLUME_VWAP';
-  else if (confluenceBlocked || rsiOverboughtChase || rsiOversoldChase) rejectionStage = 'CONFLUENCE_LOW';
-  else if (rrBlocked) rejectionStage = 'RR_LOW';
+  if (
+    opposingIndicatorsBlocked ||
+    emaRibbonConflictVeto ||
+    vwapStretchVeto ||
+    stAtrStretchVeto
+  ) {
+    rejectionStage = 'OPPOSING_INDICATORS';
+  } else if (htfBlocked) {
+    rejectionStage = 'HTF_MISALIGNED';
+  } else if (adxBlocked) {
+    rejectionStage = 'ADX_LOW';
+  } else if (volumeVwapBlocked || minVolumeRatioVeto) {
+    rejectionStage = 'VOLUME_VWAP';
+  } else if (confluenceBlocked || rsiOverboughtChase || rsiOversoldChase) {
+    rejectionStage = 'CONFLUENCE_LOW';
+  } else if (rrBlocked) {
+    rejectionStage = 'RR_LOW';
+  }
 
   const passed =
     !opposingIndicatorsBlocked &&
+    !emaRibbonConflictVeto &&
+    !vwapStretchVeto &&
+    !stAtrStretchVeto &&
+    !minVolumeRatioVeto &&
     !slDistanceBlocked &&
     !htfBlocked &&
     !adxBlocked &&
