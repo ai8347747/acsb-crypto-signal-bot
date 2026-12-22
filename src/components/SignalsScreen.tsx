@@ -105,7 +105,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
 
   const handleSyncGitHub = async () => {
     setSimulationMode('ACTIVE');
-    const count = await syncFromGitHub(true);
+    const count = await syncFromGitHub(false);
     setSyncToast(`Synced ${count} active signal${count === 1 ? '' : 's'} from GitHub signals-state.json!`);
     setTimeout(() => setSyncToast(null), 4000);
   };

@@ -706,7 +706,7 @@ async function startServer() {
     return [];
   }
 
-  // Binance public price proxy endpoint (Futures + Spot merged with timeout + OKX/CoinGecko backup)
+  // Binance Futures public price proxy endpoint (strictly fapi.binance.com with timeout)
   app.get('/api/binance/prices', async (req, res) => {
     try {
       const symbolsParam = typeof req.query.symbols === 'string' ? req.query.symbols : '';
@@ -722,142 +722,61 @@ async function startServer() {
         }
       }
 
-      const fetchWithTimeout = async (url: string, timeoutMs = 4500) => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-        try {
-          const r = await fetch(url, { signal: ctrl.signal });
-          if (!r.ok) return null;
-          return await r.json();
-        } catch {
-          return null;
-        } finally {
-          clearTimeout(timer);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      let fapiData: any = null;
+      try {
+        const r = await fetch('https://fapi.binance.com/fapi/v1/ticker/price', { signal: ctrl.signal });
+        if (r.ok) {
+          fapiData = await r.json();
         }
-      };
-
-      const merged = new Map<string, string>();
-      const addRows = (rows: any) => {
-        if (!Array.isArray(rows)) return;
-        for (const row of rows) {
-          if (row?.symbol && row?.price) {
-            const sym = String(row.symbol).toUpperCase();
-            if (!merged.has(sym)) {
-              merged.set(sym, String(row.price));
-            }
-          }
-        }
-      };
-
-      const [fapiData, spotData] = await Promise.all([
-        fetchWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4500),
-        (async () => {
-          for (const host of BINANCE_HOSTS) {
-            const d = await fetchWithTimeout(`${host}/api/v3/ticker/price`, 4500);
-            if (Array.isArray(d) && d.length > 0) return d;
-          }
-          return null;
-        })()
-      ]);
-
-      // Prefer Futures prices (matches bot signals on USDT-M perps like PIEVERSEUSDT/PUMPUSDT), fill rest from Spot
-      addRows(fapiData);
-      addRows(spotData);
-
-      if (merged.size === 0) {
-        const backup = await fetchBackupMarketTickers();
-        for (const b of backup) {
-          if (b.symbol && b.price && !merged.has(b.symbol)) {
-            merged.set(b.symbol, b.price);
-          }
-        }
+      } catch {
+        fapiData = null;
+      } finally {
+        clearTimeout(timer);
       }
 
-      if (merged.size === 0) {
-        return res.status(502).json({ error: 'API Connection Error' });
+      if (!Array.isArray(fapiData) || fapiData.length === 0) {
+        return res.status(502).json({ error: 'Binance Futures API timeout or unavailable' });
       }
 
-      const result = requestedSymbols.length > 0
-        ? requestedSymbols.filter((s) => merged.has(s)).map((s) => ({ symbol: s, price: merged.get(s)! }))
-        : Array.from(merged.entries()).map(([symbol, price]) => ({ symbol, price }));
+      const requestedSet = requestedSymbols.length > 0 ? new Set(requestedSymbols) : null;
+      const result = fapiData
+        .filter((row: any) => row?.symbol && row?.price && (!requestedSet || requestedSet.has(String(row.symbol).toUpperCase())))
+        .map((row: any) => ({ symbol: String(row.symbol).toUpperCase(), price: String(row.price) }));
 
       res.json(result);
     } catch {
-      res.status(502).json({ error: 'API Connection Error' });
+      res.status(502).json({ error: 'Binance Futures API timeout or unavailable' });
     }
   });
 
-  // Binance 24hr ticker proxy endpoint (Futures + Spot merged with timeout + OKX/CoinGecko backup)
+  // Binance Futures 24hr ticker proxy endpoint (strictly fapi.binance.com with timeout)
   app.get('/api/binance/ticker24hr', async (req, res) => {
     try {
       const symbolParam = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
-      const fetchWithTimeout = async (url: string, timeoutMs = 4500) => {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-        try {
-          const r = await fetch(url, { signal: ctrl.signal });
-          if (!r.ok) return null;
-          return await r.json();
-        } catch {
-          return null;
-        } finally {
-          clearTimeout(timer);
-        }
-      };
-
       const fapiUrl = symbolParam
         ? `https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
         : 'https://fapi.binance.com/fapi/v1/ticker/24hr';
 
-      const [fapiData, spotData] = await Promise.all([
-        fetchWithTimeout(fapiUrl, 4500),
-        (async () => {
-          for (const host of BINANCE_HOSTS) {
-            const url = symbolParam
-              ? `${host}/api/v3/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
-              : `${host}/api/v3/ticker/24hr`;
-            const d = await fetchWithTimeout(url, 4500);
-            if (d) return d;
-          }
-          return null;
-        })()
-      ]);
-
-      let data: any = null;
-      if (symbolParam) {
-        data = fapiData || spotData || null;
-      } else {
-        const merged = new Map<string, any>();
-        if (Array.isArray(fapiData)) {
-          for (const row of fapiData) {
-            if (row?.symbol) merged.set(String(row.symbol).toUpperCase(), row);
-          }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const r = await fetch(fapiUrl, { signal: ctrl.signal });
+        if (!r.ok) {
+          return res.status(502).json({ error: `Binance Futures 24hr HTTP ${r.status}` });
         }
-        if (Array.isArray(spotData)) {
-          for (const row of spotData) {
-            const sym = row?.symbol ? String(row.symbol).toUpperCase() : '';
-            if (sym && !merged.has(sym)) merged.set(sym, row);
-          }
-        }
-        if (merged.size > 0) data = Array.from(merged.values());
+        const data = await r.json();
+        return res.json(data);
+      } finally {
+        clearTimeout(timer);
       }
-
-      if (!data) {
-        const backup = await fetchBackupMarketTickers();
-        if (backup.length > 0) {
-          data = symbolParam ? backup.find((b) => b.symbol === symbolParam) || null : backup;
-        }
-      }
-      if (!data) {
-        return res.status(502).json({ error: 'API Connection Error' });
-      }
-      res.json(data);
     } catch {
-      res.status(502).json({ error: 'API Connection Error' });
+      res.status(502).json({ error: 'Binance Futures 24hr API timeout or unavailable' });
     }
   });
 
-  // Binance klines proxy endpoint (Futures + Spot fallback for post-signal High/Low tracking & chart data)
+  // Binance Futures klines proxy endpoint (strictly fapi.binance.com with timeout)
   app.get('/api/binance/klines', async (req, res) => {
     try {
       const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
@@ -869,43 +788,31 @@ async function startServer() {
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 1000) : 500;
 
       if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
-        return res.status(400).json({ error: 'Invalid Binance symbol' });
+        return res.status(400).json({ error: 'Invalid Binance Futures symbol' });
       }
 
-      const hosts = [
-        { host: 'https://fapi.binance.com', path: '/fapi/v1/klines' },
-        { host: 'https://api.binance.com', path: '/api/v3/klines' },
-        { host: 'https://data-api.binance.vision', path: '/api/v3/klines' }
-      ];
+      const url = new URL('https://fapi.binance.com/fapi/v1/klines');
+      url.searchParams.set('symbol', symbol);
+      url.searchParams.set('interval', interval);
+      if (Number.isFinite(startTime) && startTime > 0) {
+        url.searchParams.set('startTime', String(startTime));
+      }
+      url.searchParams.set('limit', String(limit));
 
-      for (const target of hosts) {
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 5000);
-        try {
-          const url = new URL(`${target.host}${target.path}`);
-          url.searchParams.set('symbol', symbol);
-          url.searchParams.set('interval', interval);
-          if (Number.isFinite(startTime) && startTime > 0) {
-            url.searchParams.set('startTime', String(startTime));
-          }
-          url.searchParams.set('limit', String(limit));
-
-          const response = await fetch(url.toString(), { signal: ctrl.signal });
-          if (response.ok) {
-            const data = await response.json();
-            if (Array.isArray(data) && data.length > 0) {
-              return res.json(data);
-            }
-          }
-        } catch {
-          // Try next mirror
-        } finally {
-          clearTimeout(timer);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const response = await fetch(url.toString(), { signal: ctrl.signal });
+        if (!response.ok) {
+          return res.status(502).json({ error: `Binance Futures klines HTTP ${response.status}` });
         }
+        const data = await response.json();
+        return res.json(data);
+      } finally {
+        clearTimeout(timer);
       }
-      return res.status(502).json({ error: 'Binance klines error across mirrors' });
     } catch (err: any) {
-      res.status(502).json({ error: 'Failed to fetch klines from Binance', message: err.message });
+      res.status(502).json({ error: 'Binance Futures klines API timeout or unavailable', message: err.message });
     }
   });
 

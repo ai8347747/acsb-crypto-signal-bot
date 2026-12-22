@@ -19,7 +19,7 @@ import {
   formatDynamicPrice
 } from '../context/SignalSyncContext';
 import { TOP_50_SCANNED_COINS } from '../data/scannerData';
-import { classifyTradeOutcome } from '../utils/tradeOutcome';
+import { classifyTradeOutcome, getDhakaDateKey } from '../utils/tradeOutcome';
 
 interface HistoryScreenProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -55,10 +55,7 @@ const COIN_META_BY_SYMBOL = new Map(
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function getLocalDateKeyFromDate(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return getDhakaDateKey(d.getTime());
 }
 
 function getMonthKeyFromDate(d: Date): string {

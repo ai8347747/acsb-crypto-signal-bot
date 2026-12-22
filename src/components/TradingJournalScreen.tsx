@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { BookOpen, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import { ScreenType, JournalEntry } from '../types';
 import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
+import { getDhakaDateKey } from '../utils/tradeOutcome';
 
 interface JournalProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -95,7 +96,7 @@ export const TradingJournalScreen: React.FC<JournalProps> = () => {
         pnlAmount: m.pnlUsd,
         pnlPercent: m.roiPct,
         notes: `${m.statusLabel} • ${sig.leverageLabel} • Margin $${sig.margin.toFixed(2)} • ${sig.reasonBreakdown || sig.timeframe}`,
-        date: new Date(ts).toISOString().split('T')[0],
+        date: getDhakaDateKey(ts),
         status: m.isWin ? 'WIN' : 'LOSS'
       };
     });
@@ -144,7 +145,7 @@ export const TradingJournalScreen: React.FC<JournalProps> = () => {
       pnlAmount: pnlAmt,
       pnlPercent: pnlPct,
       notes: notes.trim() || 'Trade logged in ACSB journal.',
-      date: new Date().toISOString().split('T')[0],
+      date: getDhakaDateKey(),
       status: isWin ? 'WIN' : 'LOSS'
     };
 

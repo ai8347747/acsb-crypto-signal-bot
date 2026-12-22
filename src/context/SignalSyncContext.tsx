@@ -27,6 +27,7 @@ import {
   computeTenPercentTargetPrice,
   getBestTpHit,
   DEFAULT_PORTFOLIO_TIMEZONE,
+  getDhakaDateKey,
   getTimezoneDateKey,
   getTimezoneDayBoundsMs,
   isSignalWithinDayBounds,
@@ -42,7 +43,9 @@ import {
   TABLE_SIGNALS_HISTORY,
   normalizeSignalDirection,
   normalizeSignalStatus,
-  type SignalsHistoryRow
+  TABLE_TRADES_PORTFOLIO,
+  type SignalsHistoryRow,
+  type SummaryBucket
 } from '../lib/supabase';
 
 export type SyncedTradeStatus =
@@ -127,6 +130,11 @@ export interface SyncedSignalItem {
   maePct?: number;
   mfePct?: number;
   lastKnownPrice?: number;
+  hit10PctRoi?: boolean;
+  hit10PctAt?: string | null;
+  slHitBefore10?: boolean;
+  summaryBucket?: SummaryBucket;
+  slAfter10?: boolean;
 }
 
 export interface TelegramFeedPost {
@@ -180,6 +188,7 @@ interface SignalSyncContextValue {
   portfolioFilter: PortfolioFilterMode;
   setPortfolioFilter: (mode: PortfolioFilterMode) => void;
   isSyncingGitHub: boolean;
+  isReconnecting: boolean;
   firestoreReady: boolean;
   lastGitHubSyncAt: string | null;
   gitHubSyncError: string | null;
@@ -226,6 +235,7 @@ const LEGACY_SIGNAL_STORAGE_KEYS = [
   'signals'
 ];
 
+const STORAGE_SIGNALS_CACHE_KEY = 'acsb_signals_snapshot_v1';
 const STORAGE_TG_FEED_KEY = 'acsb_synced_tg_feed_v3';
 const STORAGE_TG_BOT_TOKEN_KEY = 'acsb_tg_bot_token_v1';
 const STORAGE_TG_CHANNEL_KEY = 'acsb_tg_channel_v2';
@@ -234,6 +244,116 @@ const STORAGE_TG_BOT_USER_KEY = 'acsb_tg_bot_username_v1';
 const STORAGE_TG_AUTO_SIGNALS_KEY = 'acsb_tg_auto_signals_v1';
 const STORAGE_TG_AUTO_TPSL_KEY = 'acsb_tg_auto_tpsl_v1';
 const STORAGE_TG_RISK_METRICS_KEY = 'acsb_tg_risk_metrics_v1';
+
+interface CachedSignalsSnapshot {
+  savedAt: number;
+  dateKey: string;
+  active: SyncedSignalItem[];
+  closed: SyncedSignalItem[];
+}
+
+function readCachedSignalsSnapshot(): { active: SyncedSignalItem[]; closed: SyncedSignalItem[] } {
+  try {
+    const raw = localStorage.getItem(STORAGE_SIGNALS_CACHE_KEY);
+    if (!raw) return { active: [], closed: [] };
+    const parsed = JSON.parse(raw) as Partial<CachedSignalsSnapshot>;
+    const active = Array.isArray(parsed?.active)
+      ? parsed.active.filter((s): s is SyncedSignalItem => Boolean(s && typeof s.id === 'string' && s.symbol))
+      : [];
+    const closed = Array.isArray(parsed?.closed)
+      ? parsed.closed.filter((s): s is SyncedSignalItem => Boolean(s && typeof s.id === 'string' && s.symbol))
+      : [];
+    return { active, closed };
+  } catch {
+    return { active: [], closed: [] };
+  }
+}
+
+function writeCachedSignalsSnapshot(active: SyncedSignalItem[], closed: SyncedSignalItem[]): void {
+  if (active.length === 0 && closed.length === 0) return;
+  try {
+    const payload: CachedSignalsSnapshot = {
+      savedAt: Date.now(),
+      dateKey: getDhakaDateKey(),
+      active: active.slice(0, 300),
+      closed: closed.slice(0, 300)
+    };
+    localStorage.setItem(STORAGE_SIGNALS_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore localStorage quota error
+  }
+}
+
+function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: SyncedSignalItem): SyncedSignalItem {
+  if (!existing) return incoming;
+  const stickyWin10 = Boolean(
+    existing.hit10PctRoi ||
+      existing.summaryBucket === 'ROI_10_PLUS' ||
+      existing.lockedStatus === 'WIN_10_ROI' ||
+      incoming.hit10PctRoi ||
+      incoming.summaryBucket === 'ROI_10_PLUS' ||
+      incoming.lockedStatus === 'WIN_10_ROI'
+  );
+  const keepExistingLock = Boolean(existing.lockedStatus && !incoming.lockedStatus) || stickyWin10;
+  const slAfter10 = Boolean(
+    stickyWin10 && (existing.slAfter10 || incoming.slAfter10 || incoming.stoppedOut || incoming.slHit || existing.stoppedOut || existing.slHit)
+  );
+  let highestHit = Math.max(existing.highestTpHit || 0, incoming.highestTpHit || 0);
+  const mergedTargets = (incoming.targets?.length ? incoming.targets : existing.targets).map((t, idx) => {
+    const exT = existing.targets?.[idx];
+    const isHit = Boolean(t.hit || exT?.hit);
+    if (isHit && t.level > highestHit) highestHit = t.level;
+    return {
+      ...t,
+      hit: isHit,
+      hitAt: t.hitAt || exT?.hitAt,
+      hitRoiPct: t.hitRoiPct ?? exT?.hitRoiPct
+    };
+  });
+  const stoppedOut = Boolean(existing.stoppedOut || incoming.stoppedOut);
+  const entryHit = Boolean(existing.entryHit || incoming.entryHit || highestHit > 0 || stoppedOut);
+  const status: SyncedTradeStatus = stoppedOut
+    ? 'STOPPED OUT'
+    : highestHit > 0
+    ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
+    : incoming.status === 'ACTIVE' || existing.status === 'ACTIVE'
+    ? 'ACTIVE'
+    : incoming.status || existing.status;
+
+  return {
+    ...existing,
+    ...incoming,
+    highestPriceSinceSignal:
+      Math.max(existing.highestPriceSinceSignal || 0, incoming.highestPriceSinceSignal || 0) || incoming.entryPrice,
+    lowestPriceSinceSignal:
+      existing.lowestPriceSinceSignal > 0 && incoming.lowestPriceSinceSignal > 0
+        ? Math.min(existing.lowestPriceSinceSignal, incoming.lowestPriceSinceSignal)
+        : incoming.lowestPriceSinceSignal || existing.lowestPriceSinceSignal || incoming.entryPrice,
+    targets: mergedTargets,
+    entryHit,
+    entryHitAt: existing.entryHitAt || incoming.entryHitAt,
+    highestTpHit: highestHit,
+    stoppedOut,
+    slHit: stoppedOut,
+    stoppedOutAt: existing.stoppedOutAt || incoming.stoppedOutAt,
+    stoppedOutRoiPct: incoming.stoppedOutRoiPct ?? existing.stoppedOutRoiPct,
+    status,
+    hit10PctRoi: stickyWin10,
+    hit10PctAt: existing.hit10PctAt || incoming.hit10PctAt || null,
+    slHitBefore10: stickyWin10 ? false : Boolean(existing.slHitBefore10 || incoming.slHitBefore10),
+    slAfter10,
+    summaryBucket: stickyWin10
+      ? 'ROI_10_PLUS'
+      : existing.slHitBefore10 || incoming.slHitBefore10 || stoppedOut
+      ? 'LOSS'
+      : incoming.summaryBucket || existing.summaryBucket || 'PENDING',
+    lockedStatus: stickyWin10 ? 'WIN_10_ROI' : keepExistingLock ? existing.lockedStatus : incoming.lockedStatus,
+    lockedAtMs: stickyWin10 ? existing.lockedAtMs ?? incoming.lockedAtMs : keepExistingLock ? existing.lockedAtMs : incoming.lockedAtMs,
+    lockedPrice: stickyWin10 ? existing.lockedPrice ?? incoming.lockedPrice : keepExistingLock ? existing.lockedPrice : incoming.lockedPrice,
+    lockedRoiPct: stickyWin10 ? existing.lockedRoiPct ?? incoming.lockedRoiPct : keepExistingLock ? existing.lockedRoiPct : incoming.lockedRoiPct,
+    lastKnownPrice: incoming.lastKnownPrice || existing.lastKnownPrice || incoming.entryPrice
+  };
+}
 
 // Exact individual target / stop-loss ROI % formula:
 // LONG:  ((targetPrice - entryPrice) / entryPrice) * leverage * 100
@@ -370,7 +490,7 @@ function saveLockedOutcomeEntry(signalId: string, entry: LockedOutcomeEntry): vo
 }
 
 function getLocalDateKey(date: Date = new Date()): string {
-  return getTimezoneDateKey(date.getTime(), DEFAULT_PORTFOLIO_TIMEZONE);
+  return getDhakaDateKey(date.getTime());
 }
 
 function extractLifecycleFlags(raw: Record<string, unknown>, riskObj: Record<string, unknown>) {
@@ -735,15 +855,18 @@ function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignal
 const SignalSyncContext = createContext<SignalSyncContextValue | undefined>(undefined);
 
 export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Never load stale signals from localStorage — start empty and hydrate strictly from GitHub signals-state.json
-  const [syncedSignals, setSyncedSignals] = useState<SyncedSignalItem[]>(() => {
+  const initialCachedSnapshot = useMemo(() => {
     clearLegacySignalStorage();
-    return [];
-  });
-  const [closedSignals, setClosedSignals] = useState<SyncedSignalItem[]>([]);
+    return readCachedSignalsSnapshot();
+  }, []);
+  const [syncedSignals, setSyncedSignals] = useState<SyncedSignalItem[]>(() => initialCachedSnapshot.active);
+  const [closedSignals, setClosedSignals] = useState<SyncedSignalItem[]>(() => initialCachedSnapshot.closed);
   const [portfolioFilter, setPortfolioFilter] = useState<PortfolioFilterMode>('all');
-  const [todayDateKey, setTodayDateKey] = useState<string>(() => getLocalDateKey());
-  const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(true);
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getDhakaDateKey());
+  const [isSyncingGitHub, setIsSyncingGitHub] = useState<boolean>(
+    () => initialCachedSnapshot.active.length === 0 && initialCachedSnapshot.closed.length === 0
+  );
+  const [isReconnecting, setIsReconnecting] = useState<boolean>(false);
   const [firestoreReady, setFirestoreReady] = useState<boolean>(false);
   const [lastGitHubSyncAt, setLastGitHubSyncAt] = useState<string | null>(null);
   const [gitHubSyncError, setGitHubSyncError] = useState<string | null>(null);
@@ -817,6 +940,14 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const hasInitialSyncRef = useRef<boolean>(false);
   const whaleCooldownRef = useRef<Record<string, number>>({});
   const lastSpotPriceRef = useRef<Record<string, number>>({});
+  const latestGitHubReqIdRef = useRef<number>(0);
+  const gitHubAbortRef = useRef<AbortController | null>(null);
+  const latestSupabaseReqIdRef = useRef<number>(0);
+  const gitHubErrorFlagRef = useRef<boolean>(false);
+  const supabaseErrorFlagRef = useRef<boolean>(false);
+  const syncReconnectState = useCallback(() => {
+    setIsReconnecting(Boolean(gitHubErrorFlagRef.current || supabaseErrorFlagRef.current));
+  }, []);
 
   const setTelegramBotToken = useCallback((token: string) => {
     setTelegramBotTokenState(token);
@@ -878,33 +1009,57 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Fetch active signals strictly from live Binance market data (/api/signals-state or GitHub data/signals-state.json)
-  const syncFromGitHub = useCallback(async (forceReplace = false): Promise<number> => {
+  // Persist latest non-empty snapshot to localStorage (stale-while-revalidate)
+  useEffect(() => {
+    if (syncedSignals.length === 0 && closedSignals.length === 0) return;
+    const t = window.setTimeout(() => {
+      writeCachedSignalsSnapshot(syncedSignals, closedSignals);
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [syncedSignals, closedSignals]);
+
+  // Fetch signals from /api/signals-state (or GitHub data/signals-state.json) and MERGE non-destructively.
+  // Never wipes Supabase or cached signals when a response is empty, partial, slower, or fails.
+  const syncFromGitHub = useCallback(async (_forceRefresh = false): Promise<number> => {
+    const reqId = ++latestGitHubReqIdRef.current;
+    gitHubAbortRef.current?.abort();
+    const controller = new AbortController();
+    gitHubAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 8_000);
+
     setIsSyncingGitHub(true);
     try {
       let data: any = null;
 
       // 1. Prioritize live server endpoint populated strictly from Binance public REST API
       try {
-        const localRes = await fetch('/api/signals-state', { cache: 'no-store' });
+        const localRes = await fetch('/api/signals-state', { cache: 'no-store', signal: controller.signal });
         if (localRes.ok) {
           const localJson = await localRes.json();
           if (localJson && Array.isArray(localJson.activeSignals)) {
             data = localJson;
           }
         }
-      } catch {
-        // Fallback to GitHub
+      } catch (err: any) {
+        if (err?.name === 'AbortError' && reqId !== latestGitHubReqIdRef.current) {
+          return 0;
+        }
+        // Fallback to GitHub raw snapshot
       }
 
       // 2. Fallback to GitHub raw file if running in decoupled mode
-      if (!data) {
+      if (!data && reqId === latestGitHubReqIdRef.current) {
         const url = `${GITHUB_SIGNALS_STATE_URL}?t=${Date.now()}`;
-        const res = await fetch(url, { cache: 'no-store' });
+        const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
         if (!res.ok) {
           throw new Error(`Signals state returned HTTP ${res.status}`);
         }
         data = await res.json();
+      }
+
+      // Drop stale response if a newer request already started
+      if (reqId !== latestGitHubReqIdRef.current || !data) {
+        return 0;
       }
 
       const rawActive = Array.isArray(data?.activeSignals) ? data.activeSignals : [];
@@ -922,9 +1077,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           return parsed ? { ...parsed, isClosedHistory: true } : null;
         })
         .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
-      setClosedSignals(mappedClosed);
 
-      // Prevent already-hit TP/SL alerts from GitHub from firing duplicate browser alerts
+      // Prevent already-hit TP/SL alerts from firing duplicate browser alerts
       mapped.forEach(sig => {
         if (sig.stoppedOut) {
           sentAlertsRef.current.add(`${sig.id}-SL`);
@@ -936,7 +1090,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
       });
 
-      // Notify on newly generated AI signals appearing after initial load
+      // Notify on newly generated signals appearing after initial load
       if (!hasInitialSyncRef.current) {
         hasInitialSyncRef.current = true;
         mapped.forEach(sig => knownSignalIdsRef.current.add(sig.id));
@@ -955,101 +1109,60 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
       }
 
-      if (forceReplace) {
-        klinesCheckedRef.current.clear();
-        setSyncedSignals(mapped);
-      } else {
-        setSyncedSignals(prev => {
-          const prevById = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
-          return mapped.map(gh => {
-            const existing = prevById.get(gh.id);
-            if (!existing) return gh;
-
-            // Merge live WebSocket progress detected in the browser since the last 5-min GitHub run
-            const mergedHigh = Math.max(gh.highestPriceSinceSignal, existing.highestPriceSinceSignal);
-            const mergedLow = Math.min(gh.lowestPriceSinceSignal, existing.lowestPriceSinceSignal);
-            let highestHit = gh.highestTpHit;
-            const mergedTargets = gh.targets.map((t, idx) => {
-              const exT = existing.targets[idx];
-              const isHit = t.hit || Boolean(exT?.hit);
-              if (isHit && t.level > highestHit) {
-                highestHit = t.level;
-              }
-              return {
-                ...t,
-                hit: isHit,
-                hitAt: t.hitAt || exT?.hitAt,
-                hitRoiPct: t.hitRoiPct ?? exT?.hitRoiPct
-              };
-            });
-            const stopped = gh.stoppedOut || existing.stoppedOut;
-            const entryHit = Boolean(gh.entryHit || existing.entryHit || highestHit > 0);
-            const status: SyncedTradeStatus = stopped
-              ? 'STOPPED OUT'
-              : highestHit > 0
-              ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
-              : 'MONITORING';
-
-            const lockedStatus = existing.lockedStatus ?? gh.lockedStatus;
-            const lockedAtMs = existing.lockedStatus ? existing.lockedAtMs : gh.lockedAtMs;
-            const lockedPrice = existing.lockedStatus ? existing.lockedPrice : gh.lockedPrice;
-            const lockedRoiPct = existing.lockedStatus ? existing.lockedRoiPct : gh.lockedRoiPct;
-
-            return {
-              ...gh,
-              highestPriceSinceSignal: mergedHigh,
-              lowestPriceSinceSignal: mergedLow,
-              targets: mergedTargets,
-              entryHit,
-              entryHitAt: gh.entryHitAt || existing.entryHitAt,
-              highestTpHit: highestHit,
-              stoppedOut: stopped,
-              stoppedOutAt: gh.stoppedOutAt || existing.stoppedOutAt,
-              stoppedOutRoiPct: gh.stoppedOutRoiPct ?? existing.stoppedOutRoiPct,
-              status,
-              lockedStatus,
-              lockedAtMs,
-              lockedPrice,
-              lockedRoiPct
-            };
+      // Non-destructive Map/upsert merge: NEVER wipe existing Supabase or cached signals
+      if (mappedClosed.length > 0) {
+        setClosedSignals(prev => {
+          const map = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
+          mappedClosed.forEach(gh => {
+            map.set(gh.id, mergeSignalRecord(map.get(gh.id), { ...gh, isClosedHistory: true }));
           });
+          return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        });
+      }
+
+      if (mapped.length > 0) {
+        const closedIdsFromGh = new Set(mappedClosed.map(s => s.id));
+        setSyncedSignals(prev => {
+          const map = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
+          mapped.forEach(gh => {
+            if (closedIdsFromGh.has(gh.id)) return;
+            map.set(gh.id, mergeSignalRecord(map.get(gh.id), gh));
+          });
+          return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
         });
       }
 
       setLastGitHubSyncAt(typeof data?.lastRunAt === 'string' ? data.lastRunAt : new Date().toISOString());
-      setGitHubSyncError(null);
+      gitHubErrorFlagRef.current = false;
+      syncReconnectState();
+      if (!supabaseErrorFlagRef.current) {
+        setGitHubSyncError(null);
+      }
       return mapped.length;
     } catch (err: any) {
-      setGitHubSyncError(err?.message || 'Failed to load GitHub signals-state.json');
+      if (reqId !== latestGitHubReqIdRef.current) return 0;
+      gitHubErrorFlagRef.current = true;
+      syncReconnectState();
+      if (err?.name !== 'AbortError') {
+        setGitHubSyncError(err?.message || 'Reconnecting to live signals feed...');
+      }
       return 0;
     } finally {
-      setIsSyncingGitHub(false);
+      window.clearTimeout(timeoutId);
+      if (reqId === latestGitHubReqIdRef.current) {
+        setIsSyncingGitHub(false);
+      }
     }
-  }, []);
+  }, [syncReconnectState]);
 
-  // Clear old cached localStorage signal keys, fetch immediately on app open, and poll every 10s
+  // Keep todayDateKey strictly synced to Asia/Dhaka (+06:00) midnight rollover
   useEffect(() => {
-    clearLegacySignalStorage();
-    ensureOnlineSyncListener();
-    syncFromGitHub(true);
-
-    const pollTimer = setInterval(() => {
-      const currentKey = getLocalDateKey();
-      setTodayDateKey(prev => (prev === currentKey ? prev : currentKey));
-      syncFromGitHub(false);
-    }, 10_000);
-
-    // Exact BST (UTC+6) midnight rollover check so all 4 summary counts reset cleanly at 00:00:00 BST
     const midnightCheckTimer = setInterval(() => {
-      const currentKey = getTimezoneDateKey(Date.now(), DEFAULT_PORTFOLIO_TIMEZONE);
+      const currentKey = getDhakaDateKey();
       setTodayDateKey(prev => (prev === currentKey ? prev : currentKey));
-    }, 1_000);
-
-    return () => {
-      clearInterval(pollTimer);
-      clearInterval(midnightCheckTimer);
-    };
-  }, [syncFromGitHub]);
+    }, 10_000);
+    return () => clearInterval(midnightCheckTimer);
+  }, []);
 
   // Map a flat Supabase PostgreSQL signals_history row (+ raw_data jsonb) into SyncedSignalItem
   const mapSupabaseRowToSyncedItem = useCallback((row: SignalsHistoryRow): SyncedSignalItem | null => {
@@ -1174,10 +1287,44 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       : 'MONITORING';
 
     const localLock = readLockedOutcomeMap()[row.id];
-    const lockedStatus =
-      localLock?.status ??
-      (stoppedOut ? 'LOSS_SL' : highestTpHit >= 1 || Number(row.mfe_pct || 0) >= 10 ? 'WIN_10_ROI' : undefined);
-    const lockedAtMs = localLock?.lockedAtMs ?? (lockedStatus ? updatedAtMs : undefined);
+    const mfeVal = Number(row.mfe_pct || 0);
+    const roiVal = Number(row.roi_pct || 0);
+    const rawHit10 = Boolean(
+      row.hit_10_pct_roi ||
+        raw.hit_10_pct_roi ||
+        row.summary_bucket === 'ROI_10_PLUS' ||
+        raw.summary_bucket === 'ROI_10_PLUS' ||
+        localLock?.status === 'WIN_10_ROI' ||
+        highestTpHit >= 1 ||
+        mfeVal >= 10 ||
+        roiVal >= 10
+    );
+    const rawHit10At =
+      (typeof row.hit_10_pct_at === 'string' && row.hit_10_pct_at) ||
+      (typeof raw.hit_10_pct_at === 'string' && raw.hit_10_pct_at) ||
+      (rawHit10 && localLock?.lockedAtMs ? new Date(localLock.lockedAtMs).toISOString() : null) ||
+      (rawHit10 ? new Date(updatedAtMs || createdAtMs).toISOString() : null);
+    const rawSlBefore10 = rawHit10
+      ? false
+      : Boolean(
+          row.sl_hit_before_10 ||
+            raw.sl_hit_before_10 ||
+            row.summary_bucket === 'LOSS' ||
+            raw.summary_bucket === 'LOSS' ||
+            stoppedOut ||
+            localLock?.status === 'LOSS_SL'
+        );
+    const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || stoppedOut));
+    const summaryBucket: SummaryBucket = rawHit10 ? 'ROI_10_PLUS' : rawSlBefore10 ? 'LOSS' : 'PENDING';
+
+    const lockedStatus: 'WIN_10_ROI' | 'LOSS_SL' | undefined = rawHit10
+      ? 'WIN_10_ROI'
+      : rawSlBefore10
+      ? 'LOSS_SL'
+      : undefined;
+    const lockedAtMs =
+      localLock?.lockedAtMs ??
+      (rawHit10 && rawHit10At ? Date.parse(rawHit10At) || updatedAtMs : lockedStatus ? updatedAtMs : undefined);
     const lockedPrice =
       localLock?.lockedPrice ??
       (lockedStatus === 'LOSS_SL'
@@ -1190,7 +1337,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       (lockedStatus === 'LOSS_SL'
         ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
         : lockedStatus === 'WIN_10_ROI'
-        ? Math.max(10, Number(row.mfe_pct || row.roi_pct || 10))
+        ? Math.max(10, mfeVal || roiVal || 10)
         : undefined);
 
     return {
@@ -1254,87 +1401,103 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       lastKnownPrice: (() => {
         const rawLp = parseNum(raw.live_price, 0);
         return rawLp > 0 ? rawLp : entryPrice;
-      })()
+      })(),
+      hit10PctRoi: rawHit10,
+      hit10PctAt: rawHit10At,
+      slHitBefore10: rawSlBefore10,
+      summaryBucket,
+      slAfter10: rawSlAfter10
     };
   }, []);
 
-  // Merge a single Supabase signal item into either active or closed state cleanly
+  // Merge a single Supabase signal item into either active or closed state cleanly (sticky ROI_10_PLUS lock)
   const upsertMappedSupabaseSignal = useCallback((mapped: SyncedSignalItem) => {
-    const mergeLock = (existing: SyncedSignalItem | undefined, incoming: SyncedSignalItem): SyncedSignalItem => {
-      if (!existing) return incoming;
-      const keepExistingLock = Boolean(existing.lockedStatus && !incoming.lockedStatus);
-      return {
-        ...incoming,
-        highestPriceSinceSignal: Math.max(existing.highestPriceSinceSignal || 0, incoming.highestPriceSinceSignal || 0) || incoming.entryPrice,
-        lowestPriceSinceSignal:
-          existing.lowestPriceSinceSignal > 0 && incoming.lowestPriceSinceSignal > 0
-            ? Math.min(existing.lowestPriceSinceSignal, incoming.lowestPriceSinceSignal)
-            : incoming.lowestPriceSinceSignal || incoming.entryPrice,
-        lockedStatus: keepExistingLock ? existing.lockedStatus : incoming.lockedStatus,
-        lockedAtMs: keepExistingLock ? existing.lockedAtMs : incoming.lockedAtMs,
-        lockedPrice: keepExistingLock ? existing.lockedPrice : incoming.lockedPrice,
-        lockedRoiPct: keepExistingLock ? existing.lockedRoiPct : incoming.lockedRoiPct
-      };
-    };
-
     if (mapped.isClosedHistory || mapped.stoppedOut || mapped.frozen) {
       setSyncedSignals((prev) => prev.filter((s) => s.id !== mapped.id));
       setClosedSignals((prev) => {
         const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
-        map.set(mapped.id, mergeLock(map.get(mapped.id), { ...mapped, isClosedHistory: true }));
+        map.set(mapped.id, mergeSignalRecord(map.get(mapped.id), { ...mapped, isClosedHistory: true }));
         return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
       });
     } else {
       setClosedSignals((prev) => prev.filter((s) => s.id !== mapped.id));
       setSyncedSignals((prev) => {
         const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
-        map.set(mapped.id, mergeLock(map.get(mapped.id), mapped));
+        map.set(mapped.id, mergeSignalRecord(map.get(mapped.id), mapped));
         return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
       });
     }
   }, []);
 
-  // Real-time Supabase PostgreSQL fetch + Realtime subscription on signals_history
+  // Single centralized Supabase + signals-state sync loop (15s) + persistent Realtime channel
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
-      setFirestoreReady(true);
-      return;
-    }
-
+    ensureOnlineSyncListener();
     let cancelled = false;
-    const sb = supabase;
 
-    const loadInitial = async () => {
+    const loadSupabaseSignals = async () => {
+      if (!isSupabaseConfigured || !supabase) {
+        if (!cancelled) setFirestoreReady(true);
+        return;
+      }
+      const reqId = ++latestSupabaseReqIdRef.current;
+      const sb = supabase;
+      const activeDateKey = getDhakaDateKey();
+
       try {
-        const [todayRes, recentRes] = await Promise.all([
+        const [todayRes, recentRes, portfolioRes] = await Promise.all([
           sb
             .from(TABLE_SIGNALS_HISTORY)
             .select('*')
-            .eq('date_key', todayDateKey)
+            .eq('date_key', activeDateKey)
             .order('created_at', { ascending: false })
             .limit(300),
           sb
             .from(TABLE_SIGNALS_HISTORY)
             .select('*')
             .order('created_at', { ascending: false })
+            .limit(300),
+          sb
+            .from(TABLE_TRADES_PORTFOLIO)
+            .select('*')
+            .eq('date_key', activeDateKey)
             .limit(300)
         ]);
 
-        if (cancelled) return;
+        if (cancelled || reqId !== latestSupabaseReqIdRef.current) return;
 
         if (todayRes.error || recentRes.error) {
           const errMsg = todayRes.error?.message || recentRes.error?.message || 'Supabase query failed';
           const errCode = todayRes.error?.code || recentRes.error?.code || '';
           console.error(`[Supabase] signals_history fetch error${errCode ? ` (${errCode})` : ''}:`, errMsg);
-          setGitHubSyncError(`Supabase (${errCode || 'error'}): ${errMsg}`);
+          supabaseErrorFlagRef.current = true;
+          syncReconnectState();
+          setGitHubSyncError(`Reconnecting (${errCode || 'sync'}): ${errMsg}`);
+          return;
+        }
+
+        const portfolioMilestoneMap = new Map<string, Partial<SignalsHistoryRow>>();
+        if (!portfolioRes.error && Array.isArray(portfolioRes.data)) {
+          for (const pr of portfolioRes.data as Array<Record<string, unknown>>) {
+            if (typeof pr?.id === 'string' && pr.id) {
+              portfolioMilestoneMap.set(pr.id, {
+                hit_10_pct_roi: Boolean(pr.hit_10_pct_roi),
+                hit_10_pct_at: typeof pr.hit_10_pct_at === 'string' ? pr.hit_10_pct_at : null,
+                sl_hit_before_10: Boolean(pr.sl_hit_before_10),
+                summary_bucket:
+                  pr.summary_bucket === 'ROI_10_PLUS' || pr.summary_bucket === 'LOSS' || pr.summary_bucket === 'PENDING'
+                    ? (pr.summary_bucket as SummaryBucket)
+                    : undefined
+              });
+            }
+          }
         }
 
         const rowMap = new Map<string, SignalsHistoryRow>();
         for (const r of (recentRes.data as SignalsHistoryRow[] | null) || []) {
-          if (r?.id) rowMap.set(r.id, r);
+          if (r?.id) rowMap.set(r.id, { ...r, ...(portfolioMilestoneMap.get(r.id) || {}) });
         }
         for (const r of (todayRes.data as SignalsHistoryRow[] | null) || []) {
-          if (r?.id) rowMap.set(r.id, r);
+          if (r?.id) rowMap.set(r.id, { ...r, ...(portfolioMilestoneMap.get(r.id) || {}) });
         }
 
         const liveActive: SyncedSignalItem[] = [];
@@ -1350,75 +1513,92 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }
         });
 
+        // Never overwrite valid existing state with an empty payload
+        if (liveClosed.length > 0) {
+          const closedIds = new Set(liveClosed.map((s) => s.id));
+          setClosedSignals((prev) => {
+            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
+            liveClosed.forEach((s) => {
+              map.set(s.id, mergeSignalRecord(map.get(s.id), { ...s, isClosedHistory: true }));
+            });
+            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+          });
+          setSyncedSignals((prev) => prev.filter((s) => !closedIds.has(s.id)));
+        }
+
         if (liveActive.length > 0) {
           setSyncedSignals((prev) => {
             const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
             liveActive.forEach((s) => {
-              const ex = map.get(s.id);
-              map.set(
-                s.id,
-                ex?.lockedStatus && !s.lockedStatus
-                  ? { ...s, lockedStatus: ex.lockedStatus, lockedAtMs: ex.lockedAtMs, lockedPrice: ex.lockedPrice, lockedRoiPct: ex.lockedRoiPct }
-                  : s
-              );
+              map.set(s.id, mergeSignalRecord(map.get(s.id), s));
             });
             return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
           });
         }
 
-        if (liveClosed.length > 0) {
-          setClosedSignals((prev) => {
-            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
-            liveClosed.forEach((s) => {
-              const ex = map.get(s.id);
-              map.set(
-                s.id,
-                ex?.lockedStatus && !s.lockedStatus
-                  ? { ...s, lockedStatus: ex.lockedStatus, lockedAtMs: ex.lockedAtMs, lockedPrice: ex.lockedPrice, lockedRoiPct: ex.lockedRoiPct }
-                  : s
-              );
-            });
-            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-          });
+        supabaseErrorFlagRef.current = false;
+        syncReconnectState();
+        if (!gitHubErrorFlagRef.current) {
+          setGitHubSyncError(null);
         }
       } catch {
-        // Non-fatal fallback
+        if (!cancelled && reqId === latestSupabaseReqIdRef.current) {
+          supabaseErrorFlagRef.current = true;
+          syncReconnectState();
+        }
       } finally {
         if (!cancelled) setFirestoreReady(true);
       }
     };
 
-    void loadInitial();
+    // Single immediate hydration + one clean 15s centralized sync loop
+    void loadSupabaseSignals();
+    void syncFromGitHub(false);
 
-    const channel = sb
-      .channel(`signals_history_live_${todayDateKey}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: TABLE_SIGNALS_HISTORY },
-        (payload) => {
-          if (cancelled) return;
-          if (payload.eventType === 'DELETE') {
-            const deletedId = String((payload.old as Record<string, unknown> | null)?.id || '');
-            if (deletedId) {
-              setSyncedSignals((prev) => prev.filter((s) => s.id !== deletedId));
-              setClosedSignals((prev) => prev.filter((s) => s.id !== deletedId));
+    const centralSyncTimer = window.setInterval(() => {
+      const currentKey = getDhakaDateKey();
+      setTodayDateKey((prev) => (prev === currentKey ? prev : currentKey));
+      void loadSupabaseSignals();
+      void syncFromGitHub(false);
+    }, 15_000);
+
+    // Persistent Realtime channel (never torn down on date check flips)
+    let channel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+    if (isSupabaseConfigured && supabase) {
+      channel = supabase
+        .channel('signals_history_live_global')
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: TABLE_SIGNALS_HISTORY },
+          (payload) => {
+            if (cancelled) return;
+            if (payload.eventType === 'DELETE') {
+              const deletedId = String((payload.old as Record<string, unknown> | null)?.id || '').trim();
+              if (deletedId) {
+                setSyncedSignals((prev) => prev.filter((s) => s.id !== deletedId));
+                setClosedSignals((prev) => prev.filter((s) => s.id !== deletedId));
+              }
+              return;
             }
-            return;
+            const newRow = payload.new as SignalsHistoryRow | null;
+            if (!newRow?.id) return;
+            const mapped = mapSupabaseRowToSyncedItem(newRow);
+            if (!mapped) return;
+            upsertMappedSupabaseSignal(mapped);
           }
-          const newRow = payload.new as SignalsHistoryRow | null;
-          if (!newRow?.id) return;
-          const mapped = mapSupabaseRowToSyncedItem(newRow);
-          if (!mapped) return;
-          upsertMappedSupabaseSignal(mapped);
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+    }
 
     return () => {
       cancelled = true;
-      void sb.removeChannel(channel);
+      window.clearInterval(centralSyncTimer);
+      gitHubAbortRef.current?.abort();
+      if (channel && supabase) {
+        void supabase.removeChannel(channel);
+      }
     };
-  }, [todayDateKey, mapSupabaseRowToSyncedItem, upsertMappedSupabaseSignal]);
+  }, [mapSupabaseRowToSyncedItem, upsertMappedSupabaseSignal, syncFromGitHub, syncReconnectState]);
 
   // Collect all symbols from GitHub syncedSignals + closedSignals + Spot Holdings / Market Overview / Top 50 Scanner
   const trackedSymbols = useMemo(() => {
@@ -2343,7 +2523,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         title: '📊 ACSB Daily Market Summary',
         body: `BTC $${formatDynamicPrice(btc.price)} (${btcChg}) • ETH $${formatDynamicPrice(eth.price)} (${ethChg}) • ${syncedSignals.length} Active Signals`,
         category: 'summary',
-        tag: `daily-summary-${new Date().toISOString().slice(0, 10)}`
+        tag: `daily-summary-${getDhakaDateKey()}`
       });
     }
   }, [prices, syncedSignals.length]);
@@ -2477,6 +2657,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     portfolioFilter,
     setPortfolioFilter,
     isSyncingGitHub,
+    isReconnecting,
     firestoreReady,
     lastGitHubSyncAt,
     gitHubSyncError,

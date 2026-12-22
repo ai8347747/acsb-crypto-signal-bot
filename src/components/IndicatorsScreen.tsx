@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useAppData } from '../context/AppDataContext';
+import { getDhakaDateKey } from '../utils/tradeOutcome';
 import {
   IndicatorConfig,
   IndicatorId,
@@ -93,8 +95,7 @@ function parseKlines(raw: unknown): KlineBar[] {
 }
 
 function getLocalDateKey(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return getDhakaDateKey(ms);
 }
 
 const MiniSparkline: React.FC<{
@@ -152,14 +153,33 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     isWebSocketActive
   } = useSignalSync();
 
-  const initialPersisted = useMemo(() => loadLocalIndicatorState(), []);
-  const [indicators, setIndicators] = useState<IndicatorConfig[]>(initialPersisted.indicators);
-  const [autoTuneLogs, setAutoTuneLogs] = useState<AutoTuneLogEntry[]>(initialPersisted.autoTuneLogs);
-  const [regimeAutoPauseEnabled, setRegimeAutoPauseEnabled] = useState<boolean>(
-    initialPersisted.regimeAutoPauseEnabled
-  );
+  const {
+    indicators,
+    setIndicators,
+    autoTuneLogs,
+    setAutoTuneLogs,
+    regimeAutoPauseEnabled,
+    setRegimeAutoPauseEnabled,
+    persistIndicatorEngineState: persistEngineState,
+    activeSymbol,
+    setActiveSymbol,
+    klines,
+    btc5mMovePct,
+    scanLatencyMs,
+    masterConfluence,
+    multiAgent,
+    quant65,
+    obiEngine,
+    setObiEngine,
+    superTen,
+    setSuperTen,
+    pythonWorkerOnline,
+    pythonEngineStatus,
+    loadingFeeds,
+    feedsError,
+    refreshIndicatorFeeds: fetchScannerData
+  } = useAppData();
 
-  const [activeSymbol, setActiveSymbol] = useState<string>('BTCUSDT');
   const [selectedChip, setSelectedChip] = useState<FilterChip>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -167,247 +187,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [selectedDetailId, setSelectedDetailId] = useState<IndicatorId | null>(null);
   const [showGuardsDrawer, setShowGuardsDrawer] = useState<boolean>(false);
   const [tuneFeedback, setTuneFeedback] = useState<string | null>(null);
-
-  // Live Market Scanner State
-  const [klines, setKlines] = useState<KlineBar[]>([]);
-  const [btc5mMovePct, setBtc5mMovePct] = useState<number>(0);
-  const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
-  const [masterConfluence, setMasterConfluence] = useState<MasterConfluenceResult | null>(null);
-  const [multiAgent, setMultiAgent] = useState<MultiAgentPipelineResult | null>(null);
-  const [quant65, setQuant65] = useState<Quant65EvaluationResult | null>(null);
-  const [obiEngine, setObiEngine] = useState<ObiEngineTelemetry | null>(null);
-  const [superTen, setSuperTen] = useState<SuperTenPayload | null>(null);
-  const [pythonWorkerOnline, setPythonWorkerOnline] = useState<boolean>(false);
-  const [pythonEngineStatus, setPythonEngineStatus] = useState<PythonEngineStatus | null>(null);
-  const [loadingFeeds, setLoadingFeeds] = useState<boolean>(false);
-  const [feedsError, setFeedsError] = useState<boolean>(false);
-
-  // Hydrate persisted indicator settings from Firestore once on mount
-  useEffect(() => {
-    let active = true;
-    loadIndicatorStateFromFirestore().then((remote) => {
-      if (!active || !remote) return;
-      setIndicators(remote.indicators);
-      setAutoTuneLogs(remote.autoTuneLogs);
-      setRegimeAutoPauseEnabled(remote.regimeAutoPauseEnabled);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const persistEngineState = useCallback(
-    (nextIndicators: IndicatorConfig[], nextLogs: AutoTuneLogEntry[], nextRegimePause: boolean) => {
-      void saveIndicatorStateToFirestore({
-        version: 3,
-        regimeAutoPauseEnabled: nextRegimePause,
-        indicators: nextIndicators,
-        autoTuneLogs: nextLogs,
-        updatedAt: Date.now()
-      });
-    },
-    []
-  );
-
-  const fetchScannerData = useCallback(async (sym: string) => {
-    setLoadingFeeds(true);
-    const t0 = performance.now();
-    try {
-      const [klineRes, btc5mRes, mceRes, hybridRes] = await Promise.all([
-        fetch(`/api/binance/klines?symbol=${encodeURIComponent(sym)}&interval=1h&limit=200`),
-        fetch('/api/binance/klines?symbol=BTCUSDT&interval=5m&limit=6'),
-        fetch(`/api/confluence/snapshot?symbol=${encodeURIComponent(sym)}&tf=15m`),
-        fetch(`/api/hybrid/telemetry?symbol=${encodeURIComponent(sym)}`)
-      ]);
-      setScanLatencyMs(Math.max(12, Math.round(performance.now() - t0)));
-
-      if (!klineRes.ok) {
-        setFeedsError(true);
-      } else {
-        const kRaw = await klineRes.json();
-        const parsed = parseKlines(kRaw);
-        if (parsed.length > 0) {
-          setKlines(parsed);
-          setFeedsError(false);
-        } else {
-          setFeedsError(true);
-        }
-      }
-
-      if (btc5mRes.ok) {
-        const btcRaw = await btc5mRes.json();
-        const btcBars = parseKlines(btcRaw);
-        if (btcBars.length >= 2) {
-          const prevBar = btcBars[btcBars.length - 2];
-          const currBar = btcBars[btcBars.length - 1];
-          if (prevBar.open > 0) {
-            setBtc5mMovePct(((currBar.close - prevBar.open) / prevBar.open) * 100);
-          }
-        }
-      }
-
-      if (mceRes.ok) {
-        const mceJson = await mceRes.json();
-        if (mceJson?.snapshot) {
-          setMasterConfluence(mceJson.snapshot as MasterConfluenceResult);
-        }
-        if (mceJson?.multiAgent) {
-          setMultiAgent(mceJson.multiAgent as MultiAgentPipelineResult);
-        }
-      }
-
-      if (hybridRes.ok) {
-        const hybridJson = await hybridRes.json();
-        setPythonWorkerOnline(Boolean(hybridJson?.pythonWorkerOnline));
-        if (hybridJson?.pythonEngineStatus) {
-          setPythonEngineStatus(hybridJson.pythonEngineStatus as PythonEngineStatus);
-        }
-        if (hybridJson?.multiAgent) {
-          setMultiAgent(hybridJson.multiAgent as MultiAgentPipelineResult);
-        }
-        if (hybridJson?.quant65) {
-          setQuant65(hybridJson.quant65 as Quant65EvaluationResult);
-        }
-        if (hybridJson?.obiEngine) {
-          setObiEngine(hybridJson.obiEngine as ObiEngineTelemetry);
-        }
-        if (hybridJson?.superTen) {
-          setSuperTen(hybridJson.superTen as SuperTenPayload);
-        }
-      }
-    } catch {
-      setFeedsError(true);
-    } finally {
-      setLoadingFeeds(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchScannerData(activeSymbol);
-    const interval = setInterval(() => void fetchScannerData(activeSymbol), 20_000);
-    return () => clearInterval(interval);
-  }, [activeSymbol, fetchScannerData]);
-
-  // Lightweight live SUPER TEN Master Confluence polling
-  useEffect(() => {
-    let active = true;
-    const pollSuperTen = async () => {
-      try {
-        const res = await fetch(`/api/super-ten/live?symbol=${encodeURIComponent(activeSymbol)}`);
-        if (!res.ok) return;
-        const json = await res.json();
-        if (!active) return;
-        if (json?.superTen) {
-          setSuperTen(json.superTen as SuperTenPayload);
-          if (json.superTen.obi) {
-            setObiEngine(json.superTen.obi as ObiEngineTelemetry);
-          }
-        }
-      } catch {
-        // Keep last good snapshot on transient network hiccup
-      }
-    };
-    void pollSuperTen();
-    const timer = setInterval(() => void pollSuperTen(), 8_000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [activeSymbol]);
-
-  // Real-time Supabase sync for worker SUPER TEN snapshots on signals_history
-  useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return;
-    let cancelled = false;
-    const sb = supabase;
-    const targetSym = activeSymbol.toUpperCase();
-
-    const applyRow = (row: SignalsHistoryRow | null) => {
-      if (!row || cancelled) return;
-      const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
-      const inds = raw.super_ten_indicators as SuperTenPayload['indicators'] | undefined;
-      if (!inds || typeof inds !== 'object') return;
-      const direction = normalizeSignalDirection(row.direction) || 'NEUTRAL';
-      const remoteMs = Date.parse(String(row.updated_at || row.created_at || '')) || 0;
-
-      setSuperTen((prev) => {
-        if (prev && prev.symbol === targetSym) {
-          const localMs = prev.ts ? (prev.ts < 1e12 ? prev.ts * 1000 : prev.ts) : 0;
-          if (localMs > remoteMs) return prev;
-        }
-        return {
-          symbol: targetSym,
-          ts: remoteMs || Date.now(),
-          master: {
-            signal: direction,
-            status_label: (row.status as 'LONG' | 'SHORT' | 'NEUTRAL' | 'VETOED') || 'NEUTRAL',
-            score_pct: (() => {
-              const n = Number(row.score);
-              return Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
-            })(),
-            agree_long: Number(raw.agree_long || 0),
-            agree_short: Number(raw.agree_short || 0),
-            directional_total: Number(raw.directional_total || 0),
-            veto_reasons: Array.isArray(raw.veto_reasons) ? (raw.veto_reasons as string[]) : []
-          },
-          risk: (() => {
-            const entry = Number(row.entry_price || 0);
-            const sl = Number(row.sl_price || 0);
-            const tp1 = Number(row.tp1_price || 0);
-            const tp2 = Number(row.tp2_price || 0);
-            const riskDist = Math.abs(entry - sl);
-            return {
-              direction: direction === 'SHORT' ? 'SHORT' : 'LONG',
-              entry_price: entry,
-              atr14: 0,
-              sl_price: sl,
-              tp1_price: tp1,
-              tp2_price: tp2,
-              rr_tp1: riskDist > 0 && tp1 > 0 ? Number((Math.abs(tp1 - entry) / riskDist).toFixed(2)) : 0,
-              rr_tp2: riskDist > 0 && tp2 > 0 ? Number((Math.abs(tp2 - entry) / riskDist).toFixed(2)) : 0
-            };
-          })(),
-          indicators: inds
-        };
-      });
-    };
-
-    const loadLatest = async () => {
-      try {
-        const { data } = await sb
-          .from(TABLE_SIGNALS_HISTORY)
-          .select('*')
-          .eq('symbol', targetSym)
-          .order('updated_at', { ascending: false })
-          .limit(1);
-        if (Array.isArray(data) && data[0]) {
-          applyRow(data[0] as SignalsHistoryRow);
-        }
-      } catch {
-        // Non-fatal fallback
-      }
-    };
-
-    void loadLatest();
-
-    const channel = sb
-      .channel(`indicators_${targetSym}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: TABLE_SIGNALS_HISTORY, filter: `symbol=eq.${targetSym}` },
-        (payload) => {
-          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
-            applyRow(payload.new as SignalsHistoryRow);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      cancelled = true;
-      void sb.removeChannel(channel);
-    };
-  }, [activeSymbol]);
 
   // Combined live & closed signals
   const allSignals = useMemo(() => {

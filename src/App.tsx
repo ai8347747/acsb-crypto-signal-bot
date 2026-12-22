@@ -22,9 +22,10 @@ import { SupportScreen } from './components/SupportScreen';
 import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider, useSignalSync, SyncedSignalItem } from './context/SignalSyncContext';
+import { AppDataProvider, useAppData } from './context/AppDataContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { AlertCircle, X } from 'lucide-react';
+import { AlertCircle, X, RefreshCw } from 'lucide-react';
 
 const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
 
@@ -65,7 +66,16 @@ function cleanUrlSearchParams(): void {
 
 function AppContent() {
   const { user, authLoading } = useAuth();
-  const { syncedSignals, closedSignals, isSyncingGitHub, firestoreReady, lastGitHubSyncAt, setPortfolioFilter } = useSignalSync();
+  const {
+    syncedSignals,
+    closedSignals,
+    isSyncingGitHub,
+    isReconnecting: signalsReconnecting,
+    firestoreReady,
+    lastGitHubSyncAt,
+    setPortfolioFilter
+  } = useSignalSync();
+  const { isReconnecting: appDataReconnecting } = useAppData();
 
   const [currentScreen, setCurrentScreen] = useState<ScreenType>(() => {
     try {
@@ -79,6 +89,10 @@ function AppContent() {
     }
     return 'splash';
   });
+
+  const showReconnectingPill = Boolean(
+    !AUTH_SCREENS.includes(currentScreen) && (signalsReconnecting || appDataReconnecting)
+  );
 
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
   const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: string | null; signalId: string | null } | null>(() => {
@@ -202,6 +216,15 @@ function AppContent() {
       className="min-h-screen bg-[#0B0E14] text-white font-sans antialiased select-none"
     >
       <OfflineIndicator />
+      {showReconnectingPill && (
+        <div
+          role="status"
+          className="fixed top-2 right-3 z-[90] px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[10px] font-bold flex items-center gap-1.5 backdrop-blur-md shadow-lg pointer-events-none"
+        >
+          <RefreshCw className="w-3 h-3 text-amber-300 animate-spin" />
+          <span>Reconnecting...</span>
+        </div>
+      )}
       {/* Deep-Link Toast Notification */}
       {deepLinkToast && (
         <div
@@ -323,7 +346,9 @@ export default function App() {
     <AppErrorBoundary>
       <AuthProvider>
         <SignalSyncProvider>
-          <AppContent />
+          <AppDataProvider>
+            <AppContent />
+          </AppDataProvider>
         </SignalSyncProvider>
       </AuthProvider>
     </AppErrorBoundary>

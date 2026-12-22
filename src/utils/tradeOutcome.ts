@@ -292,6 +292,13 @@ export function getTimezoneDateKey(
 }
 
 /**
+ * Canonical YYYY-MM-DD date key strictly in Asia/Dhaka (+06:00) shared across all tabs.
+ */
+export function getDhakaDateKey(ms: number = Date.now()): string {
+  return getTimezoneDateKey(ms, DEFAULT_PORTFOLIO_TIMEZONE);
+}
+
+/**
  * Returns the exact UTC epoch millisecond boundaries [startOfDayMs, endOfDayMs]
  * for the calendar day containing `nowMs` inside `timeZone` (default Asia/Dhaka +06:00).
  */
@@ -377,6 +384,16 @@ export interface TimestampedTradeLike extends TradeLike {
   lockedRoiPct?: number;
   date_key?: string;
   dateKey?: string;
+  hit_10_pct_roi?: boolean;
+  hit10PctRoi?: boolean;
+  hit_10_pct_at?: string | null;
+  hit10PctAt?: string | null;
+  sl_hit_before_10?: boolean;
+  slHitBefore10?: boolean;
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+  sl_after_10?: boolean;
+  slAfter10?: boolean;
 }
 
 export function resolveSignalCreatedAtMs(trade: TimestampedTradeLike): number {
@@ -508,22 +525,40 @@ export function evaluateLockedTenPercentOutcome(
       ? computeOutcomeRoiPct(trade.direction, trade.entryPrice, validLive, lev)
       : null;
 
-  // 1. Existing permanent lock is strictly immutable
+  // 1. Existing permanent lock is strictly immutable (Sticky +10% ROI Milestone Policy)
   const existingLock = trade.lockedStatus ?? trade.locked_status;
-  if (existingLock === 'WIN_10_ROI') {
+  const stickyHit10 = Boolean(
+    trade.hit_10_pct_roi ||
+      trade.hit10PctRoi ||
+      trade.summary_bucket === 'ROI_10_PLUS' ||
+      trade.summaryBucket === 'ROI_10_PLUS' ||
+      existingLock === 'WIN_10_ROI'
+  );
+  if (stickyHit10) {
+    const parsedHit10Ms =
+      trade.lockedAtMs ??
+      (trade.hit_10_pct_at ? Date.parse(trade.hit_10_pct_at) : undefined) ??
+      (trade.hit10PctAt ? Date.parse(trade.hit10PctAt) : undefined);
     return {
       status: 'WIN_10_ROI',
       bucket: 'win10',
       target10Price,
       liveRoiPct,
-      lockedAtMs: trade.lockedAtMs,
+      lockedAtMs: Number.isFinite(parsedHit10Ms) ? parsedHit10Ms : undefined,
       lockedPrice: trade.lockedPrice ?? (target10Price || undefined),
       lockedRoiPct: trade.lockedRoiPct ?? Math.max(TEN_PERCENT_ROI_THRESHOLD, outcome.displayRoiPct || TEN_PERCENT_ROI_THRESHOLD),
       justLocked: false,
       outcome
     };
   }
-  if (existingLock === 'LOSS_SL') {
+  const stickyLossBefore10 = Boolean(
+    existingLock === 'LOSS_SL' ||
+      trade.sl_hit_before_10 ||
+      trade.slHitBefore10 ||
+      trade.summary_bucket === 'LOSS' ||
+      trade.summaryBucket === 'LOSS'
+  );
+  if (stickyLossBefore10) {
     const slFallback = -Math.abs(computeOutcomeRoiPct(trade.direction, trade.entryPrice, trade.stopLossPrice, lev));
     return {
       status: 'LOSS_SL',

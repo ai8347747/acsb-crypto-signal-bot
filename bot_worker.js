@@ -82,6 +82,8 @@ const BINANCE_REST_HOSTS = [
 ];
 
 const TABLE_SIGNALS_HISTORY = 'signals_history';
+const TABLE_TRADES_PORTFOLIO = 'trades_portfolio';
+let tradesPortfolioTableAvailable = true;
 
 // In-memory state preserved across loop cycles (minimizes database writes)
 let cachedUniverseSymbols = [];
@@ -274,6 +276,34 @@ function initSupabaseClient() {
   }
 }
 
+function resolveLockedMilestone(trade, { currentRoi = 0, mfePct = 0, highestTpHit = 0, slHit = false, nowIso = new Date().toISOString() } = {}) {
+  const raw = trade?.raw_data && typeof trade.raw_data === 'object' ? trade.raw_data : {};
+  const wasHit10 = Boolean(
+    trade?.hit_10_pct_roi ||
+      raw.hit_10_pct_roi ||
+      trade?.summary_bucket === 'ROI_10_PLUS' ||
+      raw.summary_bucket === 'ROI_10_PLUS' ||
+      trade?.locked_status === 'WIN_10_ROI' ||
+      Number(trade?.mfe_pct || 0) >= 10 ||
+      Number(trade?.highestTpHit || 0) >= 1
+  );
+  const reached10Now = Number(currentRoi) >= 10 || Number(mfePct) >= 10 || Number(highestTpHit) >= 1;
+  const hit_10_pct_roi = wasHit10 || reached10Now;
+  const existingLockAt = trade?.hit_10_pct_at || raw.hit_10_pct_at || null;
+  const hit_10_pct_at = hit_10_pct_roi ? existingLockAt || nowIso : null;
+  const sl_hit_before_10 = hit_10_pct_roi ? false : Boolean(trade?.sl_hit_before_10 || raw.sl_hit_before_10 || slHit);
+  const sl_after_10 = Boolean(hit_10_pct_roi && (trade?.sl_after_10 || raw.sl_after_10 || slHit));
+  const summary_bucket = hit_10_pct_roi ? 'ROI_10_PLUS' : sl_hit_before_10 ? 'LOSS' : 'PENDING';
+  return {
+    hit_10_pct_roi,
+    hit_10_pct_at,
+    sl_hit_before_10,
+    sl_after_10,
+    summary_bucket,
+    justLocked10: hit_10_pct_roi && !wasHit10
+  };
+}
+
 function buildTradeSignature(row) {
   return [
     row.status,
@@ -286,7 +316,11 @@ function buildTradeSignature(row) {
     row.raw_data?.tp2_hit ? 1 : 0,
     row.raw_data?.tp3_hit ? 1 : 0,
     row.raw_data?.sl_hit ? 1 : 0,
-    row.raw_data?.breakevenActive ? 1 : 0
+    row.raw_data?.breakevenActive ? 1 : 0,
+    row.raw_data?.hit_10_pct_roi ? 1 : 0,
+    row.raw_data?.sl_hit_before_10 ? 1 : 0,
+    row.raw_data?.sl_after_10 ? 1 : 0,
+    row.raw_data?.summary_bucket || 'PENDING'
   ].join('|');
 }
 
@@ -306,6 +340,15 @@ function buildSignalHistoryRow(tradeDoc) {
     highestTpHit,
     archived,
     entryHit: Boolean(tradeDoc.entryHit ?? true)
+  });
+
+  const nowIso = tradeDoc.updated_at || new Date().toISOString();
+  const milestone = resolveLockedMilestone(tradeDoc, {
+    currentRoi: Number(tradeDoc.roi_pct ?? 0),
+    mfePct: Number(tradeDoc.mfe_pct ?? 0),
+    highestTpHit,
+    slHit,
+    nowIso
   });
 
   return {
@@ -344,6 +387,11 @@ function buildSignalHistoryRow(tradeDoc) {
       sl_hit: slHit,
       stoppedOut: slHit,
       frozen: archived,
+      hit_10_pct_roi: milestone.hit_10_pct_roi,
+      hit_10_pct_at: milestone.hit_10_pct_at,
+      sl_hit_before_10: milestone.sl_hit_before_10,
+      sl_after_10: milestone.sl_after_10,
+      summary_bucket: milestone.summary_bucket,
       riskReward: tradeDoc.riskReward ?? null,
       analysisSentiment: tradeDoc.analysisSentiment ?? (direction === 'LONG' ? 'Bullish' : 'Bearish'),
       reasonBreakdown: tradeDoc.reasonBreakdown ?? null,
@@ -357,8 +405,55 @@ function buildSignalHistoryRow(tradeDoc) {
       source: tradeDoc.source ?? 'GITHUB_ACTIONS_SUPER_TEN'
     },
     created_at: tradeDoc.created_at || new Date(tradeDoc.createdAtMs || Date.now()).toISOString(),
-    updated_at: tradeDoc.updated_at || new Date().toISOString()
+    updated_at: nowIso
   };
+}
+
+function buildTradesPortfolioRow(signalRow) {
+  const raw = signalRow.raw_data || {};
+  return {
+    id: signalRow.id,
+    symbol: signalRow.symbol,
+    timeframe: signalRow.timeframe,
+    direction: signalRow.direction,
+    status: signalRow.status,
+    date_key: signalRow.date_key,
+    entry_price: signalRow.entry_price,
+    sl_price: signalRow.sl_price,
+    leverage: signalRow.leverage,
+    roi_pct: signalRow.roi_pct,
+    mae_pct: signalRow.mae_pct,
+    mfe_pct: signalRow.mfe_pct,
+    hit_10_pct_roi: Boolean(raw.hit_10_pct_roi),
+    hit_10_pct_at: raw.hit_10_pct_at || null,
+    sl_hit_before_10: Boolean(raw.sl_hit_before_10),
+    summary_bucket: raw.hit_10_pct_roi ? 'ROI_10_PLUS' : raw.sl_hit_before_10 ? 'LOSS' : 'PENDING',
+    archived: signalRow.archived,
+    raw_data: raw,
+    created_at: signalRow.created_at,
+    updated_at: signalRow.updated_at
+  };
+}
+
+async function upsertTradePortfolioSafe(supabase, signalRow) {
+  if (!supabase || !tradesPortfolioTableAvailable) return;
+  try {
+    const portfolioRow = buildTradesPortfolioRow(signalRow);
+    const { error } = await supabase
+      .from(TABLE_TRADES_PORTFOLIO)
+      .upsert(portfolioRow, { onConflict: 'id' });
+    if (error) {
+      const msg = String(error.message || '');
+      if (error.code === '42P01' || error.code === 'PGRST205' || msg.includes('Could not find the table')) {
+        tradesPortfolioTableAvailable = false;
+        console.warn('[Worker] public.trades_portfolio not yet migrated — milestone state remains synced in signals_history.raw_data.');
+      } else {
+        console.warn(`[Worker] trades_portfolio upsert warning (${portfolioRow.id}):`, msg);
+      }
+    }
+  } catch (err) {
+    console.warn(`[Worker] trades_portfolio upsert exception (${signalRow.id}):`, err?.message || err);
+  }
 }
 
 function hydrateTradeFromRow(row) {
@@ -406,6 +501,10 @@ function hydrateTradeFromRow(row) {
     mae_pct: Number(row.mae_pct || 0),
     mfe_pct: Number(row.mfe_pct || 0),
     score: Number(row.score || 0),
+    ...resolveLockedMilestone(
+      { ...row, raw_data: raw, highestTpHit, mfe_pct: Number(row.mfe_pct || 0) },
+      { currentRoi: Number(row.roi_pct || 0), mfePct: Number(row.mfe_pct || 0), highestTpHit, slHit, nowIso: row.updated_at || new Date().toISOString() }
+    ),
     status: row.status,
     status_label: row.status,
     raw_status: row.status,
@@ -453,6 +552,7 @@ async function upsertSignalHistoryIfChanged(supabase, tradeDoc, force = false) {
       console.warn(`[Worker] Supabase upsert error (${row.id}):`, error.message);
       return false;
     }
+    await upsertTradePortfolioSafe(supabase, row);
     lastPersistedTradeSignatures.set(row.id, sig);
     return true;
   } catch (err) {
@@ -478,6 +578,7 @@ async function upsertSignalHistoryWithRetry(supabase, tradeDoc, maxAttempts = 3)
         .from(TABLE_SIGNALS_HISTORY)
         .upsert(row, { onConflict: 'id' });
       if (!error) {
+        await upsertTradePortfolioSafe(supabase, row);
         lastPersistedTradeSignatures.set(row.id, sig);
         return { ok: true, row };
       }
@@ -1021,9 +1122,23 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     );
     const maeChanged = Math.abs(nextMae - prevMae) >= 0.01;
     const mfeChanged = Math.abs(nextMfe - prevMfe) >= 0.01;
+    const nowIsoEval = new Date(startedAt).toISOString();
+    const milestone = resolveLockedMilestone(trade, {
+      currentRoi,
+      mfePct: nextMfe,
+      highestTpHit,
+      slHit: stoppedOut,
+      nowIso: nowIsoEval
+    });
+    if (milestone.justLocked10) {
+      changed = true;
+      console.log(`[Worker] 10% ROI LOCKED: ${trade.pair || sym} ${trade.direction} (+${Math.max(currentRoi, nextMfe).toFixed(2)}% ROI) -> summary_bucket='ROI_10_PLUS'`);
+    } else if (stoppedOut && milestone.hit_10_pct_roi) {
+      console.log(`[Worker] SL after 10% ROI: ${trade.pair || sym} remains permanently locked in ROI_10_PLUS.`);
+    }
 
     if (changed || maeChanged || mfeChanged) {
-      const nowIso = new Date(startedAt).toISOString();
+      const nowIso = nowIsoEval;
       const lifecycleStatus = normalizeLifecycleStatus(status, {
         slHit: stoppedOut,
         highestTpHit,
@@ -1047,6 +1162,11 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         roi_pct: Number(currentRoi.toFixed(2)),
         mae_pct: nextMae,
         mfe_pct: nextMfe,
+        hit_10_pct_roi: milestone.hit_10_pct_roi,
+        hit_10_pct_at: milestone.hit_10_pct_at,
+        sl_hit_before_10: milestone.sl_hit_before_10,
+        sl_after_10: milestone.sl_after_10,
+        summary_bucket: milestone.summary_bucket,
         frozen: Boolean(stoppedOut || archived),
         status: lifecycleStatus,
         status_label: lifecycleStatus,
@@ -1360,6 +1480,11 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         mae_pct: 0,
         mfe_pct: 0,
         roi_pct: 0,
+        hit_10_pct_roi: false,
+        hit_10_pct_at: null,
+        sl_hit_before_10: false,
+        sl_after_10: false,
+        summary_bucket: 'PENDING',
         super_ten_indicators: superTen.indicators || null,
         score: Number(superTen.master.score_pct || 0),
         riskReward: `1:${riskReward}`,

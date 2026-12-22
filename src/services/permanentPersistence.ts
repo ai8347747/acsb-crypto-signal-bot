@@ -405,6 +405,10 @@ export async function persistTradePortfolio(
     lockedAtMs?: number;
     lockedPrice?: number;
     lockedRoiPct?: number;
+    hit10PctRoi?: boolean;
+    hit10PctAt?: string | null;
+    slHitBefore10?: boolean;
+    summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
     targets?: Array<{
       level: number;
       label?: string;
@@ -421,7 +425,17 @@ export async function persistTradePortfolio(
   if (!trade || !trade.id || !trade.symbol) return false;
 
   const outcome = classifyTradeOutcome(trade);
-  const dedupSignature = `${trade.status || ''}|${trade.lockedStatus || ''}|${trade.highestTpHit || 0}|${trade.stoppedOut ? 1 : 0}|${trade.isClosedHistory ? 1 : 0}|${outcome.bucket}|${Math.round(outcome.displayRoiPct * 10)}`;
+  const hit10 = Boolean(
+    trade.hit10PctRoi ||
+      trade.summaryBucket === 'ROI_10_PLUS' ||
+      trade.lockedStatus === 'WIN_10_ROI' ||
+      outcome.isTenPercentWin
+  );
+  const slBefore10 = hit10
+    ? false
+    : Boolean(trade.slHitBefore10 || trade.summaryBucket === 'LOSS' || trade.stoppedOut || trade.lockedStatus === 'LOSS_SL');
+  const summaryBucket: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' = hit10 ? 'ROI_10_PLUS' : slBefore10 ? 'LOSS' : 'PENDING';
+  const dedupSignature = `${trade.status || ''}|${trade.lockedStatus || ''}|${summaryBucket}|${trade.highestTpHit || 0}|${trade.stoppedOut ? 1 : 0}|${trade.isClosedHistory ? 1 : 0}|${outcome.bucket}|${Math.round(outcome.displayRoiPct * 10)}`;
   if (writtenTradeSignatures.get(trade.id) === dedupSignature) {
     return false;
   }
@@ -444,18 +458,23 @@ export async function persistTradePortfolio(
     stopLossPrice: trade.stopLossPrice,
     live_price: typeof livePrice === 'number' && livePrice > 0 ? livePrice : null,
     leverageNum: trade.leverageNum ?? 20,
+    leverage: trade.leverageNum ?? 20,
+    hit_10_pct_roi: hit10,
+    hit_10_pct_at: hit10 ? trade.hit10PctAt || (trade.lockedAtMs ? new Date(trade.lockedAtMs).toISOString() : nowIso) : null,
+    sl_hit_before_10: slBefore10,
+    summary_bucket: summaryBucket,
     highestTpHit: trade.highestTpHit ?? 0,
     stoppedOut: Boolean(trade.stoppedOut),
     stoppedOutRoiPct: trade.stoppedOutRoiPct ?? null,
-    locked_status: trade.lockedStatus ?? null,
-    lockedStatus: trade.lockedStatus ?? null,
+    locked_status: hit10 ? 'WIN_10_ROI' : slBefore10 ? 'LOSS_SL' : null,
+    lockedStatus: hit10 ? 'WIN_10_ROI' : slBefore10 ? 'LOSS_SL' : null,
     lockedAtMs: trade.lockedAtMs ?? null,
     lockedPrice: trade.lockedPrice ?? null,
     lockedRoiPct: trade.lockedRoiPct ?? null,
     status: trade.isClosedHistory ? 'CLOSED' : trade.status || 'MONITORING',
     raw_status: trade.status || 'MONITORING',
     outcome_bucket: outcome.bucket,
-    is_ten_percent_win: trade.lockedStatus === 'WIN_10_ROI' || outcome.isTenPercentWin,
+    is_ten_percent_win: hit10,
     display_roi_pct: outcome.displayRoiPct,
     badge_text: outcome.badgeText,
     isClosedHistory: Boolean(trade.isClosedHistory),

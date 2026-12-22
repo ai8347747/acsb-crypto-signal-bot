@@ -2,6 +2,8 @@ import { getMessaging, getToken, onMessage, isSupported } from 'firebase/messagi
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import firebaseApp, { auth, db, FCM_VAPID_KEY } from '../lib/firebase';
 
+import { getDhakaDateKey } from '../utils/tradeOutcome';
+
 export type NotificationCategory = 'signal' | 'entry' | 'tp' | 'sl' | 'whale' | 'price' | 'summary' | 'test';
 
 export interface AppNotificationRecord {
@@ -265,7 +267,7 @@ export function savePriceAlerts(alerts: PriceAlertRule[]): void {
 
 export function hasDailySummaryTriggeredToday(): boolean {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getDhakaDateKey();
     return localStorage.getItem(STORAGE_DAILY_SUMMARY_KEY) === today;
   } catch {
     return false;
@@ -274,7 +276,7 @@ export function hasDailySummaryTriggeredToday(): boolean {
 
 export function markDailySummaryTriggeredToday(): void {
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getDhakaDateKey();
     localStorage.setItem(STORAGE_DAILY_SUMMARY_KEY, today);
   } catch {
     // Ignore

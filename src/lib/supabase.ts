@@ -10,6 +10,8 @@ export type SignalLifecycleStatus =
   | 'SL HIT'
   | 'CLOSED';
 
+export type SummaryBucket = 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+
 export interface SignalsHistoryRow {
   id: string;
   symbol: string;
@@ -28,12 +30,40 @@ export interface SignalsHistoryRow {
   mfe_pct: number;
   score: number;
   archived: boolean;
+  hit_10_pct_roi?: boolean;
+  hit_10_pct_at?: string | null;
+  sl_hit_before_10?: boolean;
+  summary_bucket?: SummaryBucket;
+  raw_data: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TradesPortfolioRow {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  direction: SignalDirection;
+  status: SignalLifecycleStatus;
+  date_key: string;
+  entry_price: number;
+  sl_price: number;
+  leverage: number;
+  roi_pct: number;
+  mae_pct: number;
+  mfe_pct: number;
+  hit_10_pct_roi: boolean;
+  hit_10_pct_at: string | null;
+  sl_hit_before_10: boolean;
+  summary_bucket: SummaryBucket;
+  archived: boolean;
   raw_data: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }
 
 export const TABLE_SIGNALS_HISTORY = 'signals_history';
+export const TABLE_TRADES_PORTFOLIO = 'trades_portfolio';
 
 export const DEFAULT_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
 

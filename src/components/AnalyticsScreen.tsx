@@ -6,6 +6,7 @@ import {
 import { ScreenType } from '../types';
 import { TOP_50_SCANNED_COINS, ScannedCoin } from '../data/scannerData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useAppData } from '../context/AppDataContext';
 import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
 import { ForwardTestDashboard } from './ForwardTestDashboard';
 
@@ -43,43 +44,20 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [isScanning, setIsScanning] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
-  const [universeCount, setUniverseCount] = useState<number | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
-  const [liveItems, setLiveItems] = useState<LiveScannerItem[]>([]);
-
-  const fetchScanner = useCallback(async () => {
-    try {
-      const res = await fetch('/api/market/scanner-live');
-      if (!res.ok) {
-        throw new Error('API Connection Error');
-      }
-      const data = await res.json();
-      if (Array.isArray(data?.items)) {
-        setLiveItems(data.items);
-        setUniverseCount(typeof data.universeCount === 'number' ? data.universeCount : data.items.length);
-        setUpdatedAt(typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString());
-        setFetchError(null);
-      }
-    } catch {
-      setFetchError('API Connection Error');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchScanner();
-    const timer = setInterval(fetchScanner, 30_000);
-    return () => clearInterval(timer);
-  }, [fetchScanner]);
+  const {
+    scannerLiveItems: liveItems,
+    scannerUniverseCount: universeCount,
+    scannerUpdatedAt: updatedAt,
+    scannerLoading: loading,
+    scannerFetchError: fetchError,
+    refreshScannerLive: fetchScanner
+  } = useAppData();
 
   const handleRescan = async () => {
     setIsScanning(true);
     try {
       await fetch('/api/signals/rescan', { method: 'POST' });
-      await Promise.all([syncFromGitHub(true), refetchNow(), fetchScanner()]);
+      await Promise.all([syncFromGitHub(false), refetchNow(), fetchScanner()]);
     } finally {
       setIsScanning(false);
     }

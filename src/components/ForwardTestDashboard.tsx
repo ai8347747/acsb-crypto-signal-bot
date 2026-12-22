@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useAppData } from '../context/AppDataContext';
 import {
   Activity,
   RefreshCw,
@@ -247,10 +248,16 @@ function fmtPrice(p: number): string {
 }
 
 export const ForwardTestDashboard: React.FC = () => {
-  const [scannerStatus, setScannerStatus] = useState<ScannerStatusResponse | null>(null);
-  const [diagnostics, setDiagnostics] = useState<ScanFunnelDiagnostics | null>(null);
-  const [performance, setPerformance] = useState<ForwardTestPerfResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    forwardStatus: rawForwardStatus,
+    forwardDiagnostics: rawForwardDiagnostics,
+    forwardPerformance: rawForwardPerformance,
+    forwardLoading: loading,
+    refreshForwardTest: loadAll
+  } = useAppData();
+  const scannerStatus = rawForwardStatus as ScannerStatusResponse | null;
+  const diagnostics = rawForwardDiagnostics as ScanFunnelDiagnostics | null;
+  const performance = rawForwardPerformance as ForwardTestPerfResponse | null;
   const [scanningNow, setScanningNow] = useState(false);
   const [testingTelegram, setTestingTelegram] = useState(false);
   const [telegramTestResult, setTelegramTestResult] = useState<TelegramTestResponse | null>(null);
@@ -276,56 +283,28 @@ export const ForwardTestDashboard: React.FC = () => {
   const [cfgMinRr, setCfgMinRr] = useState(1.6);
   const [configHydrated, setConfigHydrated] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [statusRes, diagRes, perfRes] = await Promise.all([
-        fetch('/api/scanner/status'),
-        fetch('/api/scanner/diagnostics'),
-        fetch('/api/forward-test/performance')
-      ]);
-      if (statusRes.ok) {
-        const sJson = (await statusRes.json()) as ScannerStatusResponse;
-        setScannerStatus(sJson);
-        if (sJson.diagnostics) {
-          setDiagnostics(sJson.diagnostics);
-        }
-        if (!configHydrated && sJson?.config) {
-          setCfgUniverseMode(sJson.config.scanSymbolsMode === 'CUSTOM' ? 'CUSTOM' : 'ALL');
-          if (Array.isArray(sJson.config.symbols) && sJson.config.symbols.length > 0 && sJson.config.scanSymbolsMode === 'CUSTOM') {
-            setCfgCustomSymbols(sJson.config.symbols.join(','));
-          }
-          setCfgTf(sJson.config.entryTimeframe || '15m');
-          setCfgHtfMode(sJson.config.htfAlignmentMode === 'STRICT' ? 'STRICT' : 'SOFT');
-          setCfgIntervalSec(Math.round((sJson.config.scanIntervalMs || 60_000) / 1000));
-          setCfgCooldownHours(sJson.config.coinCooldownHours ?? 3);
-          setCfgMaxActive(sJson.config.maxActiveSignals ?? 6);
-          setCfgMinScore(sJson.config.minConfluenceScore ?? 62);
-          setCfgMinAdx(sJson.config.minAdx ?? 18);
-          setCfgVolMult(sJson.config.volumeSpikeMultiplier ?? 1.15);
-          setCfgMinRr(sJson.config.minRiskReward ?? 1.6);
-          setConfigHydrated(true);
-        }
-      }
-      if (diagRes.ok) {
-        const dJson = await diagRes.json();
-        if (dJson?.funnel) {
-          setDiagnostics(dJson.funnel as ScanFunnelDiagnostics);
-        }
-      }
-      if (perfRes.ok) {
-        const pJson = (await perfRes.json()) as ForwardTestPerfResponse;
-        setPerformance(pJson);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [configHydrated]);
-
   useEffect(() => {
-    loadAll();
-    const timer = setInterval(loadAll, 15_000);
-    return () => clearInterval(timer);
-  }, [loadAll]);
+    if (!configHydrated && scannerStatus?.config) {
+      setCfgUniverseMode(scannerStatus.config.scanSymbolsMode === 'CUSTOM' ? 'CUSTOM' : 'ALL');
+      if (
+        Array.isArray(scannerStatus.config.symbols) &&
+        scannerStatus.config.symbols.length > 0 &&
+        scannerStatus.config.scanSymbolsMode === 'CUSTOM'
+      ) {
+        setCfgCustomSymbols(scannerStatus.config.symbols.join(','));
+      }
+      setCfgTf(scannerStatus.config.entryTimeframe || '15m');
+      setCfgHtfMode(scannerStatus.config.htfAlignmentMode === 'STRICT' ? 'STRICT' : 'SOFT');
+      setCfgIntervalSec(Math.round((scannerStatus.config.scanIntervalMs || 60_000) / 1000));
+      setCfgCooldownHours(scannerStatus.config.coinCooldownHours ?? 3);
+      setCfgMaxActive(scannerStatus.config.maxActiveSignals ?? 6);
+      setCfgMinScore(scannerStatus.config.minConfluenceScore ?? 62);
+      setCfgMinAdx(scannerStatus.config.minAdx ?? 18);
+      setCfgVolMult(scannerStatus.config.volumeSpikeMultiplier ?? 1.15);
+      setCfgMinRr(scannerStatus.config.minRiskReward ?? 1.6);
+      setConfigHydrated(true);
+    }
+  }, [configHydrated, scannerStatus]);
 
   const handleScanNow = async () => {
     setScanningNow(true);
@@ -335,7 +314,6 @@ export const ForwardTestDashboard: React.FC = () => {
       const data = await res.json().catch(() => null);
       if (res.ok && data?.diagnostics) {
         const d = data.diagnostics as ScanFunnelDiagnostics;
-        setDiagnostics(d);
         setManualScanNotice(
           `Cycle #${d.cycleNumber} done in ${((d.durationMs || 0) / 1000).toFixed(1)}s: ` +
             `${d.pairsFetchedOk}/${d.totalPairsLoaded} fetched, ${d.totalSignalsEmitted} emitted ` +

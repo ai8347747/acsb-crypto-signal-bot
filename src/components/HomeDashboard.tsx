@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useAppData } from '../context/AppDataContext';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PORTFOLIO_TIMEZONE, formatLiveTimestamp } from '../utils/tradeOutcome';
 import {
@@ -60,120 +61,19 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   );
   const [alertStatusToast, setAlertStatusToast] = useState<{ ok: boolean; text: string } | null>(null);
   const [enablingAlerts, setEnablingAlerts] = useState(false);
-  const [scanFunnel, setScanFunnel] = useState<{
-    cycleNumber: number;
-    totalPairsLoaded: number;
-    pairsFetchedOk: number;
-    pairsFetchFailed: number;
-    rejectedHtf: number;
-    rejectedAdx: number;
-    rejectedVolumeVwap: number;
-    rejectedConfluence: number;
-    rejectedRrCooldownCap: number;
-    totalSignalsEmitted: number;
-    topNearMiss?: { pair: string; confluenceScore: number; minConfluenceScore: number } | null;
-  } | null>(null);
-
-  const [liveSummary, setLiveSummary] = useState<{
-    dateKey: string;
-    timeZone: string;
-    formattedTimestamp: string;
-    serverTimeMs: number;
-    latencyMs: number;
-    counts: {
-      totalCoins: number;
-      uniqueSymbols: number;
-      win10: number;
-      loss: number;
-      pending: number;
-      breakeven: number;
-    };
-  } | null>(null);
-  const [summaryError, setSummaryError] = useState<boolean>(false);
-  const [apiPingMs, setApiPingMs] = useState<number | null>(null);
+  const {
+    liveSummary,
+    scanFunnel,
+    apiPingMs,
+    serverOffsetMs,
+    summaryError,
+    refreshHomeSummary: fetchLiveSummary
+  } = useAppData();
   const [nowClockMs, setNowClockMs] = useState<number>(() => Date.now());
-  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
-
-  const fetchLiveSummary = React.useCallback(async () => {
-    const start = performance.now();
-    try {
-      const res = await fetch(
-        `/api/portfolio/live-summary?tz=${encodeURIComponent(DEFAULT_PORTFOLIO_TIMEZONE)}`,
-        { cache: 'no-store' }
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (!json?.ok || !json?.counts) throw new Error('Invalid summary payload');
-      const rtt = Math.round(performance.now() - start);
-      setApiPingMs(rtt);
-      setSummaryError(false);
-      if (typeof json.serverTimeMs === 'number' && Number.isFinite(json.serverTimeMs)) {
-        setServerOffsetMs(json.serverTimeMs - Date.now());
-      }
-      setLiveSummary({
-        dateKey: String(json.dateKey || ''),
-        timeZone: String(json.timeZone || DEFAULT_PORTFOLIO_TIMEZONE),
-        formattedTimestamp: String(json.formattedTimestamp || formatLiveTimestamp(Date.now(), DEFAULT_PORTFOLIO_TIMEZONE)),
-        serverTimeMs: Number(json.serverTimeMs || Date.now()),
-        latencyMs: Number(json.latencyMs ?? rtt),
-        counts: {
-          totalCoins: Number(json.counts.totalCoins || 0),
-          uniqueSymbols: Number(json.counts.uniqueSymbols || 0),
-          win10: Number(json.counts.win10 || 0),
-          loss: Number(json.counts.loss || 0),
-          pending: Number(json.counts.pending || 0),
-          breakeven: Number(json.counts.breakeven || 0)
-        }
-      });
-    } catch {
-      setSummaryError(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchLiveSummary();
-    const timer = setInterval(() => void fetchLiveSummary(), 7_000);
-    return () => clearInterval(timer);
-  }, [fetchLiveSummary]);
 
   useEffect(() => {
     const clock = setInterval(() => setNowClockMs(Date.now()), 1_000);
     return () => clearInterval(clock);
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const fetchFunnel = async () => {
-      try {
-        const res = await fetch('/api/scanner/diagnostics');
-        if (!res.ok) return;
-        const json = await res.json();
-        const f = json?.funnel;
-        if (active && f) {
-          setScanFunnel({
-            cycleNumber: Number(f.cycleNumber || 0),
-            totalPairsLoaded: Number(f.totalPairsLoaded || 0),
-            pairsFetchedOk: Number(f.pairsFetchedOk || 0),
-            pairsFetchFailed: Number(f.pairsFetchFailed || 0),
-            rejectedHtf: Number(f.rejectedHtf || 0),
-            rejectedAdx: Number(f.rejectedAdx || 0),
-            rejectedVolumeVwap: Number(f.rejectedVolumeVwap || 0),
-            rejectedConfluence: Number(f.rejectedConfluence || 0),
-            rejectedRrCooldownCap: Number(f.rejectedRrCooldownCap || 0),
-            totalSignalsEmitted: Number(f.totalSignalsEmitted || 0),
-            topNearMiss: Array.isArray(f.topNearMisses) && f.topNearMisses.length > 0 ? f.topNearMisses[0] : null
-          });
-        }
-      } catch {
-        // Non-blocking telemetry
-      }
-    };
-    fetchFunnel();
-    const t = setInterval(fetchFunnel, 20_000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
   }, []);
 
   useEffect(() => {
@@ -476,7 +376,20 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 <div className="text-3xl font-extrabold text-emerald-400 font-mono tabular-nums leading-none my-1.5">
                   {win10TodayCount}
                 </div>
-                <div className="text-xs text-emerald-400/85">View Details →</div>
+                <div className="text-[11px] text-emerald-300/90 font-semibold leading-tight">
+                  {(() => {
+                    const slAfter10Count = hasContextToday
+                      ? todayWin10Signals.filter(
+                          (s) =>
+                            Boolean(s.slAfter10 || s.stoppedOut || s.slHit) ||
+                            String(s.statusLabel || s.status || '').toUpperCase().includes('SL HIT')
+                        ).length
+                      : 0;
+                    return slAfter10Count > 0
+                      ? `10% Locked ✅ • ${slAfter10Count} SL after 10%`
+                      : '10% Locked ✅ →';
+                  })()}
+                </div>
               </button>
 
               <button
