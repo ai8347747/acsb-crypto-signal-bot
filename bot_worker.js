@@ -82,8 +82,8 @@ const BINANCE_REST_HOSTS = [
 ];
 
 const TABLE_SIGNALS_HISTORY = 'signals_history';
-const TABLE_TRADES_PORTFOLIO = 'trades_portfolio';
-let tradesPortfolioTableAvailable = true;
+const TABLE_TRADES_PORTFOLIO = 'signals_history';
+let tradesPortfolioTableAvailable = false;
 
 // In-memory state preserved across loop cycles (minimizes database writes)
 let cachedUniverseSymbols = [];
@@ -435,25 +435,10 @@ function buildTradesPortfolioRow(signalRow) {
   };
 }
 
-async function upsertTradePortfolioSafe(supabase, signalRow) {
-  if (!supabase || !tradesPortfolioTableAvailable) return;
-  try {
-    const portfolioRow = buildTradesPortfolioRow(signalRow);
-    const { error } = await supabase
-      .from(TABLE_TRADES_PORTFOLIO)
-      .upsert(portfolioRow, { onConflict: 'id' });
-    if (error) {
-      const msg = String(error.message || '');
-      if (error.code === '42P01' || error.code === 'PGRST205' || msg.includes('Could not find the table')) {
-        tradesPortfolioTableAvailable = false;
-        console.warn('[Worker] public.trades_portfolio not yet migrated — milestone state remains synced in signals_history.raw_data.');
-      } else {
-        console.warn(`[Worker] trades_portfolio upsert warning (${portfolioRow.id}):`, msg);
-      }
-    }
-  } catch (err) {
-    console.warn(`[Worker] trades_portfolio upsert exception (${signalRow.id}):`, err?.message || err);
-  }
+async function upsertTradePortfolioSafe(_supabase, _signalRow) {
+  // All milestone fields (summary_bucket, hit_10_pct_roi, hit_10_pct_at, sl_hit_before_10)
+  // are persisted directly inside public.signals_history.raw_data.
+  return;
 }
 
 function hydrateTradeFromRow(row) {
@@ -818,7 +803,8 @@ async function sendTelegram(html, options = {}) {
     chat_id: chatId,
     text: html,
     parse_mode: 'HTML',
-    disable_web_page_preview: true
+    disable_web_page_preview: true,
+    disable_notification: true
   };
   if (options.reply_markup) payload.reply_markup = options.reply_markup;
   if (Number.isFinite(Number(options.reply_to_message_id)) && Number(options.reply_to_message_id) > 0) {
@@ -1197,6 +1183,17 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
   // 4. Evaluate ALL symbols in small rate-limit-safe batches via super_ten_engine.py
   const cooldownUpdates = {};
+  const vetoCounts = {
+    VWAP: 0,
+    ATR: 0,
+    Vol: 0,
+    RSI: 0,
+    EMA: 0,
+    MTF: 0,
+    BTC: 0,
+    Opp: 0,
+    SL: 0
+  };
   for (let i = 0; i < symbols.length; i += SCAN_BATCH_SIZE) {
     if (stopRequested || (!SINGLE_RUN && Date.now() - runStartedAtMs >= MAX_RUNTIME_MS)) {
       console.log(`[Worker] Shutdown window reached during scan (${i}/${symbols.length} scanned) — exiting cycle cleanly.`);
@@ -1255,6 +1252,24 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
           ? 'PENDING'
           : rawStatusLabel;
       const vetoReasons = Array.isArray(superTen.master.veto_reasons) ? superTen.master.veto_reasons : [];
+      if (vetoReasons.length > 0) {
+        const hitRules = new Set();
+        for (const r of vetoReasons) {
+          const rs = String(r || '').toUpperCase();
+          if (rs.includes('VWAP_STRETCH')) hitRules.add('VWAP');
+          if (rs.includes('SUPERTREND_ATR_STRETCH')) hitRules.add('ATR');
+          if (rs.includes('MIN_VOLUME_RATIO')) hitRules.add('Vol');
+          if (rs.includes('RSI_SAFE_ZONE') || rs.includes('RSI_OVERBOUGHT') || rs.includes('RSI_OVERSOLD')) hitRules.add('RSI');
+          if (rs.includes('EMA_RIBBON_CONFLICT')) hitRules.add('EMA');
+          if (rs.includes('MTF_')) hitRules.add('MTF');
+          if (rs.includes('BTC_DUMP_GUARD')) hitRules.add('BTC');
+          if (rs.includes('OPPOSING_INDICATORS')) hitRules.add('Opp');
+          if (rs.includes('SL_DISTANCE_TOO_WIDE')) hitRules.add('SL');
+        }
+        for (const key of hitRules) {
+          vetoCounts[key] += 1;
+        }
+      }
       const docId = `${symbol}_${ENTRY_TIMEFRAME}_${candleTime}`;
       const dedupKey = `${symbol}_${ENTRY_TIMEFRAME}_${direction}_${candleTime}`;
       const nowIso = new Date(startedAt).toISOString();
@@ -1574,6 +1589,9 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
   console.log(
     `[Worker] Scan complete in ${Date.now() - startedAt}ms | Evaluated=${snapshotsRecorded}/${symbols.length} | UpdatedTrades=${updatedTrades} | NewSignals=${newSignalsEmitted}`
+  );
+  console.log(
+    `[Worker] Vetoed: VWAP=${vetoCounts.VWAP}, ATR=${vetoCounts.ATR}, Vol=${vetoCounts.Vol}, RSI=${vetoCounts.RSI}, EMA=${vetoCounts.EMA}, MTF=${vetoCounts.MTF}, BTC=${vetoCounts.BTC}, Opp=${vetoCounts.Opp}, SL=${vetoCounts.SL}`
   );
 }
 

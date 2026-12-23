@@ -789,7 +789,8 @@ async function sendTelegramMessage(token, chatId, htmlText, options = {}) {
     chat_id: chatId,
     text: htmlText,
     parse_mode: 'HTML',
-    disable_web_page_preview: true
+    disable_web_page_preview: true,
+    disable_notification: true
   };
   if (options.reply_markup) {
     body.reply_markup = options.reply_markup;

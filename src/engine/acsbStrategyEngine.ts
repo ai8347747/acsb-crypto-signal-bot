@@ -652,34 +652,34 @@ export function evaluateMultiConfluenceSignal(params: {
   // 4 Hard Veto Filters (prevent over-extended, weak-volume & conflicting entries)
   // -------------------------------------------------------------------------
   // 1) VWAP & ATR Stretch Guard
-  const vwapStretchVeto = Math.abs(vwapZ) > 1.20;
+  const vwapStretchVeto = Math.abs(vwapZ) > 1.80;
   if (vwapStretchVeto) {
-    blockReasons.push(`VETOED: VWAP stretch ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ (> ±1.20σ)`);
+    blockReasons.push(`VETOED: VWAP stretch ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ (> ±1.80σ)`);
     missingCriteria.push(`VWAP ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ`);
   }
-  const stAtrStretchVeto = stDistAtr > 2.0;
+  const stAtrStretchVeto = stDistAtr > 2.8;
   if (stAtrStretchVeto) {
-    blockReasons.push(`VETOED: SuperTrend stretch ${stDistAtr.toFixed(2)} ATR (> 2.0 ATR)`);
+    blockReasons.push(`VETOED: SuperTrend stretch ${stDistAtr.toFixed(2)} ATR (> 2.8 ATR)`);
     missingCriteria.push(`ST ${stDistAtr.toFixed(2)} ATR`);
   }
 
-  // 2) Minimum Volume Ratio Filter (>= 0.85x)
-  const minVolumeRatioVeto = volumeRatio < 0.85;
+  // 2) Minimum Volume Ratio Filter (>= 0.50x)
+  const minVolumeRatioVeto = volumeRatio < 0.50;
   if (minVolumeRatioVeto) {
-    blockReasons.push(`VETOED: Volume ratio ${volumeRatio.toFixed(2)}x (< 0.85x minimum)`);
-    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < 0.85x`);
+    blockReasons.push(`VETOED: Volume ratio ${volumeRatio.toFixed(2)}x (< 0.50x minimum)`);
+    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < 0.50x`);
   }
 
-  // 3) Strict RSI Safe Zone (LONG <= 60, SHORT >= 40)
-  const rsiOverboughtChase = isLong && rsi14 > 60;
-  const rsiOversoldChase = !isLong && rsi14 < 40;
+  // 3) Balanced RSI Safe Zone (LONG <= 68, SHORT >= 32)
+  const rsiOverboughtChase = isLong && rsi14 > 68;
+  const rsiOversoldChase = !isLong && rsi14 < 32;
   if (rsiOverboughtChase) {
-    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} > 60 (LONG safe-zone limit)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 60`);
+    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} > 68 (LONG safe-zone limit)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 68`);
   }
   if (rsiOversoldChase) {
-    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} < 40 (SHORT safe-zone limit)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 40`);
+    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} < 32 (SHORT safe-zone limit)`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 32`);
   }
 
   // 4) EMA Ribbon No-Conflict Guard
@@ -724,8 +724,8 @@ export function evaluateMultiConfluenceSignal(params: {
 
   // 2) Momentum (16): RSI safe zone (8) + MACD alignment (8)
   let momentumScore = 0;
-  const rsiHealthy = isLong ? rsi14 >= 40 && rsi14 <= 56 : rsi14 >= 44 && rsi14 <= 60;
-  const rsiAcceptable = isLong ? rsi14 >= 32 && rsi14 <= 60 : rsi14 >= 40 && rsi14 <= 68;
+  const rsiHealthy = isLong ? rsi14 >= 40 && rsi14 <= 62 : rsi14 >= 38 && rsi14 <= 60;
+  const rsiAcceptable = isLong ? rsi14 >= 32 && rsi14 <= 68 : rsi14 >= 32 && rsi14 <= 68;
   if (rsiHealthy) {
     momentumScore += 8;
     alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Optimal`);
@@ -766,7 +766,7 @@ export function evaluateMultiConfluenceSignal(params: {
   } else if (volumeRatio >= cfg.volumeSpikeMultiplier) {
     volumeScore += 10;
     alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x SMA20`);
-  } else if (volumeRatio >= 0.85) {
+  } else if (volumeRatio >= 0.50) {
     volumeScore += 6;
   }
 
@@ -776,10 +776,10 @@ export function evaluateMultiConfluenceSignal(params: {
     alignedIndicators.push(isLong ? 'Above VWAP' : 'Below VWAP');
   }
 
-  // Volume/VWAP Gate: Require minimum 0.85x volume AND either volume spike >= multiplier OR VWAP alignment
+  // Volume/VWAP Gate: Require minimum 0.50x volume AND either volume spike >= multiplier OR VWAP alignment
   const volumeVwapBlocked =
     minVolumeRatioVeto ||
-    (volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.85));
+    (volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.50));
   if (volumeVwapBlocked && !minVolumeRatioVeto) {
     blockReasons.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x & VWAP unaligned`);
     missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x`);

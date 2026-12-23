@@ -106,7 +106,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
   const handleSyncGitHub = async () => {
     setSimulationMode('ACTIVE');
     const count = await syncFromGitHub(false);
-    setSyncToast(`Synced ${count} active signal${count === 1 ? '' : 's'} from GitHub signals-state.json!`);
+    setSyncToast(`Synced ${count} signal${count === 1 ? '' : 's'} from Supabase signals_history!`);
     setTimeout(() => setSyncToast(null), 4000);
   };
 
@@ -194,10 +194,10 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
           <div className="min-w-0">
             <div className="text-[11px] font-extrabold text-emerald-400 flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>GitHub Bot Live Sync Active (30s)</span>
+              <span>Supabase Live Sync Active (15s)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] mt-0.5 leading-snug">
-              Pure live viewer for GitHub signals-state.json • ROI & TP/SL updated via Binance WebSocket.
+              Single source of truth: Supabase signals_history • ROI & TP/SL updated via Binance WebSocket.
             </p>
           </div>
           <button
@@ -206,13 +206,13 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             className="shrink-0 py-2 px-3 rounded-xl text-[11px] font-black bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 shadow-lg shadow-emerald-500/20 flex items-center gap-1 cursor-pointer transition-all disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingGitHub ? 'animate-spin' : ''}`} />
-            <span>{isSyncingGitHub ? 'Syncing...' : 'Sync GitHub'}</span>
+            <span>{isSyncingGitHub ? 'Syncing...' : 'Sync Live'}</span>
           </button>
         </div>
 
         {gitHubSyncError && (
           <div className="mt-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px] font-bold text-rose-300 flex items-center justify-between gap-2">
-            <span className="truncate">⚠ GitHub sync failed: {gitHubSyncError}</span>
+            <span className="truncate">⚠ Supabase sync failed: {gitHubSyncError}</span>
             <button
               onClick={handleSyncGitHub}
               className="underline text-white shrink-0 cursor-pointer"
@@ -309,7 +309,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
-              <span>● Source: data/signals-state.json</span>
+              <span>● Source: Supabase signals_history</span>
               <span className="text-emerald-400">Rule: ≥85% (Max 10 Active)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">

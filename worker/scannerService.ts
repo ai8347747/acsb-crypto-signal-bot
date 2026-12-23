@@ -1010,7 +1010,7 @@ export class AcsbScannerService {
         text: html,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        disable_notification: Boolean(options?.silent)
+        disable_notification: true
       };
       if (options?.reply_markup) {
         payload.reply_markup = options.reply_markup;
@@ -1107,7 +1107,8 @@ export class AcsbScannerService {
             chat_id: chatId,
             text: html,
             parse_mode: 'HTML',
-            disable_web_page_preview: true
+            disable_web_page_preview: true,
+            disable_notification: true
           })
         });
         chatDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
@@ -1135,7 +1136,8 @@ export class AcsbScannerService {
           body: JSON.stringify({
             chat_id: adminChatId,
             text: `🔔 <b>ACSB Admin Channel Verified</b>\nBot: @${botInfo?.result?.username || 'acsb_bot'}`,
-            parse_mode: 'HTML'
+            parse_mode: 'HTML',
+            disable_notification: true
           })
         });
         adminDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));

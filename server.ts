@@ -1681,6 +1681,7 @@ async function startServer() {
         if (typeof payload.text !== 'string' || !payload.text.trim()) {
           return res.status(400).json({ ok: false, description: 'Message text is required.' });
         }
+        payload.disable_notification = true;
       }
 
       const telegramUrl = `https://api.telegram.org/bot${encodeURIComponent(token.trim())}/${method}`;

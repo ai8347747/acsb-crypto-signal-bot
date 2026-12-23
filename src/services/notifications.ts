@@ -120,35 +120,26 @@ export async function saveFcmTokenToFirestore(
 }
 
 export function getNotificationPreferences(): NotificationPreferences {
-  try {
-    const raw = localStorage.getItem(STORAGE_PREFS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        newSignal: parsed.newSignal ?? true,
-        entryHit: parsed.entryHit ?? true,
-        tpHit: parsed.tpHit ?? true,
-        slHit: parsed.slHit ?? true,
-        whaleAlerts: parsed.whaleAlerts ?? true,
-        priceSummary: parsed.priceSummary ?? true
-      };
-    }
-  } catch {
-    // Ignore storage read error
-  }
   return {
-    newSignal: true,
-    entryHit: true,
-    tpHit: true,
-    slHit: true,
-    whaleAlerts: true,
-    priceSummary: true
+    newSignal: false,
+    entryHit: false,
+    tpHit: false,
+    slHit: false,
+    whaleAlerts: false,
+    priceSummary: false
   };
 }
 
 export function setNotificationPreferences(prefs: NotificationPreferences): void {
   try {
-    localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify({
+      newSignal: false,
+      entryHit: false,
+      tpHit: false,
+      slHit: false,
+      whaleAlerts: false,
+      priceSummary: false
+    }));
     window.dispatchEvent(new CustomEvent('acsb-push-pref-changed', { detail: prefs }));
   } catch {
     // Ignore storage write error
@@ -156,8 +147,7 @@ export function setNotificationPreferences(prefs: NotificationPreferences): void
 }
 
 export function isPushNotificationsEnabled(): boolean {
-  const prefs = getNotificationPreferences();
-  return prefs.newSignal || prefs.entryHit || prefs.tpHit || prefs.slHit || prefs.whaleAlerts || prefs.priceSummary;
+  return false;
 }
 
 export function setPushNotificationsEnabled(enabled: boolean): void {
@@ -374,8 +364,13 @@ export async function showMobileSystemNotification(
     category: input.category
   });
 
-  if (!isEnabledForCategory) {
-    return { ok: false, permission: 'granted', error: 'Category disabled in notification preferences.' };
+  // Browser & mobile push notifications are intentionally disabled
+  if (isEnabledForCategory || !isEnabledForCategory) {
+    return {
+      ok: false,
+      permission: getNotificationPermissionState(),
+      error: 'Browser and mobile push notifications are disabled.'
+    };
   }
 
   const permission = getNotificationPermissionState();
@@ -446,141 +441,15 @@ export interface PushSetupResult {
 }
 
 export async function requestNotificationPermissionAndRegisterFcm(
-  customVapidKey?: string,
-  options?: { forceSyncFirestore?: boolean }
+  _customVapidKey?: string,
+  _options?: { forceSyncFirestore?: boolean }
 ): Promise<PushSetupResult> {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
-    return {
-      permission: 'unsupported',
-      fcmToken: null,
-      fcmStatus: 'unsupported',
-      message: 'Web Notifications are not supported on this device/browser.'
-    };
-  }
-
-  let permission = Notification.permission;
-  if (permission === 'default') {
-    try {
-      permission = await Notification.requestPermission();
-    } catch {
-      permission = Notification.permission;
-    }
-  }
-
-  if (permission !== 'granted') {
-    return {
-      permission,
-      fcmToken: null,
-      fcmStatus: 'denied',
-      message:
-        permission === 'denied'
-          ? 'Notification permission was denied. Enable notifications in your browser or phone settings.'
-          : 'Notification permission prompt was dismissed.'
-    };
-  }
-
-  setAllPushNotificationsEnabled(true);
-
-  if (!('serviceWorker' in navigator)) {
-    return {
-      permission,
-      fcmToken: null,
-      fcmStatus: 'unsupported',
-      message: 'Browser notifications enabled (Service Worker unavailable for background push).'
-    };
-  }
-
-  try {
-    await navigator.serviceWorker.register('/sw.js');
-  } catch {
-    // Non-fatal
-  }
-
-  const vapidKeyToUse = (customVapidKey ?? getSavedVapidKey()).trim();
-  if (!isValidVapidKey(vapidKeyToUse)) {
-    return {
-      permission,
-      fcmToken: null,
-      fcmStatus: 'missing-vapid',
-      message: 'System notifications active!'
-    };
-  }
-
-  try {
-    const supported = await isSupported();
-    if (!supported) {
-      return {
-        permission,
-        fcmToken: null,
-        fcmStatus: 'unsupported',
-        message: 'System notifications active (FCM messaging not supported in this browser context).'
-      };
-    }
-
-    const fcmSwReg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
-      scope: '/firebase-cloud-messaging-push-scope'
-    });
-    await navigator.serviceWorker.ready;
-
-    const messaging = getMessaging(firebaseApp);
-
-    if (!fcmForegroundListenerBound) {
-      fcmForegroundListenerBound = true;
-      onMessage(messaging, (payload) => {
-        const title = payload.notification?.title || payload.data?.title || '🚀 ACSB Push Alert';
-        const body = payload.notification?.body || payload.data?.body || 'New market update received.';
-        showMobileSystemNotification({
-          title,
-          body,
-          category: 'signal',
-          tag: payload.data?.tag || `acsb-fcm-${Date.now()}`
-        });
-      });
-    }
-
-    const token = await getToken(messaging, {
-      vapidKey: vapidKeyToUse,
-      serviceWorkerRegistration: fcmSwReg
-    });
-
-    if (token) {
-      try {
-        localStorage.setItem(STORAGE_FCM_TOKEN_KEY, token);
-      } catch {
-        // Ignore
-      }
-      const saveRes = await saveFcmTokenToFirestore(token, {
-        force: options?.forceSyncFirestore,
-        enabled: true
-      });
-      return {
-        permission,
-        fcmToken: token,
-        fcmStatus: 'active',
-        firestoreSaved: saveRes.ok,
-        message: saveRes.ok
-          ? 'Background push alerts enabled and saved to Firestore (fcm_tokens)!'
-          : `FCM token generated, but Firestore save failed (${saveRes.error || 'check Firestore rules'}).`
-      };
-    }
-
-    return {
-      permission,
-      fcmToken: null,
-      fcmStatus: 'error',
-      message: 'Notifications granted, but no FCM registration token was returned.'
-    };
-  } catch (err: unknown) {
-    return {
-      permission,
-      fcmToken: null,
-      fcmStatus: 'error',
-      message:
-        err instanceof Error
-          ? `System notifications active (FCM setup: ${err.message})`
-          : 'System notifications active.'
-    };
-  }
+  return {
+    permission: 'denied',
+    fcmToken: null,
+    fcmStatus: 'denied',
+    message: 'Browser and mobile push notifications are disabled.'
+  };
 }
 
 export async function sendTestMobileNotification(): Promise<MobileNotifyResult> {

@@ -2,7 +2,7 @@ import {
   supabase,
   isSupabaseConfigured,
   TABLE_SIGNALS_HISTORY,
-  TABLE_TRADES_PORTFOLIO,
+  SIGNALS_HISTORY_SELECT_COLUMNS,
   type SignalsHistoryRow,
   type SummaryBucket
 } from '../lib/supabase';
@@ -413,10 +413,9 @@ function normalizeRow(row: Record<string, any>, fallbackSnapshot?: Record<string
   // Locked 10%+ ROI milestone check (must NEVER classify a locked win as SL Loss!)
   const highestTpHit = Number(raw.highestTpHit ?? 0) || 0;
   const lockedStatus = String(raw.lockedStatus || raw.locked_status || '').toUpperCase();
-  const summaryBucketRaw = String(row.summary_bucket || raw.summary_bucket || '').toUpperCase();
+  const summaryBucketRaw = String(raw.summary_bucket || '').toUpperCase();
   const hit10PctRoi = Boolean(
-    row.hit_10_pct_roi === true ||
-      raw.hit_10_pct_roi === true ||
+    raw.hit_10_pct_roi === true ||
       raw.is_ten_percent_win === true ||
       summaryBucketRaw === 'ROI_10_PLUS' ||
       lockedStatus === 'WIN_10_ROI' ||
@@ -426,8 +425,7 @@ function normalizeRow(row: Record<string, any>, fallbackSnapshot?: Record<string
   );
 
   const rawSlHit = Boolean(
-    row.sl_hit_before_10 === true ||
-      raw.sl_hit_before_10 === true ||
+    raw.sl_hit_before_10 === true ||
       summaryBucketRaw === 'LOSS' ||
       status === 'SL HIT' ||
       status === 'STOPPED OUT' ||
@@ -761,95 +759,29 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
     };
   }
 
-  // Strictly READ-ONLY SELECT calls
-  const [signalsRes, portfolioRes] = await Promise.all([
-    supabase
-      .from(TABLE_SIGNALS_HISTORY)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(500),
-    supabase
-      .from(TABLE_TRADES_PORTFOLIO)
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(500)
-  ]);
+  // Strictly READ-ONLY SELECT directly from Supabase signals_history
+  const signalsRes = await supabase
+    .from(TABLE_SIGNALS_HISTORY)
+    .select(SIGNALS_HISTORY_SELECT_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(500);
 
   const signalsRows = Array.isArray(signalsRes.data) ? (signalsRes.data as SignalsHistoryRow[]) : [];
-  const portfolioRows =
-    !portfolioRes.error && Array.isArray(portfolioRes.data) ? (portfolioRes.data as Array<Record<string, any>>) : [];
-  const usingFallbackTable = Boolean(portfolioRes.error || portfolioRows.length === 0);
+  const usingFallbackTable = false;
 
-  // Index saved indicators_snapshot from signals_history by id and by symbol+direction
+  // Index saved indicators_snapshot from signals_history by id
   const snapshotById = new Map<string, Record<string, any>>();
-  const snapshotBySymDir = new Map<string, Array<{ tsMs: number; snap: Record<string, any> }>>();
-  const signalsById = new Map<string, Record<string, any>>();
-
   for (const s of signalsRows) {
     if (!s?.id) continue;
-    signalsById.set(s.id, s as unknown as Record<string, any>);
     const raw = s.raw_data && typeof s.raw_data === 'object' ? (s.raw_data as Record<string, any>) : {};
     const snap = extractSuperTenSnapshot(raw);
-    if (snap) {
-      snapshotById.set(s.id, snap);
-      const sym = String(s.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const dir = String(s.direction || 'LONG').toUpperCase();
-      const key = `${sym}_${dir}`;
-      const tsMs = Date.parse(String(s.created_at || '')) || 0;
-      const list = snapshotBySymDir.get(key) || [];
-      list.push({ tsMs, snap });
-      snapshotBySymDir.set(key, list);
-    }
+    if (snap) snapshotById.set(s.id, snap);
   }
 
-  const findFallbackSnapshot = (row: Record<string, any>): Record<string, any> | null => {
-    const id = String(row.id || '');
-    if (snapshotById.has(id)) return snapshotById.get(id) || null;
-    const sym = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const dir = String(row.direction || 'LONG').toUpperCase();
-    const list = snapshotBySymDir.get(`${sym}_${dir}`);
-    if (!list || list.length === 0) return null;
-    const targetMs = Date.parse(String(row.created_at || '')) || 0;
-    let best: { diff: number; snap: Record<string, any> } | null = null;
-    for (const item of list) {
-      const diff = Math.abs(item.tsMs - targetMs);
-      if (diff <= 45 * 60 * 1000 && (!best || diff < best.diff)) {
-        best = { diff, snap: item.snap };
-      }
-    }
-    return best?.snap || null;
-  };
-
-  // Merge unique trades from trades_portfolio + signals_history (read-only Map by id)
   const mergedTradesMap = new Map<string, NormalizedDbTrade>();
-
   for (const s of signalsRows) {
     const norm = normalizeRow(s as unknown as Record<string, any>, snapshotById.get(s.id));
     if (norm) mergedTradesMap.set(norm.id, norm);
-  }
-
-  for (const p of portfolioRows) {
-    const pId = String(p.id || '');
-    const sigFallback = signalsById.get(pId);
-    const mergedRaw: Record<string, any> = {
-      ...(sigFallback?.raw_data && typeof sigFallback.raw_data === 'object' ? sigFallback.raw_data : {}),
-      ...(p.raw_data && typeof p.raw_data === 'object' ? p.raw_data : {})
-    };
-    const combined: Record<string, any> = {
-      ...(sigFallback || {}),
-      ...p,
-      raw_data: mergedRaw
-    };
-    const norm = normalizeRow(combined, findFallbackSnapshot(combined));
-    if (norm) {
-      const prev = mergedTradesMap.get(norm.id);
-      if (prev?.hit10PctRoi) {
-        norm.hit10PctRoi = true;
-        norm.slHitBefore10 = false;
-        norm.summaryBucket = 'ROI_10_PLUS';
-      }
-      mergedTradesMap.set(norm.id, norm);
-    }
   }
 
   const allTrades = Array.from(mergedTradesMap.values());
@@ -1031,6 +963,6 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
     lines.push('');
   });
 
-  lines.push('Note: Strictly read-only Supabase audit (signals_history & trades_portfolio). No live price API or Gemini calls used.');
+  lines.push('Note: Strictly read-only Supabase audit (signals_history). No live price API or Gemini calls used.');
   return lines.join('\n');
 }

@@ -41,9 +41,9 @@ import {
   supabase,
   isSupabaseConfigured,
   TABLE_SIGNALS_HISTORY,
+  SIGNALS_HISTORY_SELECT_COLUMNS,
   normalizeSignalDirection,
   normalizeSignalStatus,
-  TABLE_TRADES_PORTFOLIO,
   type SignalsHistoryRow,
   type SummaryBucket
 } from '../lib/supabase';
@@ -1018,142 +1018,19 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => window.clearTimeout(t);
   }, [syncedSignals, closedSignals]);
 
-  // Fetch signals from /api/signals-state (or GitHub data/signals-state.json) and MERGE non-destructively.
-  // Never wipes Supabase or cached signals when a response is empty, partial, slower, or fails.
+  // Single source of truth: refresh signals exclusively from Supabase public.signals_history.
+  // Never merges local /api/signals-state or GitHub raw JSON overrides.
+  const supabaseRefreshFnRef = useRef<(() => Promise<number>) | null>(null);
   const syncFromGitHub = useCallback(async (_forceRefresh = false): Promise<number> => {
-    const reqId = ++latestGitHubReqIdRef.current;
-    gitHubAbortRef.current?.abort();
-    const controller = new AbortController();
-    gitHubAbortRef.current = controller;
-    const timeoutId = window.setTimeout(() => controller.abort(), 8_000);
-
     setIsSyncingGitHub(true);
     try {
-      let data: any = null;
-
-      // 1. Prioritize live server endpoint populated strictly from Binance public REST API
-      try {
-        const localRes = await fetch('/api/signals-state', { cache: 'no-store', signal: controller.signal });
-        if (localRes.ok) {
-          const localJson = await localRes.json();
-          if (localJson && Array.isArray(localJson.activeSignals)) {
-            data = localJson;
-          }
-        }
-      } catch (err: any) {
-        if (err?.name === 'AbortError' && reqId !== latestGitHubReqIdRef.current) {
-          return 0;
-        }
-        // Fallback to GitHub raw snapshot
-      }
-
-      // 2. Fallback to GitHub raw file if running in decoupled mode
-      if (!data && reqId === latestGitHubReqIdRef.current) {
-        const url = `${GITHUB_SIGNALS_STATE_URL}?t=${Date.now()}`;
-        const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
-        if (!res.ok) {
-          throw new Error(`Signals state returned HTTP ${res.status}`);
-        }
-        data = await res.json();
-      }
-
-      // Drop stale response if a newer request already started
-      if (reqId !== latestGitHubReqIdRef.current || !data) {
-        return 0;
-      }
-
-      const rawActive = Array.isArray(data?.activeSignals) ? data.activeSignals : [];
-      const mapped: SyncedSignalItem[] = rawActive
-        .map((item: unknown) =>
-          item && typeof item === 'object' ? mapGitHubSignalToSyncedItem(item as Record<string, unknown>) : null
-        )
-        .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
-
-      const rawClosed = Array.isArray(data?.closedSignals) ? data.closedSignals : [];
-      const mappedClosed: SyncedSignalItem[] = rawClosed
-        .map((item: unknown) => {
-          if (!item || typeof item !== 'object') return null;
-          const parsed = mapGitHubSignalToSyncedItem(item as Record<string, unknown>);
-          return parsed ? { ...parsed, isClosedHistory: true } : null;
-        })
-        .filter((s: SyncedSignalItem | null): s is SyncedSignalItem => Boolean(s));
-
-      // Prevent already-hit TP/SL alerts from firing duplicate browser alerts
-      mapped.forEach(sig => {
-        if (sig.stoppedOut) {
-          sentAlertsRef.current.add(`${sig.id}-SL`);
-        }
-        sig.targets.forEach(t => {
-          if (t.hit) {
-            sentAlertsRef.current.add(`${sig.id}-TP${t.level}`);
-          }
-        });
-      });
-
-      // Notify on newly generated signals appearing after initial load
-      if (!hasInitialSyncRef.current) {
-        hasInitialSyncRef.current = true;
-        mapped.forEach(sig => knownSignalIdsRef.current.add(sig.id));
-      } else {
-        mapped.forEach(sig => {
-          if (!knownSignalIdsRef.current.has(sig.id)) {
-            knownSignalIdsRef.current.add(sig.id);
-            const actionWord = sig.direction === 'LONG' ? 'BUY / LONG' : 'SELL / SHORT';
-            void showMobileSystemNotification({
-              title: `🚀 New AI Signal: ${sig.pair} (${actionWord})`,
-              body: `Entry: ${sig.entryRange} • ${sig.leverageLabel} • Score: ${sig.score}/100`,
-              category: 'signal',
-              tag: `signal-${sig.id}`
-            });
-          }
-        });
-      }
-
-      // Non-destructive Map/upsert merge: NEVER wipe existing Supabase or cached signals
-      if (mappedClosed.length > 0) {
-        setClosedSignals(prev => {
-          const map = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
-          mappedClosed.forEach(gh => {
-            map.set(gh.id, mergeSignalRecord(map.get(gh.id), { ...gh, isClosedHistory: true }));
-          });
-          return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-        });
-      }
-
-      if (mapped.length > 0) {
-        const closedIdsFromGh = new Set(mappedClosed.map(s => s.id));
-        setSyncedSignals(prev => {
-          const map = new Map<string, SyncedSignalItem>(prev.map(s => [s.id, s]));
-          mapped.forEach(gh => {
-            if (closedIdsFromGh.has(gh.id)) return;
-            map.set(gh.id, mergeSignalRecord(map.get(gh.id), gh));
-          });
-          return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-        });
-      }
-
-      setLastGitHubSyncAt(typeof data?.lastRunAt === 'string' ? data.lastRunAt : new Date().toISOString());
-      gitHubErrorFlagRef.current = false;
-      syncReconnectState();
-      if (!supabaseErrorFlagRef.current) {
-        setGitHubSyncError(null);
-      }
-      return mapped.length;
-    } catch (err: any) {
-      if (reqId !== latestGitHubReqIdRef.current) return 0;
-      gitHubErrorFlagRef.current = true;
-      syncReconnectState();
-      if (err?.name !== 'AbortError') {
-        setGitHubSyncError(err?.message || 'Reconnecting to live signals feed...');
-      }
-      return 0;
+      const count = supabaseRefreshFnRef.current ? await supabaseRefreshFnRef.current() : 0;
+      setLastGitHubSyncAt(new Date().toISOString());
+      return count;
     } finally {
-      window.clearTimeout(timeoutId);
-      if (reqId === latestGitHubReqIdRef.current) {
-        setIsSyncingGitHub(false);
-      }
+      setIsSyncingGitHub(false);
     }
-  }, [syncReconnectState]);
+  }, []);
 
   // Keep todayDateKey strictly synced to Asia/Dhaka (+06:00) midnight rollover
   useEffect(() => {
@@ -1290,9 +1167,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const mfeVal = Number(row.mfe_pct || 0);
     const roiVal = Number(row.roi_pct || 0);
     const rawHit10 = Boolean(
-      row.hit_10_pct_roi ||
-        raw.hit_10_pct_roi ||
-        row.summary_bucket === 'ROI_10_PLUS' ||
+      raw.hit_10_pct_roi ||
         raw.summary_bucket === 'ROI_10_PLUS' ||
         localLock?.status === 'WIN_10_ROI' ||
         highestTpHit >= 1 ||
@@ -1300,16 +1175,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         roiVal >= 10
     );
     const rawHit10At =
-      (typeof row.hit_10_pct_at === 'string' && row.hit_10_pct_at) ||
       (typeof raw.hit_10_pct_at === 'string' && raw.hit_10_pct_at) ||
       (rawHit10 && localLock?.lockedAtMs ? new Date(localLock.lockedAtMs).toISOString() : null) ||
       (rawHit10 ? new Date(updatedAtMs || createdAtMs).toISOString() : null);
     const rawSlBefore10 = rawHit10
       ? false
       : Boolean(
-          row.sl_hit_before_10 ||
-            raw.sl_hit_before_10 ||
-            row.summary_bucket === 'LOSS' ||
+          raw.sl_hit_before_10 ||
             raw.summary_bucket === 'LOSS' ||
             stoppedOut ||
             localLock?.status === 'LOSS_SL'
@@ -1429,75 +1301,73 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   }, []);
 
-  // Single centralized Supabase + signals-state sync loop (15s) + persistent Realtime channel
+  // Single centralized Supabase-only sync loop (15s) + persistent Realtime channel
   useEffect(() => {
     ensureOnlineSyncListener();
     let cancelled = false;
 
-    const loadSupabaseSignals = async () => {
+    const loadSupabaseSignals = async (): Promise<number> => {
       if (!isSupabaseConfigured || !supabase) {
         if (!cancelled) setFirestoreReady(true);
-        return;
+        return 0;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        supabaseErrorFlagRef.current = true;
+        syncReconnectState();
+        if (!cancelled) setFirestoreReady(true);
+        return 0;
       }
       const reqId = ++latestSupabaseReqIdRef.current;
       const sb = supabase;
       const activeDateKey = getDhakaDateKey();
 
       try {
-        const [todayRes, recentRes, portfolioRes] = await Promise.all([
+        const [todayRes, recentRes] = await Promise.all([
           sb
             .from(TABLE_SIGNALS_HISTORY)
-            .select('*')
+            .select(SIGNALS_HISTORY_SELECT_COLUMNS)
             .eq('date_key', activeDateKey)
             .order('created_at', { ascending: false })
             .limit(300),
           sb
             .from(TABLE_SIGNALS_HISTORY)
-            .select('*')
+            .select(SIGNALS_HISTORY_SELECT_COLUMNS)
             .order('created_at', { ascending: false })
-            .limit(300),
-          sb
-            .from(TABLE_TRADES_PORTFOLIO)
-            .select('*')
-            .eq('date_key', activeDateKey)
             .limit(300)
         ]);
 
-        if (cancelled || reqId !== latestSupabaseReqIdRef.current) return;
+        if (cancelled || reqId !== latestSupabaseReqIdRef.current) return 0;
 
-        if (todayRes.error || recentRes.error) {
+        const hasTodayData = !todayRes.error && Array.isArray(todayRes.data);
+        const hasRecentData = !recentRes.error && Array.isArray(recentRes.data);
+
+        if (!hasTodayData && !hasRecentData) {
           const errMsg = todayRes.error?.message || recentRes.error?.message || 'Supabase query failed';
           const errCode = todayRes.error?.code || recentRes.error?.code || '';
-          console.error(`[Supabase] signals_history fetch error${errCode ? ` (${errCode})` : ''}:`, errMsg);
+          const isTransientNetworkErr =
+            !errCode &&
+            /failed to fetch|networkerror|load failed|abort|timed out|timeout|offline/i.test(errMsg);
+          if (isTransientNetworkErr) {
+            console.warn('[Supabase] signals_history transient network retry scheduled:', errMsg);
+          } else {
+            console.error(`[Supabase] signals_history fetch error${errCode ? ` (${errCode})` : ''}:`, errMsg);
+          }
           supabaseErrorFlagRef.current = true;
           syncReconnectState();
           setGitHubSyncError(`Reconnecting (${errCode || 'sync'}): ${errMsg}`);
-          return;
-        }
-
-        const portfolioMilestoneMap = new Map<string, Partial<SignalsHistoryRow>>();
-        if (!portfolioRes.error && Array.isArray(portfolioRes.data)) {
-          for (const pr of portfolioRes.data as Array<Record<string, unknown>>) {
-            if (typeof pr?.id === 'string' && pr.id) {
-              portfolioMilestoneMap.set(pr.id, {
-                hit_10_pct_roi: Boolean(pr.hit_10_pct_roi),
-                hit_10_pct_at: typeof pr.hit_10_pct_at === 'string' ? pr.hit_10_pct_at : null,
-                sl_hit_before_10: Boolean(pr.sl_hit_before_10),
-                summary_bucket:
-                  pr.summary_bucket === 'ROI_10_PLUS' || pr.summary_bucket === 'LOSS' || pr.summary_bucket === 'PENDING'
-                    ? (pr.summary_bucket as SummaryBucket)
-                    : undefined
-              });
-            }
-          }
+          return 0;
         }
 
         const rowMap = new Map<string, SignalsHistoryRow>();
-        for (const r of (recentRes.data as SignalsHistoryRow[] | null) || []) {
-          if (r?.id) rowMap.set(r.id, { ...r, ...(portfolioMilestoneMap.get(r.id) || {}) });
+        if (hasRecentData) {
+          for (const r of (recentRes.data as SignalsHistoryRow[]) || []) {
+            if (r?.id) rowMap.set(r.id, r);
+          }
         }
-        for (const r of (todayRes.data as SignalsHistoryRow[] | null) || []) {
-          if (r?.id) rowMap.set(r.id, { ...r, ...(portfolioMilestoneMap.get(r.id) || {}) });
+        if (hasTodayData) {
+          for (const r of (todayRes.data as SignalsHistoryRow[]) || []) {
+            if (r?.id) rowMap.set(r.id, r);
+          }
         }
 
         const liveActive: SyncedSignalItem[] = [];
@@ -1541,25 +1411,28 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (!gitHubErrorFlagRef.current) {
           setGitHubSyncError(null);
         }
+        setLastGitHubSyncAt(new Date().toISOString());
+        return rowMap.size;
       } catch {
         if (!cancelled && reqId === latestSupabaseReqIdRef.current) {
           supabaseErrorFlagRef.current = true;
           syncReconnectState();
         }
+        return 0;
       } finally {
         if (!cancelled) setFirestoreReady(true);
       }
     };
 
-    // Single immediate hydration + one clean 15s centralized sync loop
+    supabaseRefreshFnRef.current = loadSupabaseSignals;
+
+    // Single immediate hydration + one clean 15s centralized Supabase-only sync loop
     void loadSupabaseSignals();
-    void syncFromGitHub(false);
 
     const centralSyncTimer = window.setInterval(() => {
       const currentKey = getDhakaDateKey();
       setTodayDateKey((prev) => (prev === currentKey ? prev : currentKey));
       void loadSupabaseSignals();
-      void syncFromGitHub(false);
     }, 15_000);
 
     // Persistent Realtime channel (never torn down on date check flips)

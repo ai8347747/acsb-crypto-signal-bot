@@ -14,7 +14,7 @@ import {
 import { DEFAULT_PORTFOLIO_TIMEZONE, getTimezoneDateKey, classifyTradeOutcome } from '../utils/tradeOutcome';
 
 export const COLLECTION_SIGNALS_HISTORY = 'signals_history';
-export const COLLECTION_TRADES_PORTFOLIO = 'trades_portfolio';
+export const COLLECTION_TRADES_PORTFOLIO = 'signals_history';
 export const COLLECTION_INDICATOR_SETTINGS = 'indicator_settings';
 export const COLLECTION_POSTMORTEM_LOGS = 'postmortem_logs';
 

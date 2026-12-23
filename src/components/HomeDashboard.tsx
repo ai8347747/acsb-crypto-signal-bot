@@ -265,22 +265,12 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
           nowClockMs + serverOffsetMs,
           DEFAULT_PORTFOLIO_TIMEZONE
         );
-        // Prefer live WebSocket-updated context lists (exact 1:1 parity with Portfolio tab);
-        // fall back to fresh backend /api/portfolio/live-summary counts on initial hydration.
-        const hasContextToday = todayAllSignals.length > 0;
-        const win10TodayCount = hasContextToday
-          ? todayWin10Signals.length
-          : liveSummary?.counts.win10 ?? 0;
-        const lossTodayCount = hasContextToday
-          ? todayLossSignals.length
-          : liveSummary?.counts.loss ?? 0;
-        const pendingTodayCount = hasContextToday
-          ? todayPendingSignals.length
-          : liveSummary?.counts.pending ?? 0;
+        // Single source of truth: exact Supabase signals_history counts (1:1 parity with Portfolio tab)
+        const win10TodayCount = todayWin10Signals.length;
+        const lossTodayCount = todayLossSignals.length;
+        const pendingTodayCount = todayPendingSignals.length;
         const totalTodayCount = win10TodayCount + lossTodayCount + pendingTodayCount;
-        const beTodayCount = hasContextToday
-          ? todayBreakevenSignals.length
-          : liveSummary?.counts.breakeven ?? 0;
+        const beTodayCount = todayBreakevenSignals.length;
 
         return (
           <div className="bg-gradient-to-b from-[#0C1424] to-[#080E18] border border-cyan-500/30 rounded-3xl p-5 mb-4 relative overflow-hidden shadow-xl">
@@ -378,13 +368,11 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 </div>
                 <div className="text-[11px] text-emerald-300/90 font-semibold leading-tight">
                   {(() => {
-                    const slAfter10Count = hasContextToday
-                      ? todayWin10Signals.filter(
-                          (s) =>
-                            Boolean(s.slAfter10 || s.stoppedOut || s.slHit) ||
-                            String(s.statusLabel || s.status || '').toUpperCase().includes('SL HIT')
-                        ).length
-                      : 0;
+                    const slAfter10Count = todayWin10Signals.filter(
+                      (s) =>
+                        Boolean(s.slAfter10 || s.stoppedOut || s.slHit) ||
+                        String(s.statusLabel || s.status || '').toUpperCase().includes('SL HIT')
+                    ).length;
                     return slAfter10Count > 0
                       ? `10% Locked ✅ • ${slAfter10Count} SL after 10%`
                       : '10% Locked ✅ →';

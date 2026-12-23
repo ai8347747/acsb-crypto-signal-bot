@@ -162,7 +162,7 @@ class HybridStateSync:
                     "chat_id": self.tg_chat_id,
                     "text": html,
                     "parse_mode": "HTML",
-                    "disable_notification": silent,
+                    "disable_notification": True,
                 },
                 timeout=aiohttp.ClientTimeout(total=8),
             ) as resp:

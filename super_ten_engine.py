@@ -1110,12 +1110,12 @@ class SuperTenEngine:
         opposing_short = agree_long + (1 if mtf["blocks_short"] else 0) + (1 if rsi["block_new_short"] else 0)
 
         def _apply_common_vetoes(side: str) -> None:
-            if abs(vwap_z) > 1.20:
-                veto_reasons.append(f"VWAP_STRETCH_VETO ({vwap_z:+.2f}σ > ±1.20σ)")
-            if st_dist_atr > 2.0:
-                veto_reasons.append(f"SUPERTREND_ATR_STRETCH_VETO ({st_dist_atr:.2f} ATR > 2.0)")
-            if vol_ratio < 0.85:
-                veto_reasons.append(f"MIN_VOLUME_RATIO_VETO ({vol_ratio:.2f}x < 0.85x)")
+            if abs(vwap_z) > 1.80:
+                veto_reasons.append(f"VWAP_STRETCH_VETO ({vwap_z:+.2f}σ > ±1.80σ)")
+            if st_dist_atr > 2.8:
+                veto_reasons.append(f"SUPERTREND_ATR_STRETCH_VETO ({st_dist_atr:.2f} ATR > 2.8)")
+            if vol_ratio < 0.50:
+                veto_reasons.append(f"MIN_VOLUME_RATIO_VETO ({vol_ratio:.2f}x < 0.50x)")
             if side == "LONG" and ema_ribbon_bias == "BEARISH":
                 veto_reasons.append("EMA_RIBBON_CONFLICT_VETO (BEARISH vs LONG)")
             if side == "SHORT" and ema_ribbon_bias == "BULLISH":
@@ -1126,8 +1126,8 @@ class SuperTenEngine:
                 veto_reasons.append("BTC_DUMP_GUARD")
             if mtf["blocks_long"]:
                 veto_reasons.append("MTF_BEARISH_LOCK")
-            if rsi["block_new_long"] or rsi_val > 60.0:
-                veto_reasons.append(f"RSI_SAFE_ZONE_LONG_60 ({rsi_val:.1f} > 60)")
+            if rsi["block_new_long"] or rsi_val > 68.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_LONG_68 ({rsi_val:.1f} > 68)")
             if opposing_long >= 4:
                 veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_long}>=4)")
             _apply_common_vetoes("LONG")
@@ -1140,8 +1140,8 @@ class SuperTenEngine:
         elif boosted_score_pct <= -65.0 and agree_short >= 5:
             if mtf["blocks_short"]:
                 veto_reasons.append("MTF_BULLISH_LOCK")
-            if rsi["block_new_short"] or rsi_val < 40.0:
-                veto_reasons.append(f"RSI_SAFE_ZONE_SHORT_40 ({rsi_val:.1f} < 40)")
+            if rsi["block_new_short"] or rsi_val < 32.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_SHORT_32 ({rsi_val:.1f} < 32)")
             if opposing_short >= 4:
                 veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_short}>=4)")
             _apply_common_vetoes("SHORT")
