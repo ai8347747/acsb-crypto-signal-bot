@@ -22,7 +22,13 @@ import {
   setDoc,
   where
 } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import {
+  auth,
+  db,
+  ensureFirestoreReachable,
+  isFirestoreConnectivityError,
+  markFirestoreUnavailable
+} from '../lib/firebase';
 import { SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
 import {
   COLLECTION_INDICATOR_SETTINGS,
@@ -545,8 +551,11 @@ export async function fetchPairRecordsFromFirestore(
     // Ignore local cache parse errors
   }
 
-  // Query Firebase Firestore in parallel (single-field `where` = zero composite index requirement)
+  // Query Firebase Firestore in parallel only when backend is reachable
+  // (single-field `where` = zero composite index requirement)
   try {
+    const firestoreOk = await ensureFirestoreReachable();
+    if (firestoreOk) {
     const [tradesRes, sigsRes, pmRes, weightsRes] = await Promise.allSettled([
       getDocs(
         query(
@@ -634,13 +643,26 @@ export async function fetchPairRecordsFromFirestore(
       });
     }
 
-    if (weightsRes.status === 'fulfilled' && weightsRes.value.exists()) {
-      const wData = weightsRes.value.data()?.dyn_weights;
-      if (wData && typeof wData === 'object') {
-        dynWeights = wData as Record<string, number>;
+      if (weightsRes.status === 'fulfilled' && weightsRes.value.exists()) {
+        const wData = weightsRes.value.data()?.dyn_weights;
+        if (wData && typeof wData === 'object') {
+          dynWeights = wData as Record<string, number>;
+        }
+      }
+
+      if (
+        (tradesRes.status === 'rejected' && isFirestoreConnectivityError(tradesRes.reason)) ||
+        (sigsRes.status === 'rejected' && isFirestoreConnectivityError(sigsRes.reason)) ||
+        (pmRes.status === 'rejected' && isFirestoreConnectivityError(pmRes.reason)) ||
+        (weightsRes.status === 'rejected' && isFirestoreConnectivityError(weightsRes.reason))
+      ) {
+        markFirestoreUnavailable();
       }
     }
-  } catch {
+  } catch (err) {
+    if (isFirestoreConnectivityError(err)) {
+      markFirestoreUnavailable();
+    }
     // Graceful offline fallback using context + local cache
   }
 
@@ -1432,18 +1454,23 @@ export async function saveForensicReportToFirestore(report: ForensicReport): Pro
   };
 
   let savedCloud = false;
-  try {
-    await setDoc(
-      doc(db, COLLECTION_POSTMORTEM_LOGS, docId),
-      {
-        ...payload,
-        syncedAt: serverTimestamp()
-      },
-      { merge: true }
-    );
-    savedCloud = true;
-  } catch {
-    // Non-fatal; still mirror to backend permanent JSONL backup & localStorage
+  if (await ensureFirestoreReachable()) {
+    try {
+      await setDoc(
+        doc(db, COLLECTION_POSTMORTEM_LOGS, docId),
+        {
+          ...payload,
+          syncedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+      savedCloud = true;
+    } catch (err) {
+      if (isFirestoreConnectivityError(err)) {
+        markFirestoreUnavailable();
+      }
+      // Non-fatal; still mirror to backend permanent JSONL backup & localStorage
+    }
   }
 
   try {

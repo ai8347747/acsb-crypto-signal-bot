@@ -1,6 +1,13 @@
 import { getMessaging, getToken, onMessage, isSupported } from 'firebase/messaging';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import firebaseApp, { auth, db, FCM_VAPID_KEY } from '../lib/firebase';
+import firebaseApp, {
+  auth,
+  db,
+  FCM_VAPID_KEY,
+  ensureFirestoreReachable,
+  isFirestoreConnectivityError,
+  markFirestoreUnavailable
+} from '../lib/firebase';
 
 import { getDhakaDateKey } from '../utils/tradeOutcome';
 
@@ -72,6 +79,13 @@ export async function saveFcmTokenToFirestore(
     }
   }
 
+  if (!(await ensureFirestoreReachable())) {
+    return {
+      ok: false,
+      error: 'Cloud Firestore is currently unreachable; token kept locally.'
+    };
+  }
+
   try {
     const docId = cleanToken.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 180);
     await setDoc(
@@ -95,6 +109,9 @@ export async function saveFcmTokenToFirestore(
     }
     return { ok: true };
   } catch (err: unknown) {
+    if (isFirestoreConnectivityError(err)) {
+      markFirestoreUnavailable();
+    }
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Failed to save FCM token to Firestore.'

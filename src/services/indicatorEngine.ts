@@ -1,5 +1,11 @@
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+import {
+  auth,
+  db,
+  ensureFirestoreReachable,
+  isFirestoreConnectivityError,
+  markFirestoreUnavailable
+} from '../lib/firebase';
 import { SyncedSignalItem } from '../context/SignalSyncContext';
 import {
   evaluateAll65,
@@ -1294,6 +1300,9 @@ export function saveLocalIndicatorState(state: PersistedIndicatorEngineState): v
 }
 
 export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndicatorEngineState | null> {
+  if (!(await ensureFirestoreReachable())) {
+    return null;
+  }
   try {
     const docId = auth.currentUser?.uid || 'global_terminal';
     const snap = await getDoc(doc(db, FIRESTORE_COLLECTION, docId));
@@ -1307,7 +1316,10 @@ export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndica
       autoTuneLogs: Array.isArray(data.autoTuneLogs) ? data.autoTuneLogs : [],
       updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now()
     };
-  } catch {
+  } catch (err) {
+    if (isFirestoreConnectivityError(err)) {
+      markFirestoreUnavailable();
+    }
     return null;
   }
 }
@@ -1315,6 +1327,9 @@ export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndica
 export async function saveIndicatorStateToFirestore(state: PersistedIndicatorEngineState): Promise<boolean> {
   saveLocalIndicatorState(state);
   void persistIndicatorSettings(state);
+  if (!(await ensureFirestoreReachable())) {
+    return false;
+  }
   try {
     const docId = auth.currentUser?.uid || 'global_terminal';
     await setDoc(
@@ -1328,7 +1343,10 @@ export async function saveIndicatorStateToFirestore(state: PersistedIndicatorEng
       { merge: true }
     );
     return true;
-  } catch {
+  } catch (err) {
+    if (isFirestoreConnectivityError(err)) {
+      markFirestoreUnavailable();
+    }
     return false;
   }
 }
