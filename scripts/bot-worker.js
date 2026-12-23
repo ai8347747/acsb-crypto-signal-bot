@@ -1070,6 +1070,7 @@ async function runWorker() {
     btcTrendBias = 10;
   }
 
+  const rejectCounts = { BtcGuard: 0, Vol: 0, Confluence: 0, Dedup: 0, InvalidSig: 0, SaveErr: 0 };
   for (const symbol of TOP_USDT_PAIRS) {
     const livePrice = livePrices[symbol];
     if (!livePrice || livePrice <= 0) continue;
@@ -1087,36 +1088,50 @@ async function runWorker() {
 
       // Accuracy Guard 1: BTC Correlation Guard Agent (blocks altcoin LONGs if BTC is strongly bearish)
       if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -20) {
+        rejectCounts.BtcGuard += 1;
         console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is strongly bearish (${btcTrendBias.toFixed(1)})`);
         continue;
       }
 
       // Accuracy Guard 2: Fakeout & Low-Volume Filter Agent (rejects breakouts without volume confirmation)
       if (analysis.volumeRatio < 0.85 && analysis.score < 88) {
+        rejectCounts.Vol += 1;
         console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient taker volume (${analysis.volumeRatio.toFixed(2)}x)`);
         continue;
       }
 
       // Accuracy Guard 3: Strict 80%+ Confluence & 4-of-5 Institutional Conditions Required
-      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) continue;
-      if (activeSymbols.has(symbol)) continue;
+      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) {
+        rejectCounts.Confluence += 1;
+        continue;
+      }
+      if (activeSymbols.has(symbol)) {
+        rejectCounts.Dedup += 1;
+        continue;
+      }
 
       const lastClosedAt = recentlyClosedMap.get(symbol) || 0;
       if (startedAt - lastClosedAt < COOLDOWN_AFTER_CLOSE_MS) {
+        rejectCounts.Dedup += 1;
         continue;
       }
 
       const newSig = createSignalFromAnalysis(analysis, startedAt);
-      if (!newSig) continue;
+      if (!newSig) {
+        rejectCounts.InvalidSig += 1;
+        continue;
+      }
 
       const cooldownKey = getSignalCooldownKey(newSig.symbol, newSig.timeframe || '15m', newSig.direction);
       const lastKeyTs = signalCooldownMap.get(cooldownKey) || 0;
       if (activeSymbols.has(newSig.symbol) || (lastKeyTs > 0 && startedAt - lastKeyTs < SIGNAL_COOLDOWN_MS)) {
+        rejectCounts.Dedup += 1;
         console.log(`[ACSB Worker] DEDUP SKIPPED ${newSig.pair} ${newSig.timeframe} ${newSig.direction}: active or within 60m cooldown.`);
         continue;
       }
       const dbDup = await hasSupabaseDuplicate(supabase, newSig.symbol, newSig.timeframe || '15m', newSig.direction, startedAt);
       if (dbDup.blocked) {
+        rejectCounts.Dedup += 1;
         console.log(`[ACSB Worker] DB DEDUP SKIPPED ${newSig.pair} ${newSig.timeframe} ${newSig.direction}: ${dbDup.reason}`);
         continue;
       }
@@ -1125,6 +1140,7 @@ async function runWorker() {
       if (supabase) {
         const preSave = await upsertSignalToSupabase(supabase, newSig, startedAt);
         if (!preSave.ok) {
+          rejectCounts.SaveErr += 1;
           console.error(`[ACSB Worker] Skipping Telegram for ${newSig.pair}: Supabase save failed (${preSave.error}).`);
           continue;
         }
@@ -1171,6 +1187,10 @@ async function runWorker() {
   await saveState(state);
   console.log(
     `[ACSB Worker] Completed in ${Date.now() - startedAt}ms. Scanned=${scannedCount}, NewSignals=${newSignalsCount}, Active=${state.activeSignals.length}`
+  );
+  const topScoreStr = topCandidates.length > 0 ? `${topCandidates[0].symbol} ${topCandidates[0].score}%` : 'none';
+  console.log(
+    `[ACSB Worker] Rejected: Confluence=${rejectCounts.Confluence}, Vol=${rejectCounts.Vol}, BtcGuard=${rejectCounts.BtcGuard}, Dedup=${rejectCounts.Dedup}, InvalidSig=${rejectCounts.InvalidSig}, SaveErr=${rejectCounts.SaveErr} | Best=${topScoreStr}`
   );
 }
 

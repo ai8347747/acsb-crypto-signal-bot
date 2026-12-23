@@ -1183,6 +1183,21 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
   // 4. Evaluate ALL symbols in small rate-limit-safe batches via super_ten_engine.py
   const cooldownUpdates = {};
+  const rejectCounts = {
+    ADX: 0,
+    Confluence: 0,
+    Agree: 0,
+    Veto: 0,
+    RR: 0,
+    SL: 0,
+    Opp: 0,
+    Dedup: 0,
+    Cap: 0,
+    SaveErr: 0,
+    NoData: 0
+  };
+  let adxChopTotal = 0;
+  let bestCandidate = { symbol: '-', score: 0, status: 'NONE' };
   const vetoCounts = {
     VWAP: 0,
     ATR: 0,
@@ -1210,7 +1225,10 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         fetchKlines(symbol, '4h', 120),
         fetchOrderbookL2(symbol, 20)
       ]);
-      if (candlesPrimary.length < 40) return;
+      if (candlesPrimary.length < 40) {
+        rejectCounts.NoData += 1;
+        return;
+      }
 
       const latestCandle = candlesPrimary[candlesPrimary.length - 1];
       const candleTime = Number(latestCandle.openTime || startedAt);
@@ -1231,7 +1249,10 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         8000
       );
 
-      if (!superTen || !superTen.master) return;
+      if (!superTen || !superTen.master) {
+        rejectCounts.NoData += 1;
+        return;
+      }
       snapshotsRecorded += 1;
 
       // Capture dynamic weights emitted by super_ten_engine.py
@@ -1313,12 +1334,58 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         rawEntry > 0 &&
         rawSl > 0;
 
-      if (!isActionable) return;
+      const masterScorePct = Number(superTen.master.score_pct || 0);
+      const absScorePct = Math.abs(masterScorePct);
+      const thresholdPct = Number(superTen.master.threshold_pct ?? 65);
+      const minAgree = Number(superTen.master.min_agree ?? 5);
+      const bestAgree = Math.max(
+        Number(superTen.master.agree_long || 0),
+        Number(superTen.master.agree_short || 0)
+      );
+      const adxInd = superTen.indicators?.tr_adx;
+      const isAdxChop = adxInd?.regime_gate === 'CHOP_MASK' || (Number.isFinite(Number(adxInd?.adx)) && Number(adxInd.adx) < 20);
+      if (isAdxChop) {
+        adxChopTotal += 1;
+      }
+      const rawTp2ForRr = Number(superTen.risk?.tp2_price ?? superTen.risk?.tp2 ?? 0);
+      const rawRr =
+        rawEntry > 0 && rawSl > 0 && rawTp2ForRr > 0
+          ? Math.abs(rawTp2ForRr - rawEntry) / Math.max(1e-9, Math.abs(rawEntry - rawSl))
+          : 0;
+      if (absScorePct > Math.abs(bestCandidate.score)) {
+        bestCandidate = {
+          symbol: formatPair(symbol),
+          score: masterScorePct,
+          status: lifecycleStatusLabel
+        };
+      }
+
+      if (!isActionable) {
+        if (vetoReasons.length > 0 || lifecycleStatusLabel === 'VETOED') {
+          rejectCounts.Veto += 1;
+        } else if (absScorePct < thresholdPct) {
+          if (isAdxChop) {
+            rejectCounts.ADX += 1;
+          } else {
+            rejectCounts.Confluence += 1;
+          }
+        } else if (bestAgree < minAgree) {
+          rejectCounts.Agree += 1;
+        } else if (rawRr > 0 && rawRr < 1.0) {
+          rejectCounts.RR += 1;
+        } else if (rawEntry <= 0 || rawSl <= 0) {
+          rejectCounts.SL += 1;
+        } else {
+          rejectCounts.Confluence += 1;
+        }
+        return;
+      }
 
       // Dynamic Leverage Cap & SL Distance Guard (Risk Safety)
       const slDistancePct = Math.abs((rawSl - rawEntry) / rawEntry) * 100;
       const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : 1;
       if (!Number.isFinite(slDistancePct) || slDistancePct <= 0 || slDistancePct > 10.0 || (slDistancePct > 3.5 && DEFAULT_LEVERAGE >= 15)) {
+        rejectCounts.SL += 1;
         console.log(
           `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: SL distance ${slDistancePct.toFixed(2)}% exceeds safe limit for ${DEFAULT_LEVERAGE}x.`
         );
@@ -1340,6 +1407,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       }
       const totalOpposingCount = opposingDirCount + opposingGuardCount;
       if (totalOpposingCount >= 4) {
+        rejectCounts.Opp += 1;
         console.log(
           `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: ${totalOpposingCount} indicators warn against entry.`
         );
@@ -1352,16 +1420,21 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       const memCooldown = isInMemoryCooldown(symbol, ENTRY_TIMEFRAME, direction, emitNowMs);
 
       if (cooldownMap[dedupKey] || memCooldown.blocked) {
+        rejectCounts.Dedup += 1;
         if (memCooldown.blocked) {
           console.log(`[Worker] DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: cooldown active (${memCooldown.remainingMin}m left).`);
         }
         return;
       }
       if (activeSymbols.has(symbol) || activePairTfKeys.has(pairTfKey)) {
+        rejectCounts.Dedup += 1;
         console.log(`[Worker] DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: ACTIVE trade already open.`);
         return;
       }
-      if (reservedOpenSlots >= MAX_ACTIVE_TRADES) return;
+      if (reservedOpenSlots >= MAX_ACTIVE_TRADES) {
+        rejectCounts.Cap += 1;
+        return;
+      }
 
       // Synchronously reserve slot & cooldown key before awaiting Supabase/Telegram I/O to avoid batch race conditions
       activeSymbols.add(symbol);
@@ -1374,6 +1447,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       // Live Supabase dedup check (blocks duplicates across overlapping runners or new candle boundaries)
       const dbDedup = await hasRecentOrActiveSupabaseSignal(supabase, symbol, ENTRY_TIMEFRAME, direction, emitNowMs);
       if (dbDedup.blocked) {
+        rejectCounts.Dedup += 1;
         console.log(`[Worker] DB DEDUP SKIPPED ${formatPair(symbol)} ${ENTRY_TIMEFRAME} ${direction}: ${dbDedup.reason}`);
         activeSymbols.delete(symbol);
         activePairTfKeys.delete(pairTfKey);
@@ -1521,6 +1595,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       // Save to Supabase FIRST so Telegram and Portfolio Today's Pending never drift out of sync
       const preSaveRes = await upsertSignalHistoryWithRetry(supabase, tradeDoc, 3);
       if (supabase && !preSaveRes.ok) {
+        rejectCounts.SaveErr += 1;
         console.error(
           `[Worker] CRITICAL: Supabase save failed for ${tradeDoc.pair} ${direction} (${docId}) — skipping Telegram send (${preSaveRes.reason}).`
         );
@@ -1589,6 +1664,9 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
   console.log(
     `[Worker] Scan complete in ${Date.now() - startedAt}ms | Evaluated=${snapshotsRecorded}/${symbols.length} | UpdatedTrades=${updatedTrades} | NewSignals=${newSignalsEmitted}`
+  );
+  console.log(
+    `[Worker] Rejected: ADX=${rejectCounts.ADX}(chop=${adxChopTotal}), Confluence=${rejectCounts.Confluence}, Agree=${rejectCounts.Agree}, Veto=${rejectCounts.Veto}, RR=${rejectCounts.RR}, SL=${rejectCounts.SL}, Opp=${rejectCounts.Opp}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, SaveErr=${rejectCounts.SaveErr}, NoData=${rejectCounts.NoData} | Best=${bestCandidate.symbol} ${bestCandidate.score.toFixed(1)}% (${bestCandidate.status})`
   );
   console.log(
     `[Worker] Vetoed: VWAP=${vetoCounts.VWAP}, ATR=${vetoCounts.ATR}, Vol=${vetoCounts.Vol}, RSI=${vetoCounts.RSI}, EMA=${vetoCounts.EMA}, MTF=${vetoCounts.MTF}, BTC=${vetoCounts.BTC}, Opp=${vetoCounts.Opp}, SL=${vetoCounts.SL}`
