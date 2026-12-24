@@ -345,6 +345,8 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
     slAfter10,
     summaryBucket: stickyWin10
       ? 'ROI_10_PLUS'
+      : existing.summaryBucket === 'SL_5_NET' || incoming.summaryBucket === 'SL_5_NET'
+      ? 'SL_5_NET'
       : existing.slHitBefore10 || incoming.slHitBefore10 || stoppedOut
       ? 'LOSS'
       : incoming.summaryBucket || existing.summaryBucket || 'PENDING',
@@ -1141,7 +1143,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       lifecycleStatus === 'TP2 HIT' ? 2 : lifecycleStatus === 'TP1 HIT' ? 1 : 0,
       fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0)
     );
-    const stoppedOut = lifecycleStatus === 'SL HIT' || Boolean(raw.sl_hit || raw.stoppedOut);
+    const stoppedOut =
+      lifecycleStatus === 'SL HIT' ||
+      Boolean(raw.sl_hit || raw.stoppedOut || raw.summary_bucket === 'SL_5_NET');
     const isClosed = Boolean(row.archived || raw.frozen || stoppedOut || lifecycleStatus === 'CLOSED');
     const entryHit = Boolean(lifecycleStatus !== 'PENDING' || highestTpHit > 0 || stoppedOut);
 
@@ -1185,11 +1189,18 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       : Boolean(
           raw.sl_hit_before_10 ||
             raw.summary_bucket === 'LOSS' ||
+            raw.summary_bucket === 'SL_5_NET' ||
             stoppedOut ||
             localLock?.status === 'LOSS_SL'
         );
     const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || stoppedOut));
-    const summaryBucket: SummaryBucket = rawHit10 ? 'ROI_10_PLUS' : rawSlBefore10 ? 'LOSS' : 'PENDING';
+    const summaryBucket: SummaryBucket = rawHit10
+      ? 'ROI_10_PLUS'
+      : rawSlBefore10
+      ? raw.summary_bucket === 'SL_5_NET'
+        ? 'SL_5_NET'
+        : 'LOSS'
+      : 'PENDING';
 
     const lockedStatus: 'WIN_10_ROI' | 'LOSS_SL' | undefined = rawHit10
       ? 'WIN_10_ROI'

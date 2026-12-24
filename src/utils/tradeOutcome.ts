@@ -25,8 +25,8 @@ export interface TradeLike {
   closedRoiPct?: number;
   roi_pct?: number;
   net_roi_pct?: number;
-  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | string;
-  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | string;
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' | string;
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' | string;
   hit_10_pct_roi?: boolean;
   hit10PctRoi?: boolean;
 }
@@ -120,9 +120,11 @@ export function getBestTpHit(trade: TradeLike): BestTpHitInfo | null {
 export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
   const statusUpper = String(trade.status || '').toUpperCase();
   const statusLabelUpper = String(trade.status_label || '').toUpperCase();
+  const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
   return Boolean(
     trade.stoppedOut ||
       trade.sl_hit ||
+      bucketUpper === 'SL_5_NET' ||
       statusUpper === 'STOPPED OUT' ||
       statusUpper === 'SL HIT' ||
       statusLabelUpper === 'SL HIT' ||
@@ -417,8 +419,8 @@ export interface TimestampedTradeLike extends TradeLike {
   hit10PctAt?: string | null;
   sl_hit_before_10?: boolean;
   slHitBefore10?: boolean;
-  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
-  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
   sl_after_10?: boolean;
   slAfter10?: boolean;
 }
@@ -585,7 +587,9 @@ export function evaluateLockedTenPercentOutcome(
       trade.sl_hit_before_10 ||
       trade.slHitBefore10 ||
       trade.summary_bucket === 'LOSS' ||
-      trade.summaryBucket === 'LOSS'
+      trade.summaryBucket === 'LOSS' ||
+      trade.summary_bucket === 'SL_5_NET' ||
+      trade.summaryBucket === 'SL_5_NET'
   );
   if (stickyLossBefore10) {
     const slFallback = -Math.abs(computeOutcomeRoiPct(trade.direction, trade.entryPrice, trade.stopLossPrice, lev));

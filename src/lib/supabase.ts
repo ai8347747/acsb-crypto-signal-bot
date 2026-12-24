@@ -10,7 +10,7 @@ export type SignalLifecycleStatus =
   | 'SL HIT'
   | 'CLOSED';
 
-export type SummaryBucket = 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+export type SummaryBucket = 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
 
 export interface SignalsHistoryRow {
   id: string;

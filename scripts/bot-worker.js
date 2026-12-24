@@ -73,6 +73,8 @@ const TOP_USDT_PAIRS = [
 
 const STRICT_SCORE_THRESHOLD = 80;
 const DEFAULT_LEVERAGE = 20;
+const MAX_NEW_SIGNAL_LEVERAGE = 10;
+const STOP_LOSS_NET_ROI_PCT = 5.0;
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
 const MAX_CLOSED_HISTORY = 100;
@@ -129,17 +131,27 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
   const direction = String(sig.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
   const targets = Array.isArray(sig.targets) ? sig.targets : [];
   const createdMs = Number(sig.createdAtMs || nowMs);
-  const isClosed = Boolean(sig.stoppedOut || sig.archived || sig.closedByNetRoi10);
+  const isClosed = Boolean(sig.stoppedOut || sig.archived || sig.closedByNetRoi10 || sig.closedBySl5Net);
   const netRoiVal = Number(Number(sig.net_roi_pct ?? sig.roi_pct ?? 0).toFixed(2));
-  const levVal = Number(sig.leverageNum || DEFAULT_LEVERAGE);
+  const levVal = Number(sig.leverageNum || MAX_NEW_SIGNAL_LEVERAGE);
   const feeRoiVal = Number((ROUND_TRIP_FEE_RATE * levVal * 100).toFixed(2));
-  const summaryBucket = sig.summary_bucket || (sig.hit_10_pct_roi ? 'ROI_10_PLUS' : sig.sl_hit_before_10 ? 'LOSS' : 'PENDING');
+  const summaryBucket =
+    sig.summary_bucket ||
+    (sig.hit_10_pct_roi ? 'ROI_10_PLUS' : sig.sl_hit_before_10 ? (sig.closedBySl5Net ? 'SL_5_NET' : 'LOSS') : 'PENDING');
+  const rowStatus =
+    sig.closedByNetRoi10 || sig.closedBySl5Net || summaryBucket === 'SL_5_NET' || sig.status === 'CLOSED'
+      ? 'CLOSED'
+      : sig.stoppedOut
+      ? 'SL HIT'
+      : isClosed
+      ? 'CLOSED'
+      : 'ACTIVE';
   const row = {
     id: String(sig.id),
     symbol: String(sig.symbol || '').toUpperCase(),
     timeframe: String(sig.timeframe || '15m'),
     direction,
-    status: sig.stoppedOut ? 'SL HIT' : isClosed ? 'CLOSED' : 'ACTIVE',
+    status: rowStatus,
     date_key: getDateKeyDhaka(createdMs),
     entry_price: Number(sig.entryPrice || 0),
     sl_price: Number(sig.stopLossPrice || 0),
@@ -648,11 +660,12 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
 }
 
 function createSignalFromAnalysis(analysis, nowMs) {
-  const { symbol, pair, livePrice, direction, analysisSentiment, score, avgAtrPct, reasonBreakdown, timeframe } = analysis;
+  const { symbol, pair, livePrice, direction, analysisSentiment, score, reasonBreakdown, timeframe } = analysis;
   const isLong = direction === 'LONG';
-  const leverageNum = DEFAULT_LEVERAGE;
+  const safeLeverageNum = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(DEFAULT_LEVERAGE || 10)));
   const margin = DEFAULT_MARGIN_USD;
-  const positionSizeUsd = margin * leverageNum;
+  const safePositionSizeUsd = margin * safeLeverageNum;
+  const positionSizeUsd = safePositionSizeUsd;
 
   // Entry zone around live Binance price
   const entryLow = isLong ? livePrice * 0.9975 : livePrice * 1.0025;
@@ -662,18 +675,10 @@ function createSignalFromAnalysis(analysis, nowMs) {
     ? `${formatDynamicPrice(entryLow)} - ${formatDynamicPrice(entryHigh)}`
     : `${formatDynamicPrice(entryHigh)} - ${formatDynamicPrice(entryLow)}`;
 
-  // Volatility-aware Stoploss bounded neatly between 1.8% and 2.5%
-  const slMove = Math.min(0.025, Math.max(0.018, (avgAtrPct / 100) * 1.35));
+  // Strict -5.0% Net ROI SL (gross loss at SL = -(5.0 - fee_pct) / leverage)
+  const feePct = Number((ROUND_TRIP_FEE_RATE * safeLeverageNum * 100).toFixed(2));
+  const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
-
-  // Dynamic Leverage Cap & SL Distance Guard (prevent liquidation before SL)
-  const slDistancePct = avgEntry > 0 ? (Math.abs(avgEntry - stopLossPrice) / avgEntry) * 100 : 2.0;
-  const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : DEFAULT_LEVERAGE;
-  if (slDistancePct > 10.0 || (slDistancePct > 3.5 && DEFAULT_LEVERAGE >= 15)) {
-    return null;
-  }
-  const safeLeverageNum = Math.max(1, Math.min(leverageNum, maxSafeLeverage));
-  const safePositionSizeUsd = margin * safeLeverageNum;
 
   // Exact leverage-based +10% ROI for TP1; keep TP2..TP8 progression relative to strategy
   const tp1SpotMove = 0.10 / safeLeverageNum;
@@ -914,32 +919,50 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         nextLow = Math.min(nextLow, candleLow);
       }
 
-      if (sig.stoppedOut || sig.closedByNetRoi10) return;
+      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.closedBySl5Net) return;
 
-      // Check Stop Loss first if price hits stopLossPrice
-      const slTriggered = isLong ? candleLow <= sig.stopLossPrice : candleHigh >= sig.stopLossPrice;
-      if (slTriggered) {
-        const slRoi = computeNetRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, lev);
+      // Check strict -5% Net ROI Stop Loss (either intra-candle SL price hit or net_roi_pct <= -5.0)
+      const worstPx = isLong
+        ? Number.isFinite(candleLow) && candleLow > 0
+          ? candleLow
+          : sig.stopLossPrice
+        : Number.isFinite(candleHigh) && candleHigh > 0
+        ? candleHigh
+        : sig.stopLossPrice;
+      const worstNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, worstPx, lev);
+      const slTriggered = isLong ? worstPx <= sig.stopLossPrice : worstPx >= sig.stopLossPrice;
+      const netSlTriggered = worstNetRoi <= -STOP_LOSS_NET_ROI_PCT;
+      if (slTriggered || netSlTriggered) {
+        const slPriceRoi = computeNetRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, lev);
+        const closeNetRoi = Number(
+          (slTriggered && !netSlTriggered ? Math.min(worstNetRoi, slPriceRoi) : worstNetRoi).toFixed(2)
+        );
+        sig.closedBySl5Net = true;
         sig.stoppedOut = true;
         sig.archived = true;
         sig.frozen = true;
         sig.stoppedOutAtMs = eventTimeMs;
-        sig.status = 'SL HIT';
-        sig.roi_pct = slRoi;
-        sig.net_roi_pct = slRoi;
+        sig.status = 'CLOSED';
+        sig.live_price = netSlTriggered ? worstPx : sig.stopLossPrice;
+        sig.roi_pct = closeNetRoi;
+        sig.net_roi_pct = closeNetRoi;
         sig.fee_roi_pct = feeRoiPct;
+        sig.mae_pct = Number(Math.min(Number(sig.mae_pct || 0), closeNetRoi).toFixed(2));
         sig.sl_hit_before_10 = !sig.hit_10_pct_roi;
-        sig.summary_bucket = sig.hit_10_pct_roi ? 'ROI_10_PLUS' : 'LOSS';
+        sig.summary_bucket = sig.hit_10_pct_roi ? 'ROI_10_PLUS' : 'SL_5_NET';
         stateChanged = true;
         slHitsCount++;
+        console.log(
+          `[ACSB Worker] CLOSED AT -5% NET SL: ${sig.pair || sig.symbol} ${sig.direction} (${lev}x, net=${closeNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%) -> status='CLOSED', summary_bucket='${sig.summary_bucket}'`
+        );
 
         if (!sig.slAlertSent && !sig.slTelegramSent) {
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
           const msg = formatTelegramTpSlHtml({
             sig,
             type: 'SL',
-            hitPriceFormatted: sig.stopLossFormatted,
-            roiPct: slRoi,
+            hitPriceFormatted: netSlTriggered ? formatDynamicPrice(worstPx) : sig.stopLossFormatted,
+            roiPct: closeNetRoi,
             periodText,
             chatId
           });

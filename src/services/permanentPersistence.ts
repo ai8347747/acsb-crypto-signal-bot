@@ -408,7 +408,7 @@ export async function persistTradePortfolio(
     hit10PctRoi?: boolean;
     hit10PctAt?: string | null;
     slHitBefore10?: boolean;
-    summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS';
+    summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
     targets?: Array<{
       level: number;
       label?: string;
@@ -433,8 +433,20 @@ export async function persistTradePortfolio(
   );
   const slBefore10 = hit10
     ? false
-    : Boolean(trade.slHitBefore10 || trade.summaryBucket === 'LOSS' || trade.stoppedOut || trade.lockedStatus === 'LOSS_SL');
-  const summaryBucket: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' = hit10 ? 'ROI_10_PLUS' : slBefore10 ? 'LOSS' : 'PENDING';
+    : Boolean(
+        trade.slHitBefore10 ||
+          trade.summaryBucket === 'LOSS' ||
+          trade.summaryBucket === 'SL_5_NET' ||
+          trade.stoppedOut ||
+          trade.lockedStatus === 'LOSS_SL'
+      );
+  const summaryBucket: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' = hit10
+    ? 'ROI_10_PLUS'
+    : slBefore10
+    ? trade.summaryBucket === 'SL_5_NET'
+      ? 'SL_5_NET'
+      : 'LOSS'
+    : 'PENDING';
   const dedupSignature = `${trade.status || ''}|${trade.lockedStatus || ''}|${summaryBucket}|${trade.highestTpHit || 0}|${trade.stoppedOut ? 1 : 0}|${trade.isClosedHistory ? 1 : 0}|${outcome.bucket}|${Math.round(outcome.displayRoiPct * 10)}`;
   if (writtenTradeSignatures.get(trade.id) === dedupSignature) {
     return false;

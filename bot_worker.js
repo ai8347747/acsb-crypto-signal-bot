@@ -70,6 +70,8 @@ const SUPABASE_KEY_MODE = process.env.SUPABASE_SERVICE_ROLE_KEY
 const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const DEFAULT_LEVERAGE = Math.max(1, Number(process.env.DEFAULT_LEVERAGE || 10));
+const MAX_NEW_SIGNAL_LEVERAGE = 10;
+const STOP_LOSS_NET_ROI_PCT = 5.0;
 const LOOP_INTERVAL_MS = 15_000;
 const MAX_RUNTIME_MS = Math.max(60_000, Number(process.env.MAX_RUNTIME_MS || 5 * 60 * 60 * 1000));
 const EXCHANGE_INFO_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -320,7 +322,19 @@ function resolveLockedMilestone(trade, { currentRoi = 0, mfePct = 0, highestTpHi
   const hit_10_pct_at = hit_10_pct_roi ? existingLockAt || nowIso : null;
   const sl_hit_before_10 = hit_10_pct_roi ? false : Boolean(trade?.sl_hit_before_10 || raw.sl_hit_before_10 || slHit);
   const sl_after_10 = Boolean(hit_10_pct_roi && (trade?.sl_after_10 || raw.sl_after_10 || slHit));
-  const summary_bucket = hit_10_pct_roi ? 'ROI_10_PLUS' : sl_hit_before_10 ? 'LOSS' : 'PENDING';
+  const isSl5Net = Boolean(
+    trade?.closedBySl5Net ||
+      trade?.summary_bucket === 'SL_5_NET' ||
+      raw.summary_bucket === 'SL_5_NET' ||
+      (sl_hit_before_10 && Number(currentRoi) <= -STOP_LOSS_NET_ROI_PCT)
+  );
+  const summary_bucket = hit_10_pct_roi
+    ? 'ROI_10_PLUS'
+    : sl_hit_before_10
+    ? isSl5Net
+      ? 'SL_5_NET'
+      : 'LOSS'
+    : 'PENDING';
   return {
     hit_10_pct_roi,
     hit_10_pct_at,
@@ -362,16 +376,24 @@ function buildSignalHistoryRow(tradeDoc) {
   const highestTpHit = Number(tradeDoc.highestTpHit || 0);
   const slHit = Boolean(tradeDoc.stoppedOut || tradeDoc.sl_hit);
   const archived = Boolean(tradeDoc.archived || slHit || tradeDoc.frozen);
-  const status = normalizeLifecycleStatus(tradeDoc.status, {
-    slHit,
-    highestTpHit,
-    archived,
-    entryHit: Boolean(tradeDoc.entryHit ?? true)
-  });
+  const closedAsNetBucket = Boolean(
+    tradeDoc.closedByNetRoi10 ||
+      tradeDoc.closedBySl5Net ||
+      tradeDoc.summary_bucket === 'SL_5_NET' ||
+      (tradeDoc.status === 'CLOSED' && tradeDoc.summary_bucket === 'ROI_10_PLUS')
+  );
+  const status = closedAsNetBucket
+    ? 'CLOSED'
+    : normalizeLifecycleStatus(tradeDoc.status, {
+        slHit,
+        highestTpHit,
+        archived,
+        entryHit: Boolean(tradeDoc.entryHit ?? true)
+      });
 
   const nowIso = tradeDoc.updated_at || new Date().toISOString();
   const milestone = resolveLockedMilestone(tradeDoc, {
-    currentRoi: Number(tradeDoc.roi_pct ?? 0),
+    currentRoi: Number(tradeDoc.net_roi_pct ?? tradeDoc.roi_pct ?? 0),
     mfePct: Number(tradeDoc.mfe_pct ?? 0),
     highestTpHit,
     slHit,
@@ -456,7 +478,7 @@ function buildTradesPortfolioRow(signalRow) {
     hit_10_pct_roi: Boolean(raw.hit_10_pct_roi),
     hit_10_pct_at: raw.hit_10_pct_at || null,
     sl_hit_before_10: Boolean(raw.sl_hit_before_10),
-    summary_bucket: raw.hit_10_pct_roi ? 'ROI_10_PLUS' : raw.sl_hit_before_10 ? 'LOSS' : 'PENDING',
+    summary_bucket: raw.summary_bucket || (raw.hit_10_pct_roi ? 'ROI_10_PLUS' : raw.sl_hit_before_10 ? 'LOSS' : 'PENDING'),
     archived: signalRow.archived,
     raw_data: raw,
     created_at: signalRow.created_at,
@@ -988,15 +1010,24 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     const feeRoiPct = computeRoundTripFeeRoiPct(lev);
     const liveNetRoi = computeNetRoiPct(trade.direction, entryPrice, px, lev);
     let closedByNetRoi10 = false;
+    let closedBySl5Net = false;
+    let slCloseRoi = null;
 
-    // Check Stop Loss first
+    // Check strict -5% Net ROI Stop Loss (either live net ROI <= -5.0% or SL price reached)
     const slHit = isLong ? px <= nextSl : px >= nextSl;
-    if (slHit && !stoppedOut) {
+    const netSlHit = liveNetRoi <= -STOP_LOSS_NET_ROI_PCT;
+    if ((slHit || netSlHit) && !stoppedOut) {
+      closedBySl5Net = true;
       stoppedOut = true;
       archived = true;
-      status = 'SL HIT';
+      status = 'CLOSED';
       changed = true;
-      const slRoi = computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
+      const slPriceRoi = computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
+      const slRoi = slHit && !netSlHit ? Math.min(liveNetRoi, slPriceRoi) : liveNetRoi;
+      slCloseRoi = Number(slRoi.toFixed(2));
+      console.log(
+        `[Worker] CLOSED AT -5% NET SL: ${trade.pair || formatPair(sym)} ${trade.direction} (${lev}x, net=${slCloseRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%) -> status='CLOSED', summary_bucket='SL_5_NET'`
+      );
 
       if (!nextFlags.slAlertSent) {
         const msg = buildFollowUpTelegramMessage({
@@ -1008,10 +1039,10 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
           direction: trade.direction,
           leverageNum: lev,
           entryPrice,
-          eventPrice: nextSl,
+          eventPrice: netSlHit ? px : nextSl,
           stopLossPrice: nextSl,
           breakevenActive,
-          roiPct: slRoi,
+          roiPct: slCloseRoi,
           periodText,
           chatId,
           telegramMessageId: trade.telegramMessageId,
@@ -1035,12 +1066,12 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         timeframe: trade.timeframe || ENTRY_TIMEFRAME,
         entryPrice,
         stopLossPrice: nextSl,
-        slRoiPct: slRoi,
+        slRoiPct: slCloseRoi,
         timestamp: startedAt,
         rootCauseTag: breakevenActive ? 'STOPPED_AT_BREAKEVEN' : 'STOP_LOSS_HIT',
         diagnosticNote: breakevenActive
           ? 'Runner reversed to breakeven SL after TP1 protection.'
-          : 'Live price hit Stop Loss before completing final target.',
+          : 'Live net ROI reached -5.0% Stop Loss threshold (including fees).',
         created_at: new Date(startedAt).toISOString(),
         updated_at: new Date(startedAt).toISOString(),
         date_key: getDateKeyDhaka(startedAt),
@@ -1210,15 +1241,19 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     }
 
     // Track live fee-adjusted net ROI / MAE / MFE in memory; upsert to Supabase ONLY if changed
-    const currentRoi = stoppedOut
+    const currentRoi = slCloseRoi !== null
+      ? slCloseRoi
+      : stoppedOut
       ? computeNetRoiPct(trade.direction, entryPrice, nextSl, lev)
       : liveNetRoi;
-    const slCapRoi = computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
+    const slCapRoi = slCloseRoi !== null
+      ? slCloseRoi
+      : computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
     const prevMae = Number.isFinite(Number(trade.mae_pct)) ? Number(trade.mae_pct) : 0;
     const prevMfe = Number.isFinite(Number(trade.mfe_pct)) ? Number(trade.mfe_pct) : 0;
-    // On SL hit, freeze MAE (capped at SL ROI) and MFE immediately
+    // On SL hit, freeze MAE and MFE immediately
     const nextMae = Number(
-      (stoppedOut ? Math.max(Math.min(prevMae, slCapRoi), slCapRoi) : Math.min(prevMae, currentRoi)).toFixed(2)
+      (stoppedOut ? Math.min(prevMae, currentRoi, slCapRoi) : Math.min(prevMae, currentRoi)).toFixed(2)
     );
     const nextMfe = Number(
       (
@@ -1230,13 +1265,16 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     const maeChanged = Math.abs(nextMae - prevMae) >= 0.01;
     const mfeChanged = Math.abs(nextMfe - prevMfe) >= 0.01;
     const nowIsoEval = new Date(startedAt).toISOString();
-    const milestone = resolveLockedMilestone(trade, {
-      currentRoi,
-      mfePct: nextMfe,
-      highestTpHit,
-      slHit: stoppedOut,
-      nowIso: nowIsoEval
-    });
+    const milestone = resolveLockedMilestone(
+      { ...trade, closedBySl5Net: closedBySl5Net || trade.closedBySl5Net },
+      {
+        currentRoi,
+        mfePct: nextMfe,
+        highestTpHit,
+        slHit: stoppedOut,
+        nowIso: nowIsoEval
+      }
+    );
     if (closedByNetRoi10) {
       console.log(
         `[Worker] CLOSED AT +10% NET ROI: ${trade.pair || sym} ${trade.direction} (${lev}x, net=${currentRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%) -> status='CLOSED', summary_bucket='ROI_10_PLUS'`
@@ -1250,7 +1288,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
     if (changed || maeChanged || mfeChanged) {
       const nowIso = nowIsoEval;
-      const lifecycleStatus = closedByNetRoi10
+      const lifecycleStatus = closedByNetRoi10 || closedBySl5Net
         ? 'CLOSED'
         : normalizeLifecycleStatus(status, {
             slHit: stoppedOut,
@@ -1272,6 +1310,8 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         tp3_hit: highestTpHit >= 3,
         sl_hit: stoppedOut,
         stoppedOut,
+        closedByNetRoi10,
+        closedBySl5Net,
         roi_pct: Number(currentRoi.toFixed(2)),
         net_roi_pct: Number(currentRoi.toFixed(2)),
         fee_roi_pct: feeRoiPct,
@@ -1281,7 +1321,11 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         hit_10_pct_at: closedByNetRoi10 ? (milestone.hit_10_pct_at || nowIso) : milestone.hit_10_pct_at,
         sl_hit_before_10: closedByNetRoi10 ? false : milestone.sl_hit_before_10,
         sl_after_10: milestone.sl_after_10,
-        summary_bucket: closedByNetRoi10 ? 'ROI_10_PLUS' : milestone.summary_bucket,
+        summary_bucket: closedByNetRoi10
+          ? 'ROI_10_PLUS'
+          : closedBySl5Net && !milestone.hit_10_pct_roi
+          ? 'SL_5_NET'
+          : milestone.summary_bucket,
         frozen: Boolean(stoppedOut || archived),
         status: lifecycleStatus,
         status_label: lifecycleStatus,
@@ -1372,7 +1416,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
           btc_candles_primary: btcRef,
           agg_trades: [],
           orderbook,
-          leverage: DEFAULT_LEVERAGE,
+          leverage: Math.min(MAX_NEW_SIGNAL_LEVERAGE, DEFAULT_LEVERAGE),
           ts: startedAt
         },
         8000
@@ -1585,9 +1629,13 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      const leverageNum = Math.min(DEFAULT_LEVERAGE, maxSafeLeverage);
+      const leverageNum = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, DEFAULT_LEVERAGE, maxSafeLeverage));
       const entryPrice = rawEntry;
-      const stopLossPrice = rawSl;
+      // Enforce exact -5.0% Net ROI SL (gross loss at SL = -(5.0 - fee_pct) / leverage)
+      const feePct = computeRoundTripFeeRoiPct(leverageNum);
+      const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / leverageNum;
+      const stopLossPrice =
+        direction === 'LONG' ? entryPrice * (1 - slMove) : entryPrice * (1 + slMove);
       const tp1SpotMove = 0.10 / leverageNum;
       const tp1 =
         direction === 'LONG'

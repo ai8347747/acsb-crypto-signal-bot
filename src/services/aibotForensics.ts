@@ -932,6 +932,7 @@ function normalizeRow(row: Record<string, any>, fallbackSnapshot?: Record<string
   const rawSlHit = Boolean(
     raw.sl_hit_before_10 === true ||
       summaryBucketRaw === 'LOSS' ||
+      summaryBucketRaw === 'SL_5_NET' ||
       status === 'SL HIT' ||
       status === 'STOPPED OUT' ||
       raw.sl_hit === true ||
@@ -942,7 +943,9 @@ function normalizeRow(row: Record<string, any>, fallbackSnapshot?: Record<string
   const summaryBucket: SummaryBucket | '' = hit10PctRoi
     ? 'ROI_10_PLUS'
     : slHitBefore10
-    ? 'LOSS'
+    ? summaryBucketRaw === 'SL_5_NET'
+      ? 'SL_5_NET'
+      : 'LOSS'
     : summaryBucketRaw === 'PENDING'
     ? 'PENDING'
     : '';
@@ -2045,7 +2048,7 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
   const dateOnlyPool = allowedDateKeys ? allTrades.filter((t) => allowedDateKeys.has(t.dateKey)) : allTrades;
   const win10Trades = filteredPool.filter((t) => t.hit10PctRoi);
   const slLossTrades = filteredPool
-    .filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS'))
+    .filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET'))
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
   const pendingTrades = filteredPool.filter((t) => !t.hit10PctRoi && !t.slHitBefore10);
   const closedTrades = filteredPool.filter((t) => t.archived);
@@ -2072,7 +2075,7 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
   // Analyst breakdowns
   const leverageBreakdown = buildLeverageBreakdown(filteredPool.length > 0 ? filteredPool : dateOnlyPool);
   const allWinsPool = dateOnlyPool.filter((t) => t.hit10PctRoi);
-  const allLossesPool = dateOnlyPool.filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS'));
+  const allLossesPool = dateOnlyPool.filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET'));
   const indicatorAnalysis = buildIndicatorAnalysisSummary(
     allWinsPool.length > 0 || allLossesPool.length > 0 ? allWinsPool : allTrades.filter((t) => t.hit10PctRoi),
     allWinsPool.length > 0 || allLossesPool.length > 0 ? allLossesPool : allTrades.filter((t) => !t.hit10PctRoi && t.slHitBefore10)
