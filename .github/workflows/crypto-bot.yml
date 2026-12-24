@@ -36,13 +36,35 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund --omit=dev --legacy-peer-deps
 
+      - name: Preflight runtime & secret check
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
+        run: |
+          echo "Node: $(node -v) | Python: $(python3 --version)"
+          echo "HAS_SUPABASE_URL=$([ -n "$SUPABASE_URL" ] && echo true || echo false)"
+          echo "HAS_SUPABASE_SERVICE_ROLE_KEY=$([ -n "$SUPABASE_SERVICE_ROLE_KEY" ] && echo true || echo false)"
+          echo "HAS_SUPABASE_ANON_KEY=$([ -n "$SUPABASE_ANON_KEY" ] && echo true || echo false)"
+          echo "HAS_TELEGRAM_BOT_TOKEN=$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo true || echo false)"
+          echo "HAS_TELEGRAM_CHAT_ID=$([ -n "$TELEGRAM_CHAT_ID" ] && echo true || echo false)"
+          echo "APP_BASE_URL=$APP_BASE_URL"
+          node --check bot_worker.js
+          node --check scripts/bot-worker.js
+          python3 -m py_compile super_ten_engine.py obi_engine.py
+
       - name: Run continuous ACSB full-market worker (5h cycle, 15s pause)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
+          MAX_ACTIVE_TRADES: '50'
           SCAN_SYMBOLS: 'ALL'
           SCAN_TIMEFRAME: '15m'
           MAX_RUNTIME_MS: '18000000'
@@ -54,7 +76,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ ! -f data/signals-state.json ]; then
-            echo "data/signals-state.json not found — skipping commit"
+            echo "data/signals-state.json not found — skipping commit (Supabase signals_history is source of truth)"
             exit 0
           fi
           git add data/signals-state.json
@@ -64,5 +86,9 @@ jobs:
           fi
           git commit -m "chore(bot): update signals state [skip ci]"
           BRANCH="${GITHUB_REF_NAME:-main}"
-          git pull --rebase --autostash origin "$BRANCH"
-          git push origin "HEAD:$BRANCH"
+          if git pull --rebase --autostash origin "$BRANCH"; then
+            git push origin "HEAD:$BRANCH" || echo "::warning::Skipped push to $BRANCH after rebase race; Supabase remains synced."
+          else
+            git rebase --abort 2>/dev/null || true
+            echo "::warning::Rebase failed for $BRANCH; Supabase signals_history remains synced."
+          fi

@@ -55,8 +55,18 @@ try {
   // .env is optional (GitHub Actions injects Secrets directly into process.env)
 }
 
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim();
-const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+const SUPABASE_SERVICE_ROLE_KEY = (
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  ''
+).trim();
+const SUPABASE_KEY_MODE = process.env.SUPABASE_SERVICE_ROLE_KEY
+  ? 'SERVICE_ROLE'
+  : process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
+  ? 'ANON_KEY'
+  : 'MISSING';
 const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const DEFAULT_LEVERAGE = Math.max(1, Number(process.env.DEFAULT_LEVERAGE || 10));
@@ -278,14 +288,14 @@ function normalizeLifecycleStatus(val, { slHit = false, highestTpHit = 0, archiv
 
 function initSupabaseClient() {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-    console.warn('[Worker] SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY not set — running in local JSONL fallback mode.');
+    console.warn('[Worker] SUPABASE_URL or Supabase key not set (checked SUPABASE_SERVICE_ROLE_KEY / SUPABASE_ANON_KEY) — running in local JSONL fallback mode.');
     return null;
   }
   try {
     const client = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false }
     });
-    console.log(`[Worker] Supabase client initialized (${SUPABASE_URL}).`);
+    console.log(`[Worker] Supabase client initialized (${SUPABASE_URL} | key=${SUPABASE_KEY_MODE}).`);
     return client;
   } catch (err) {
     console.warn('[Worker] Supabase init failed:', err?.message || err);
@@ -648,7 +658,6 @@ async function hasRecentOrActiveSupabaseSignal(supabase, symbol, timeframe, dire
 
 async function hydrateStateFromSupabase(supabase) {
   if (stateHydrated || !supabase) return;
-  stateHydrated = true;
   try {
     const cutoffIso = new Date(Date.now() - SIGNAL_COOLDOWN_MS).toISOString();
     const [activeRes, recentRes] = await Promise.all([
@@ -667,9 +676,10 @@ async function hydrateStateFromSupabase(supabase) {
     ]);
 
     if (activeRes.error) {
-      console.warn('[Worker] Supabase hydrate active trades error:', activeRes.error.message);
+      console.warn('[Worker] Supabase hydrate active trades error (will retry next cycle):', activeRes.error.message);
       return;
     }
+    stateHydrated = true;
 
     const hydrated = [];
     for (const row of activeRes.data || []) {
