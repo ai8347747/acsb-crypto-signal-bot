@@ -69,9 +69,16 @@ const SUPABASE_KEY_MODE = process.env.SUPABASE_SERVICE_ROLE_KEY
   : 'MISSING';
 const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
-const DEFAULT_LEVERAGE = Math.max(1, Number(process.env.DEFAULT_LEVERAGE || 10));
-const MAX_NEW_SIGNAL_LEVERAGE = 10;
+const MAX_NEW_SIGNAL_LEVERAGE = 5;
+const DEFAULT_LEVERAGE = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(process.env.DEFAULT_LEVERAGE || 5)));
 const STOP_LOSS_NET_ROI_PCT = 5.0;
+const MIN_SIGNAL_SCORE_PCT = 78;
+const MIN_ADX_TREND = 19;
+const MIN_VOLUME_RATIO = 1.0;
+const MAX_ATR14_PCT_FOR_5X = 1.35;
+const MIN_ATR14_PCT_FOR_5X = 0.15;
+const MAX_VWAP_Z_SCORE = 1.35;
+const MAX_ST_DIST_ATR = 2.2;
 const LOOP_INTERVAL_MS = 15_000;
 const MAX_RUNTIME_MS = Math.max(60_000, Number(process.env.MAX_RUNTIME_MS || 5 * 60 * 60 * 1000));
 const EXCHANGE_INFO_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -525,7 +532,7 @@ function hydrateTradeFromRow(row) {
     stopLossPrice: Number(row.sl_price || 0),
     stopLossFormatted: raw.stopLossFormatted || formatPrice(row.sl_price),
     originalStopLossPrice: Number(raw.originalStopLossPrice || row.sl_price || 0),
-    breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
+    breakevenActive: false,
     targets: builtTargets,
     highestTpHit,
     stoppedOut: slHit,
@@ -984,7 +991,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     if (entryPrice <= 0 || stopLossPrice <= 0 || targets.length === 0) continue;
 
     let highestTpHit = Number(trade.highestTpHit || 0);
-    let breakevenActive = Boolean(trade.breakevenActive);
+    const breakevenActive = false;
     let nextSl = stopLossPrice;
     let stoppedOut = Boolean(trade.stoppedOut);
     let status = trade.raw_status || trade.status || 'MONITORING';
@@ -1068,10 +1075,8 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         stopLossPrice: nextSl,
         slRoiPct: slCloseRoi,
         timestamp: startedAt,
-        rootCauseTag: breakevenActive ? 'STOPPED_AT_BREAKEVEN' : 'STOP_LOSS_HIT',
-        diagnosticNote: breakevenActive
-          ? 'Runner reversed to breakeven SL after TP1 protection.'
-          : 'Live net ROI reached -5.0% Stop Loss threshold (including fees).',
+        rootCauseTag: 'STOP_LOSS_HIT',
+        diagnosticNote: 'Live net ROI reached -5.0% Stop Loss threshold (including fees).',
         created_at: new Date(startedAt).toISOString(),
         updated_at: new Date(startedAt).toISOString(),
         date_key: getDateKeyDhaka(startedAt),
@@ -1156,16 +1161,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         status = highestTpHit >= 2 ? 'TP2 HIT' : 'TP1 HIT';
         changed = true;
 
-        let movedToBe = false;
-        if (Number(tp.level) === 1 && !breakevenActive) {
-          const shouldBe = isLong ? nextSl < entryPrice : nextSl > entryPrice;
-          if (shouldBe) {
-            nextSl = entryPrice;
-            breakevenActive = true;
-            movedToBe = true;
-          }
-        }
-
         const isFinalTp = Number(tp.level) >= targets.length;
         if (isFinalTp) {
           archived = true;
@@ -1189,7 +1184,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
             entryPrice,
             eventPrice: targetPrice,
             stopLossPrice: nextSl,
-            breakevenActive,
+            breakevenActive: false,
             roiPct: tpNetRoi,
             periodText,
             chatId,
@@ -1204,32 +1199,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
             if (Number(tp.level) === 1) nextFlags.tp1AlertSent = true;
             if (Number(tp.level) === 2) nextFlags.tp2AlertSent = true;
           }
-        }
-
-        if (movedToBe && !nextFlags.beAlertSent) {
-          const beMsg = buildFollowUpTelegramMessage({
-            signalId: trade.id || trade.doc_id,
-            signalCode: trade.signalCode,
-            eventType: 'BE',
-            pair: trade.pair || formatPair(sym),
-            timeframe: trade.timeframe || ENTRY_TIMEFRAME,
-            direction: trade.direction,
-            leverageNum: lev,
-            entryPrice,
-            eventPrice: entryPrice,
-            stopLossPrice: entryPrice,
-            breakevenActive: true,
-            roiPct: 0,
-            periodText,
-            chatId,
-            telegramMessageId: trade.telegramMessageId,
-            tab: 'signals'
-          });
-          const beRes = await sendTelegram(beMsg.html, {
-            reply_markup: beMsg.reply_markup,
-            reply_to_message_id: beMsg.reply_to_message_id
-          });
-          if (beRes.ok || beRes.skipped) nextFlags.beAlertSent = true;
         }
 
         try {
@@ -1354,10 +1323,25 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
   // Prune archived/frozen trades from active in-memory array after persisting final closed state
   inMemoryActiveTrades = activeTrades.filter((t) => !t.archived && !t.frozen && !t.stoppedOut);
 
+  // Precompute BTC 1-bar & 4-bar momentum to symmetrically guard altcoin SHORTs against BTC pumps
+  let btc1BarPct = 0;
+  let btc4BarPct = 0;
+  if (Array.isArray(btcCandles) && btcCandles.length >= 6) {
+    const btcCurr = Number(btcCandles[btcCandles.length - 1]?.close || 0);
+    const btcPrev1 = Number(btcCandles[btcCandles.length - 2]?.close || 0);
+    const btcPrev4 = Number(btcCandles[btcCandles.length - 5]?.close || 0);
+    if (btcPrev1 > 0 && btcCurr > 0) btc1BarPct = ((btcCurr - btcPrev1) / btcPrev1) * 100;
+    if (btcPrev4 > 0 && btcCurr > 0) btc4BarPct = ((btcCurr - btcPrev4) / btcPrev4) * 100;
+  }
+
   // 4. Evaluate ALL symbols in small rate-limit-safe batches via super_ten_engine.py
   const cooldownUpdates = {};
   const rejectCounts = {
+    HTF: 0,
     ADX: 0,
+    Vol: 0,
+    RSI: 0,
+    ATR: 0,
     Confluence: 0,
     Agree: 0,
     Veto: 0,
@@ -1516,7 +1500,8 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         Number(superTen.master.agree_short || 0)
       );
       const adxInd = superTen.indicators?.tr_adx;
-      const isAdxChop = adxInd?.regime_gate === 'CHOP_MASK' || (Number.isFinite(Number(adxInd?.adx)) && Number(adxInd.adx) < 20);
+      const adxVal = Number(adxInd?.adx ?? 0);
+      const isAdxChop = adxInd?.regime_gate === 'CHOP_MASK' || (Number.isFinite(adxVal) && adxVal < MIN_ADX_TREND);
       if (isAdxChop) {
         adxChopTotal += 1;
       }
@@ -1554,18 +1539,121 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      // Dynamic Leverage Cap & SL Distance Guard (Risk Safety)
-      const slDistancePct = Math.abs((rawSl - rawEntry) / rawEntry) * 100;
-      const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : 1;
-      if (!Number.isFinite(slDistancePct) || slDistancePct <= 0 || slDistancePct > 10.0 || (slDistancePct > 3.5 && DEFAULT_LEVERAGE >= 15)) {
-        rejectCounts.SL += 1;
+      // Mandatory HTF (1h) Trend Alignment + 4h Non-Conflict
+      const tf1hTrend = String(superTen.indicators?.smc_mtf_align?.tf_1h?.trend || 'NEUTRAL').toUpperCase();
+      const tf4hTrend = String(superTen.indicators?.smc_mtf_align?.tf_4h?.trend || 'NEUTRAL').toUpperCase();
+      const htfAligned =
+        (direction === 'LONG' && tf1hTrend === 'BULLISH' && tf4hTrend !== 'BEARISH') ||
+        (direction === 'SHORT' && tf1hTrend === 'BEARISH' && tf4hTrend !== 'BULLISH');
+      if (!htfAligned) {
+        rejectCounts.HTF += 1;
         console.log(
-          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: SL distance ${slDistancePct.toFixed(2)}% exceeds safe limit for ${DEFAULT_LEVERAGE}x.`
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: HTF mismatch (1h=${tf1hTrend}, 4h=${tf4hTrend}).`
         );
         return;
       }
 
-      // Safety filter: reject signal if 4 or more indicators warn against the entry direction
+      // Symmetric BTC Pump Guard (blocks altcoin SHORT fades while BTC surges)
+      if (symbol !== 'BTCUSDT' && direction === 'SHORT' && (btc1BarPct >= 0.7 || btc4BarPct >= 1.4)) {
+        rejectCounts.Veto += 1;
+        vetoCounts.BTC += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} SHORT: BTC Pump Guard active (1b=${btc1BarPct.toFixed(2)}%, 4b=${btc4BarPct.toFixed(2)}%).`
+        );
+        return;
+      }
+
+      // ADX >= 19 + Directional DI confirmation so flat/choppy or counter-DI coins are skipped
+      const plusDiVal = Number(adxInd?.plus_di ?? 0);
+      const minusDiVal = Number(adxInd?.minus_di ?? 0);
+      const diAligned = direction === 'LONG' ? plusDiVal > minusDiVal : minusDiVal > plusDiVal;
+      if (!Number.isFinite(adxVal) || adxVal < MIN_ADX_TREND || !diAligned) {
+        rejectCounts.ADX += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: ADX=${Number.isFinite(adxVal) ? adxVal.toFixed(1) : '0.0'} (+DI=${plusDiVal.toFixed(1)}/-DI=${minusDiVal.toFixed(1)}).`
+        );
+        return;
+      }
+
+      // Volume Confirmation (>= 1.0x 20-bar average) to skip dead/low-liquidity fakeouts
+      let volRatio15m = 1.0;
+      if (candlesPrimary.length >= 22) {
+        const prev20Vols = candlesPrimary.slice(-21, -1).map((c) => Number(c.volume || 0));
+        const avgPrev20Vol = prev20Vols.reduce((a, b) => a + b, 0) / prev20Vols.length;
+        const recentMaxVol = Math.max(
+          Number(candlesPrimary[candlesPrimary.length - 1]?.volume || 0),
+          Number(candlesPrimary[candlesPrimary.length - 2]?.volume || 0)
+        );
+        volRatio15m = avgPrev20Vol > 0 ? recentMaxVol / avgPrev20Vol : 0;
+      }
+      if (!Number.isFinite(volRatio15m) || volRatio15m < MIN_VOLUME_RATIO) {
+        rejectCounts.Vol += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Low volume ratio ${volRatio15m.toFixed(2)}x < ${MIN_VOLUME_RATIO}x.`
+        );
+        return;
+      }
+
+      // Avoid chasing exhausted RSI extremes & anti-divergence check
+      const rsiInd = superTen.indicators?.osc_rsi_14;
+      const rsiVal = Number(rsiInd?.rsi ?? 50);
+      const rsiDiv = String(rsiInd?.divergence || 'NONE').toUpperCase();
+      const rsiSafe =
+        (direction === 'LONG' && rsiVal >= 42 && rsiVal <= 63 && rsiDiv !== 'REGULAR_BEAR_DIV') ||
+        (direction === 'SHORT' && rsiVal >= 37 && rsiVal <= 58 && rsiDiv !== 'REGULAR_BULL_DIV');
+      if (!rsiSafe) {
+        rejectCounts.RSI += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Exhausted/divergent RSI (${rsiVal.toFixed(1)}, div=${rsiDiv}).`
+        );
+        return;
+      }
+
+      // Prevent chasing late VWAP / Supertrend extensions
+      const vwapZ = Math.abs(Number(superTen.indicators?.of_session_vwap?.z_score ?? 0));
+      const stDistAtr = Math.abs(Number(superTen.indicators?.tr_supertrend?.distance_in_atr ?? 0));
+      if (vwapZ > MAX_VWAP_Z_SCORE || stDistAtr > MAX_ST_DIST_ATR) {
+        rejectCounts.Veto += 1;
+        if (vwapZ > MAX_VWAP_Z_SCORE) vetoCounts.VWAP += 1;
+        if (stDistAtr > MAX_ST_DIST_ATR) vetoCounts.ATR += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Extended entry (|VWAP Z|=${vwapZ.toFixed(2)}, ST_ATR=${stDistAtr.toFixed(2)}).`
+        );
+        return;
+      }
+
+      // Volatility Cushion Check for 5x SL (~0.90% room): reject hyper-noisy (>1.35% 15m ATR) or dead (<0.15% ATR) pairs
+      const atr14Val = Number(superTen.risk?.atr14 ?? 0);
+      const atr14Pct = rawEntry > 0 && atr14Val > 0 ? (atr14Val / rawEntry) * 100 : 0.6;
+      if (atr14Pct > MAX_ATR14_PCT_FOR_5X || atr14Pct < MIN_ATR14_PCT_FOR_5X) {
+        rejectCounts.ATR += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: 15m ATR ${atr14Pct.toFixed(2)}% outside [${MIN_ATR14_PCT_FOR_5X}%, ${MAX_ATR14_PCT_FOR_5X}%] 5x SL cushion.`
+        );
+        return;
+      }
+
+      // Minimum Confluence Score >= 78 for higher win-rate while maintaining healthy signal volume
+      if (absScorePct < MIN_SIGNAL_SCORE_PCT) {
+        rejectCounts.Confluence += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Score ${absScorePct.toFixed(1)}% < ${MIN_SIGNAL_SCORE_PCT}%.`
+        );
+        return;
+      }
+
+      // Dynamic Leverage Cap & SL Distance Guard (Risk Safety)
+      const slDistancePct = Math.abs((rawSl - rawEntry) / rawEntry) * 100;
+      const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : 1;
+      if (!Number.isFinite(slDistancePct) || slDistancePct <= 0 || slDistancePct > 10.0) {
+        rejectCounts.SL += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: SL distance ${slDistancePct.toFixed(2)}% exceeds safe limit.`
+        );
+        return;
+      }
+
+      // Safety filter: reject signal if 3 or more indicators warn against the entry direction
       const opposingDirCount =
         direction === 'LONG'
           ? Number(superTen.master.agree_short || 0)
@@ -1579,7 +1667,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         if (direction === 'SHORT' && mtfInd?.blocks_short) opposingGuardCount += 1;
       }
       const totalOpposingCount = opposingDirCount + opposingGuardCount;
-      if (totalOpposingCount >= 4) {
+      if (totalOpposingCount >= 3) {
         rejectCounts.Opp += 1;
         console.log(
           `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: ${totalOpposingCount} indicators warn against entry.`
@@ -1843,7 +1931,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     `[Worker] Scan complete in ${Date.now() - startedAt}ms | Evaluated=${snapshotsRecorded}/${symbols.length} | UpdatedTrades=${updatedTrades} | NewSignals=${newSignalsEmitted}`
   );
   console.log(
-    `[Worker] Rejected: ADX=${rejectCounts.ADX}(chop=${adxChopTotal}), Confluence=${rejectCounts.Confluence}, Agree=${rejectCounts.Agree}, Veto=${rejectCounts.Veto}, RR=${rejectCounts.RR}, SL=${rejectCounts.SL}, Opp=${rejectCounts.Opp}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, SaveErr=${rejectCounts.SaveErr}, NoData=${rejectCounts.NoData} | Best=${bestCandidate.symbol} ${bestCandidate.score.toFixed(1)}% (${bestCandidate.status})`
+    `[Worker] Rejected: HTF=${rejectCounts.HTF}, ADX=${rejectCounts.ADX}(chop=${adxChopTotal}), Vol=${rejectCounts.Vol}, RSI=${rejectCounts.RSI}, ATR=${rejectCounts.ATR}, Confluence=${rejectCounts.Confluence}, Agree=${rejectCounts.Agree}, Veto=${rejectCounts.Veto}, RR=${rejectCounts.RR}, SL=${rejectCounts.SL}, Opp=${rejectCounts.Opp}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, SaveErr=${rejectCounts.SaveErr}, NoData=${rejectCounts.NoData} | Best=${bestCandidate.symbol} ${bestCandidate.score.toFixed(1)}% (${bestCandidate.status})`
   );
   console.log(
     `[Worker] Vetoed: VWAP=${vetoCounts.VWAP}, ATR=${vetoCounts.ATR}, Vol=${vetoCounts.Vol}, RSI=${vetoCounts.RSI}, EMA=${vetoCounts.EMA}, MTF=${vetoCounts.MTF}, BTC=${vetoCounts.BTC}, Opp=${vetoCounts.Opp}, SL=${vetoCounts.SL}`

@@ -12,7 +12,6 @@ import {
   Key,
   Loader2,
   AlertCircle,
-  LogIn,
   History,
   Database,
   Download,
@@ -137,7 +136,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
     setLoggingOut(true);
     try {
       await logout();
-      setCurrentScreen('login');
+      setCurrentScreen('home');
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to log out. Please try again.');
     } finally {
@@ -331,7 +330,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
         })}
       </div>
 
-      {user ? (
+      {user && (
         <button
           type="button"
           onClick={handleLogout}
@@ -349,15 +348,6 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
               <span>Logout</span>
             </>
           )}
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="w-full py-4 bg-blue-600/15 border border-blue-500/30 text-blue-400 font-bold rounded-2xl flex items-center justify-center gap-2 cursor-pointer hover:bg-blue-600/25 transition-all"
-        >
-          <LogIn className="w-4 h-4" />
-          <span>Sign In / Switch Account</span>
         </button>
       )}
     </div>

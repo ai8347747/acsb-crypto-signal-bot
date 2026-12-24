@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ScreenType, CryptoSignal } from './types';
-import { SplashScreen } from './components/SplashScreen';
-import { LoginScreen, RegisterScreen, ForgotPasswordScreen, OtpVerificationScreen } from './components/AuthScreens';
 import { HomeDashboard } from './components/HomeDashboard';
 import { SignalsScreen } from './components/SignalsScreen';
 import { SignalDetailsScreen } from './components/SignalDetailsScreen';
@@ -24,7 +22,7 @@ import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider, useSignalSync, SyncedSignalItem } from './context/SignalSyncContext';
 import { AppDataProvider, useAppData } from './context/AppDataContext';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AlertCircle, X, RefreshCw } from 'lucide-react';
 
@@ -67,7 +65,6 @@ function cleanUrlSearchParams(): void {
 }
 
 function AppContent() {
-  const { user, authLoading } = useAuth();
   const {
     syncedSignals,
     closedSignals,
@@ -87,9 +84,9 @@ function AppContent() {
       if (signalIdParam) return VALID_TAB_SCREENS[tabParam] || 'signals';
       if (tabParam && VALID_TAB_SCREENS[tabParam]) return VALID_TAB_SCREENS[tabParam];
     } catch {
-      // Fallback to splash
+      // Fallback to live home dashboard
     }
-    return 'splash';
+    return 'home';
   });
 
   const showReconnectingPill = Boolean(
@@ -190,10 +187,10 @@ function AppContent() {
   }, [pendingDeepLink, syncedSignals, closedSignals, isSyncingGitHub, firestoreReady, lastGitHubSyncAt, deepLinkWaitTimedOut, setPortfolioFilter, showToast]);
 
   useEffect(() => {
-    if (!authLoading && user && AUTH_SCREENS.includes(currentScreen)) {
+    if (AUTH_SCREENS.includes(currentScreen)) {
       setCurrentScreen('home');
     }
-  }, [authLoading, user, currentScreen]);
+  }, [currentScreen]);
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -250,12 +247,7 @@ function AppContent() {
 
       {/* Mobile container wrapper for stunning mobile UX simulation */}
       <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
-        {currentScreen === 'splash' && <SplashScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'login' && <LoginScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'register' && <RegisterScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'forgot' && <ForgotPasswordScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'otp' && <OtpVerificationScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'home' && (
+        {(currentScreen === 'home' || AUTH_SCREENS.includes(currentScreen)) && (
           <HomeDashboard
             setCurrentScreen={setCurrentScreen}
             setSelectedSignal={setSelectedSignal}

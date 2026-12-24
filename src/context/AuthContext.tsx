@@ -32,7 +32,7 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
-  const [isGuest, setIsGuest] = useState<boolean>(false);
+  const [isGuest, setIsGuest] = useState<boolean>(true);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
@@ -42,6 +42,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
           void requestNotificationPermissionAndRegisterFcm();
         }
+      } else {
+        setIsGuest(true);
       }
       setAuthLoading(false);
     });
@@ -105,7 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await signOut(auth);
       }
       setUser(null);
-      setIsGuest(false);
+      setIsGuest(true);
     } catch (err) {
       throw new Error(formatFirebaseAuthError(err));
     }

@@ -71,9 +71,13 @@ const TOP_USDT_PAIRS = [
   'UNIUSDT'
 ];
 
-const STRICT_SCORE_THRESHOLD = 80;
-const DEFAULT_LEVERAGE = 20;
-const MAX_NEW_SIGNAL_LEVERAGE = 10;
+const STRICT_SCORE_THRESHOLD = 78;
+const MIN_ADX_TREND = 19;
+const MIN_VOLUME_RATIO = 1.0;
+const MIN_ATR14_PCT_FOR_5X = 0.15;
+const MAX_ATR14_PCT_FOR_5X = 1.35;
+const DEFAULT_LEVERAGE = 5;
+const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const STOP_LOSS_NET_ROI_PCT = 5.0;
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
@@ -479,9 +483,63 @@ function calcAtr(candles, period = 14) {
   return recent.reduce((acc, v) => acc + v, 0) / recent.length;
 }
 
+function calcAdxDetails(candles, period = 14) {
+  if (!Array.isArray(candles) || candles.length < period + 2) {
+    return { adx: 0, plusDi: 0, minusDi: 0 };
+  }
+  const trs = [candles[0].high - candles[0].low];
+  const plusDm = [0];
+  const minusDm = [0];
+  for (let i = 1; i < candles.length; i++) {
+    const curr = candles[i];
+    const prev = candles[i - 1];
+    trs.push(
+      Math.max(
+        curr.high - curr.low,
+        Math.abs(curr.high - prev.close),
+        Math.abs(curr.low - prev.close)
+      )
+    );
+    const up = curr.high - prev.high;
+    const dn = prev.low - curr.low;
+    plusDm.push(up > dn && up > 0 ? up : 0);
+    minusDm.push(dn > up && dn > 0 ? dn : 0);
+  }
+
+  let smTr = trs.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  let smP = plusDm.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  let smM = minusDm.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  const dxList = [];
+  let lastPlusDi = 0;
+  let lastMinusDi = 0;
+  for (let i = period + 1; i < candles.length; i++) {
+    smTr = smTr - smTr / period + trs[i];
+    smP = smP - smP / period + plusDm[i];
+    smM = smM - smM / period + minusDm[i];
+    lastPlusDi = 100 * (smP / (smTr + 1e-12));
+    lastMinusDi = 100 * (smM / (smTr + 1e-12));
+    const dx = 100 * (Math.abs(lastPlusDi - lastMinusDi) / (lastPlusDi + lastMinusDi + 1e-12));
+    dxList.push(dx);
+  }
+  if (!dxList.length) return { adx: 0, plusDi: 0, minusDi: 0 };
+  let avgDx = dxList[0];
+  for (let i = 0; i < dxList.length; i++) {
+    avgDx = i < period ? (avgDx * i + dxList[i]) / (i + 1) : (avgDx * (period - 1) + dxList[i]) / period;
+  }
+  return {
+    adx: Number.isFinite(avgDx) ? avgDx : 0,
+    plusDi: Number.isFinite(lastPlusDi) ? lastPlusDi : 0,
+    minusDi: Number.isFinite(lastMinusDi) ? lastMinusDi : 0
+  };
+}
+
+function calcAdx(candles, period = 14) {
+  return calcAdxDetails(candles, period).adx;
+}
+
 function analyzeSingleTimeframe(candles) {
   if (!candles || candles.length < 55) {
-    return { bias: 0, atrPct: 1.5, reasons: [] };
+    return { bias: 0, rsi: 50, atrPct: 1.5, volumeSpike: 1, takerBuyRatio: 0.5, reasons: [] };
   }
 
   const closes = candles.map((c) => c.close);
@@ -578,7 +636,7 @@ function analyzeSingleTimeframe(candles) {
   }
 
   const clamped = Math.max(-100, Math.min(100, bias));
-  return { bias: clamped, atrPct, volumeSpike, takerBuyRatio, reasons };
+  return { bias: clamped, rsi, atrPct, volumeSpike, takerBuyRatio, reasons };
 }
 
 function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
@@ -619,7 +677,7 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   // 5. Minimum 1:2 Risk-to-Reward (R:R) ratio guaranteed by ATR stop-loss buffer
   confluenceConditionsMet++;
 
-  // Safety Filter: Reject signal if 4 or more indicators warn against the entry direction
+  // Safety Filter: Reject signal if 3 or more indicators warn against the entry direction
   const isLongDir = direction === 'LONG';
   const opposingWarnings = [];
   if (isLongDir ? tf15m.bias < 0 : tf15m.bias > 0) opposingWarnings.push('15m Bias');
@@ -627,18 +685,36 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   if (isLongDir ? tf4h.bias < 0 : tf4h.bias > 0) opposingWarnings.push('4H Bias');
   if (isLongDir ? tf15m.takerBuyRatio < 0.46 : tf15m.takerBuyRatio > 0.54) opposingWarnings.push('15m Flow');
   if (isLongDir ? tf1h.takerBuyRatio < 0.46 : tf1h.takerBuyRatio > 0.54) opposingWarnings.push('1H Flow');
-  const opposingBlocked = opposingWarnings.length >= 4;
+  const opposingBlocked = opposingWarnings.length >= 3;
+
+  const adxInfo15m = calcAdxDetails(k15m, 14);
+  const adx15m = adxInfo15m.adx;
+  const closes1h = Array.isArray(k1h) ? k1h.map((c) => c.close) : [];
+  const e21_1h = closes1h.length >= 21 ? calcEmaSeries(closes1h, 21).at(-1) : 0;
+  const e50_1h = closes1h.length >= 50 ? calcEmaSeries(closes1h, 50).at(-1) : 0;
+  const last1h = closes1h.length > 0 ? closes1h[closes1h.length - 1] : 0;
+  const htf1hBullish = closes1h.length >= 50 && e21_1h > e50_1h && last1h > e50_1h && tf1h.bias > 0;
+  const htf1hBearish = closes1h.length >= 50 && e21_1h < e50_1h && last1h < e50_1h && tf1h.bias < 0;
+  const htf1hTrend = htf1hBullish ? 'BULLISH' : htf1hBearish ? 'BEARISH' : 'MIXED';
+
+  const closes4h = Array.isArray(k4h) ? k4h.map((c) => c.close) : [];
+  const e21_4h = closes4h.length >= 21 ? calcEmaSeries(closes4h, 21).at(-1) : 0;
+  const e50_4h = closes4h.length >= 50 ? calcEmaSeries(closes4h, 50).at(-1) : 0;
+  const last4h = closes4h.length > 0 ? closes4h[closes4h.length - 1] : 0;
+  const htf4hBullish = closes4h.length >= 50 && e21_4h > e50_4h && last4h > e50_4h && tf4h.bias > 0;
+  const htf4hBearish = closes4h.length >= 50 && e21_4h < e50_4h && last4h < e50_4h && tf4h.bias < 0;
+  const htf4hTrend = htf4hBullish ? 'BULLISH' : htf4hBearish ? 'BEARISH' : 'MIXED';
 
   const isVerifiedInstitutional = !opposingBlocked && confluenceConditionsMet >= 4;
   const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
   const score = isVerifiedInstitutional
-    ? Math.max(80, Math.min(99, Math.round(rawScore * 1.15)))
-    : Math.max(0, Math.min(78, rawScore));
+    ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(99, Math.round(rawScore * 1.15)))
+    : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore));
 
   const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
   const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
   if (opposingBlocked) {
-    combinedReasons.unshift(`Opposing Indicators Veto (${opposingWarnings.length}/4+)`);
+    combinedReasons.unshift(`Opposing Indicators Veto (${opposingWarnings.length}/3+)`);
   } else if (isVerifiedInstitutional) {
     combinedReasons.unshift(`Institutional Confluence (${confluenceConditionsMet}/5 Met)`);
   }
@@ -650,12 +726,19 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
     direction,
     analysisSentiment: direction === 'LONG' ? 'Bullish' : 'Bearish',
     score,
+    adx15m,
+    plusDi15m: adxInfo15m.plusDi,
+    minusDi15m: adxInfo15m.minusDi,
+    rsi15m: tf15m.rsi,
+    atr15mPct: tf15m.atrPct,
+    htf1hTrend,
+    htf4hTrend,
     avgAtrPct,
     volumeRatio,
     confluenceConditionsMet,
     isVerifiedInstitutional,
     reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || 'Institutional SMC + Order Flow Confluence',
-    timeframe: score >= 88 ? '4H' : score >= 80 ? '1H' : '15m'
+    timeframe: '15m'
   };
 }
 
@@ -806,7 +889,7 @@ function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roi
     eventPriceFormatted: hitPriceFormatted,
     stopLossPrice: sig.stopLossPrice,
     stopLossFormatted: sig.stopLossFormatted,
-    breakevenActive: Boolean(sig.breakevenActive),
+    breakevenActive: false,
     roiPct,
     periodText,
     chatId,
@@ -1041,20 +1124,9 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
             sig.highestTpHit = tp.level;
           }
           sig.status = `TP${sig.highestTpHit} HIT ✅`;
+          sig.breakevenActive = false;
           stateChanged = true;
           tpHitsCount++;
-
-          let justMovedToBe = false;
-          if (tp.level === 1 && !sig.breakevenActive) {
-            const moveBe = isLong ? sig.stopLossPrice < sig.entryPrice : sig.stopLossPrice > sig.entryPrice;
-            if (moveBe) {
-              sig.originalStopLossPrice = sig.originalStopLossPrice ?? sig.stopLossPrice;
-              sig.stopLossPrice = sig.entryPrice;
-              sig.stopLossFormatted = formatDynamicPrice(sig.entryPrice);
-              sig.breakevenActive = true;
-              justMovedToBe = true;
-            }
-          }
 
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
           const shouldSendTp = tp.level === 1 ? !sig.tp1AlertSent : tp.level === 2 ? !sig.tp2AlertSent : true;
@@ -1076,21 +1148,6 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
               if (tp.level === 1) sig.tp1AlertSent = true;
               if (tp.level === 2) sig.tp2AlertSent = true;
             }
-          }
-          if (justMovedToBe && !sig.beAlertSent) {
-            const beMsg = formatTelegramTpSlHtml({
-              sig,
-              type: 'BE',
-              hitPriceFormatted: formatDynamicPrice(sig.entryPrice),
-              roiPct: 0,
-              periodText,
-              chatId
-            });
-            const beRes = await sendTelegramMessage(botToken, chatId, beMsg.html, {
-              reply_markup: beMsg.reply_markup,
-              reply_to_message_id: beMsg.reply_to_message_id
-            });
-            if (beRes.ok || beRes.skipped) sig.beAlertSent = true;
           }
           await sleep(350);
         }
@@ -1197,7 +1254,7 @@ async function runWorker() {
     btcTrendBias = 10;
   }
 
-  const rejectCounts = { BtcGuard: 0, Vol: 0, Confluence: 0, Dedup: 0, Cap: 0, InvalidSig: 0, SaveErr: 0 };
+  const rejectCounts = { Htf: 0, Adx: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0, Confluence: 0, Dedup: 0, Cap: 0, InvalidSig: 0, SaveErr: 0 };
   for (const symbol of TOP_USDT_PAIRS) {
     const livePrice = livePrices[symbol];
     if (!livePrice || livePrice <= 0) continue;
@@ -1213,21 +1270,59 @@ async function runWorker() {
       const analysis = analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice);
       topCandidates.push({ symbol: analysis.symbol, direction: analysis.direction, score: analysis.score });
 
-      // Accuracy Guard 1: BTC Correlation Guard Agent (blocks altcoin LONGs if BTC is strongly bearish)
+      // Mandatory HTF Trend Alignment: strict 1h match + 4h non-conflict
+      const htfAligned =
+        (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend !== 'BEARISH') ||
+        (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH' && analysis.htf4hTrend !== 'BULLISH');
+      if (!htfAligned) {
+        rejectCounts.Htf += 1;
+        continue;
+      }
+
+      // ADX >= 19 + directional DI confirmation so flat/choppy or counter-impulse setups are skipped
+      const diConfirmed =
+        (analysis.direction === 'LONG' && analysis.plusDi15m > analysis.minusDi15m) ||
+        (analysis.direction === 'SHORT' && analysis.minusDi15m > analysis.plusDi15m);
+      if (!Number.isFinite(analysis.adx15m) || analysis.adx15m < MIN_ADX_TREND || !diConfirmed) {
+        rejectCounts.Adx += 1;
+        continue;
+      }
+
+      // Accuracy Guard 1: Symmetric BTC Correlation Guard (blocks alt LONG on BTC dump & alt SHORT on BTC pump)
       if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -20) {
         rejectCounts.BtcGuard += 1;
         console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is strongly bearish (${btcTrendBias.toFixed(1)})`);
         continue;
       }
-
-      // Accuracy Guard 2: Fakeout & Low-Volume Filter Agent (rejects breakouts without volume confirmation)
-      if (analysis.volumeRatio < 0.85 && analysis.score < 88) {
-        rejectCounts.Vol += 1;
-        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient taker volume (${analysis.volumeRatio.toFixed(2)}x)`);
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcTrendBias > 20) {
+        rejectCounts.BtcGuard += 1;
+        console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC trend is strongly bullish (${btcTrendBias.toFixed(1)})`);
         continue;
       }
 
-      // Accuracy Guard 3: Strict 80%+ Confluence & 4-of-5 Institutional Conditions Required
+      // Accuracy Guard 2: Volume Confirmation (reject weak/unconfirmed moves with zero high-score bypass)
+      if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < MIN_VOLUME_RATIO) {
+        rejectCounts.Vol += 1;
+        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient volume (${Number(analysis.volumeRatio || 0).toFixed(2)}x < ${MIN_VOLUME_RATIO}x)`);
+        continue;
+      }
+
+      // Accuracy Guard 3: Exhaustion RSI Zone (avoid chasing overextended spikes or shorting oversold bounces)
+      const safeRsi =
+        (analysis.direction === 'LONG' && analysis.rsi15m >= 42 && analysis.rsi15m <= 63) ||
+        (analysis.direction === 'SHORT' && analysis.rsi15m >= 37 && analysis.rsi15m <= 58);
+      if (!safeRsi) {
+        rejectCounts.Rsi += 1;
+        continue;
+      }
+
+      // Accuracy Guard 4: 5x SL Cushion Guard (skip hyper-volatile spikes exceeding ~0.90% SL room & dead coins)
+      if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > MAX_ATR14_PCT_FOR_5X) {
+        rejectCounts.Atr += 1;
+        continue;
+      }
+
+      // Accuracy Guard 5: 78%+ Confluence & 4-of-5 Institutional Conditions Required
       if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) {
         rejectCounts.Confluence += 1;
         continue;
@@ -1321,7 +1416,7 @@ async function runWorker() {
   );
   const topScoreStr = topCandidates.length > 0 ? `${topCandidates[0].symbol} ${topCandidates[0].score}%` : 'none';
   console.log(
-    `[ACSB Worker] Rejected: Confluence=${rejectCounts.Confluence}, Vol=${rejectCounts.Vol}, BtcGuard=${rejectCounts.BtcGuard}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, InvalidSig=${rejectCounts.InvalidSig}, SaveErr=${rejectCounts.SaveErr} | Best=${topScoreStr}`
+    `[ACSB Worker] Rejected: Htf=${rejectCounts.Htf}, Adx=${rejectCounts.Adx}, Vol=${rejectCounts.Vol}, Rsi=${rejectCounts.Rsi}, Atr=${rejectCounts.Atr}, Confluence=${rejectCounts.Confluence}, BtcGuard=${rejectCounts.BtcGuard}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, InvalidSig=${rejectCounts.InvalidSig}, SaveErr=${rejectCounts.SaveErr} | Best=${topScoreStr}`
   );
 }
 
