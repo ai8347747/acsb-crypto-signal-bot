@@ -1814,7 +1814,7 @@ export function runQuickBacktest(
       markers: [],
       dataUnavailable: true,
       explanation:
-        'Historical 20-level L2 orderbook depth (bids/asks) is not stored in OHLCV candles, so historical candle backtesting is unavailable for OBI. Live accuracy and dyn_weight scale automatically from real-time obi_engine.py snapshots and closed trade outcomes.'
+        'Historical 20-level L2 orderbook depth (bids/asks) is not stored in OHLCV candles, so historical candle backtesting is unavailable for OBI.'
     };
   }
   if (slice.length < 30) {

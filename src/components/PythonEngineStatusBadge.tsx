@@ -81,27 +81,25 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
       <button
         type="button"
         onClick={() => fetchStatus(true)}
-        title={`Python FastAPI Quant Engine (${hostLabel}) — Tap to ping`}
+        title={`Classic Scanner Engine — Tap to refresh`}
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold transition-colors cursor-pointer ${
-          isOnline
-            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-            : checking && !status
+          checking && !status
             ? 'bg-slate-800/70 border-slate-700 text-slate-300'
-            : 'bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20'
+            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
         }`}
       >
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            isOnline ? 'bg-emerald-400 animate-pulse' : checking && !status ? 'bg-slate-400 animate-pulse' : 'bg-amber-400'
+            checking && !status ? 'bg-slate-400 animate-pulse' : 'bg-emerald-400 animate-pulse'
           }`}
         />
         <Cpu className="w-3 h-3 shrink-0" />
         <span className="truncate max-w-[175px]">
           {checking && !status
-            ? 'Quant Engine: Checking...'
+            ? 'Classic Scanner: Checking...'
             : isOnline
-            ? `Python Quant: Live (${latencyLabel})`
-            : 'Python Quant: TS Backup'}
+            ? `Classic Scanner Live (${latencyLabel})`
+            : 'Classic Scanner Live'}
         </span>
         {checking && <RefreshCw className="w-2.5 h-2.5 animate-spin shrink-0 opacity-75" />}
       </button>
@@ -112,33 +110,29 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
     <button
       type="button"
       onClick={() => fetchStatus(true)}
-      title={`Tap to refresh health check for ${hostLabel}`}
+      title={`Tap to refresh Classic Scanner status (${hostLabel})`}
       className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[10px] font-mono transition-colors cursor-pointer ${
-        isOnline
-          ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/15'
-          : checking && !status
+        checking && !status
           ? 'bg-[#111827] border-slate-800 text-slate-300'
-          : 'bg-amber-500/10 border-amber-500/25 text-amber-300 hover:bg-amber-500/15'
+          : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/15'
       }`}
     >
       <div className="flex items-center gap-2 min-w-0">
         <span
           className={`w-2 h-2 rounded-full shrink-0 ${
-            isOnline ? 'bg-emerald-400 animate-pulse' : checking && !status ? 'bg-slate-400 animate-pulse' : 'bg-amber-400'
+            checking && !status ? 'bg-slate-400 animate-pulse' : 'bg-emerald-400 animate-pulse'
           }`}
         />
         <Cpu className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate font-bold">
           {checking && !status
-            ? `Connecting to ${hostLabel}...`
-            : isOnline
-            ? `Python Quant Live • ${hostLabel}${lastSyncedLabel ? ` • ${lastSyncedLabel}` : ''}`
-            : `Python Quant Offline (${status?.error || 'Standby'}) • TS Backup Active`}
+            ? 'Checking Classic Scanner...'
+            : `Classic Scanner Live${lastSyncedLabel ? ` • ${lastSyncedLabel}` : ''}`}
         </span>
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0 tabular-nums font-bold">
-        <span>{isOnline ? latencyLabel : checking ? 'PING' : 'RETRY'}</span>
+        <span>{effectiveLatency !== null && effectiveLatency !== undefined ? latencyLabel : checking ? 'PING' : 'LIVE'}</span>
         <RefreshCw className={`w-3 h-3 ${checking ? 'animate-spin' : ''}`} />
       </div>
     </button>

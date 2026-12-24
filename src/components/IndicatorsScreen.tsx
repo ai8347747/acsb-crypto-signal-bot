@@ -239,7 +239,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       timestampMs: superTen.ts ? (superTen.ts < 1e12 ? superTen.ts * 1000 : superTen.ts) : Date.now(),
       risk: superTen.risk ? { ...superTen.risk } : null,
       indicators: superTen.indicators ? { ...superTen.indicators } : null,
-      source: 'SUPER_TEN_LIVE'
+      source: 'CLASSIC_SCANNER_LIVE'
     });
   }, [superTen, activeSymbol]);
 
@@ -338,18 +338,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
   };
 
-  // One-click preset: enable ONLY the 10 SUPER TEN indicators, disable all others
-  const handleUseOnlySuperTen = () => {
-    const next = indicators.map((ind) => ({
-      ...ind,
-      enabled: SUPER_TEN_IDS.includes(ind.id)
-    }));
-    setIndicators(next);
-    setCollapsedGroups((prev) => ({ ...prev, 'SUPER TEN': false }));
-    persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
-    setTuneFeedback('SUPER TEN preset active (10/10 ON, all others OFF)');
-    setTimeout(() => setTuneFeedback(null), 3500);
-  };
 
   // Save tuned parameters from Detail Screen
   const handleSaveTuning = (
@@ -625,7 +613,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
                         }`}
                       >
-                        {pythonWorkerOnline ? 'RENDER PY + NODE' : 'TS BACKUP ACTIVE'}
+                        {pythonWorkerOnline ? 'CLASSIC SCANNER LIVE' : 'CLASSIC SCANNER ACTIVE'}
                       </span>
                     </div>
                     <div className="text-[9px] text-slate-400 font-mono truncate">
@@ -973,11 +961,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
               : masterLabel === 'VETOED'
               ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
               : 'bg-slate-700/40 text-slate-300 border-slate-600/50';
-          const isOnlySuperTenActive =
-            isSuperTen &&
-            indicators.every((i) =>
-              SUPER_TEN_IDS.includes(i.id) ? i.enabled : !i.enabled
-            );
 
           return (
             <section key={group}>
@@ -995,25 +978,13 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                         <Zap className="w-3 h-3 text-emerald-300" />
                       </span>
                       <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-200 truncate">
-                        {group} ({activeInGroup}/{groupItems.length} ON)
+                        CORE INDICATORS ({activeInGroup}/{groupItems.length} ON)
                       </span>
                       {isCollapsed ? (
                         <ChevronDown className="w-4 h-4 text-emerald-300/80 shrink-0" />
                       ) : (
                         <ChevronUp className="w-4 h-4 text-emerald-300/80 shrink-0" />
                       )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleUseOnlySuperTen}
-                      className={`shrink-0 min-h-[30px] px-2.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
-                        isOnlySuperTenActive
-                          ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-200'
-                          : 'bg-[#0B1218] border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/15'
-                      }`}
-                    >
-                      {isOnlySuperTenActive ? 'Super Ten Only ✓' : 'Use Only Super Ten'}
                     </button>
                   </div>
 

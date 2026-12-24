@@ -2111,7 +2111,7 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
       wrongIndicatorCount: tradeRows.length,
       hasSnapshot: Boolean(t.superTenSnapshot),
       reasonSummary: t.superTenSnapshot
-        ? `${tradeRows.length}টি SUPER TEN indicator ভুল সিগন্যাল দিয়েছিল`
+        ? `${tradeRows.length}টি Core indicator ভুল সিগন্যাল দিয়েছিল`
         : t.reasonBreakdown || 'indicators_snapshot সেভ করা নেই'
     });
   }
@@ -2253,7 +2253,7 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
 
   if (report.totalSlLossTrades > 0 && report.leaderboard.length > 0 && (report.intent === 'ALL_SL_AUDIT' || report.intent === 'INDICATOR_BLAME')) {
     lines.push('');
-    lines.push('🏆 TOP CULPRIT LEADERBOARD (SUPER TEN):');
+    lines.push('🏆 TOP CULPRIT LEADERBOARD (INDICATORS):');
     report.leaderboard.forEach((item, idx) => {
       lines.push(
         `  ${idx + 1}. ${item.name}: ${item.wrongCalls} wrong call${item.wrongCalls === 1 ? '' : 's'} (${item.ratePct}% of SL trades | Pairs: ${item.samplePairs.join(', ')})`

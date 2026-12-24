@@ -278,31 +278,64 @@ function writeCachedSignalsSnapshot(active: SyncedSignalItem[], closed: SyncedSi
 
 function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: SyncedSignalItem): SyncedSignalItem {
   if (!existing) return incoming;
-  const stickyWin10 = Boolean(
-    existing.hit10PctRoi ||
-      existing.summaryBucket === 'ROI_10_PLUS' ||
-      existing.lockedStatus === 'WIN_10_ROI' ||
-      incoming.hit10PctRoi ||
-      incoming.summaryBucket === 'ROI_10_PLUS' ||
-      incoming.lockedStatus === 'WIN_10_ROI'
+
+  // Supabase DB status (`incoming`) is the single source of truth.
+  // Never let a stale localStorage WIN_10_ROI override a closed SL_5_NET / LOSS / sl_hit_before_10 record.
+  const incomingBucket = String(incoming.summaryBucket || '').toUpperCase();
+  const existingBucket = String(existing.summaryBucket || '').toUpperCase();
+
+  const incomingWin10Explicit = Boolean(
+    incoming.hit10PctRoi === true || incomingBucket === 'ROI_10_PLUS'
   );
-  const keepExistingLock = Boolean(existing.lockedStatus && !incoming.lockedStatus) || stickyWin10;
+  const incomingLossExplicit = Boolean(
+    !incomingWin10Explicit &&
+      (incoming.slHitBefore10 === true ||
+        incomingBucket === 'SL_5_NET' ||
+        incomingBucket === 'LOSS' ||
+        incoming.lockedStatus === 'LOSS_SL' ||
+        incoming.stoppedOut === true ||
+        incoming.slHit === true)
+  );
+  const existingLossExplicit = Boolean(
+    existing.slHitBefore10 === true ||
+      existingBucket === 'SL_5_NET' ||
+      existingBucket === 'LOSS' ||
+      existing.lockedStatus === 'LOSS_SL' ||
+      existing.stoppedOut === true ||
+      existing.slHit === true
+  );
+  const existingWin10Explicit = Boolean(
+    !existingLossExplicit &&
+      (existing.hit10PctRoi === true ||
+        existingBucket === 'ROI_10_PLUS' ||
+        existing.lockedStatus === 'WIN_10_ROI')
+  );
+
+  // Closed LOSS_SL / SL_5_NET / LOSS is permanently sticky and cannot be flipped to WIN_10_ROI
+  const stickyLoss = incomingLossExplicit || (existingLossExplicit && !incomingWin10Explicit);
+  const stickyWin10 = !stickyLoss && (incomingWin10Explicit || existingWin10Explicit);
   const slAfter10 = Boolean(
-    stickyWin10 && (existing.slAfter10 || incoming.slAfter10 || incoming.stoppedOut || incoming.slHit || existing.stoppedOut || existing.slHit)
+    stickyWin10 &&
+      (existing.slAfter10 || incoming.slAfter10 || incoming.stoppedOut || incoming.slHit || existing.stoppedOut || existing.slHit)
   );
+
   let highestHit = Math.max(existing.highestTpHit || 0, incoming.highestTpHit || 0);
   const mergedTargets = (incoming.targets?.length ? incoming.targets : existing.targets).map((t, idx) => {
     const exT = existing.targets?.[idx];
-    const isHit = Boolean(t.hit || exT?.hit);
+    const isHit = stickyLoss ? Boolean(t.hit) : Boolean(t.hit || exT?.hit);
     if (isHit && t.level > highestHit) highestHit = t.level;
     return {
       ...t,
       hit: isHit,
-      hitAt: t.hitAt || exT?.hitAt,
-      hitRoiPct: t.hitRoiPct ?? exT?.hitRoiPct
+      hitAt: isHit ? (t.hitAt || exT?.hitAt) : undefined,
+      hitRoiPct: isHit ? (t.hitRoiPct ?? exT?.hitRoiPct) : undefined
     };
   });
-  const stoppedOut = stickyWin10 ? false : Boolean(existing.stoppedOut || incoming.stoppedOut);
+  if (stickyLoss) {
+    highestHit = (incoming.targets || []).reduce((m, t) => (t.hit && t.level > m ? t.level : m), 0);
+  }
+
+  const stoppedOut = stickyLoss ? true : stickyWin10 ? false : Boolean(existing.stoppedOut || incoming.stoppedOut);
   const entryHit = Boolean(existing.entryHit || incoming.entryHit || highestHit > 0 || stoppedOut || stickyWin10);
   const status: SyncedTradeStatus = stickyWin10
     ? ((highestHit > 0 ? `TP${highestHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
@@ -313,6 +346,20 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
     : incoming.status === 'ACTIVE' || existing.status === 'ACTIVE'
     ? 'ACTIVE'
     : incoming.status || existing.status;
+
+  const nextSummaryBucket: SummaryBucket = stickyLoss
+    ? incomingBucket === 'SL_5_NET' || existingBucket === 'SL_5_NET'
+      ? 'SL_5_NET'
+      : 'LOSS'
+    : stickyWin10
+    ? 'ROI_10_PLUS'
+    : incoming.summaryBucket || existing.summaryBucket || 'PENDING';
+
+  const nextLockedStatus: 'WIN_10_ROI' | 'LOSS_SL' | undefined = stickyLoss
+    ? 'LOSS_SL'
+    : stickyWin10
+    ? 'WIN_10_ROI'
+    : incoming.lockedStatus ?? existing.lockedStatus;
 
   return {
     ...existing,
@@ -329,24 +376,32 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
     highestTpHit: highestHit,
     stoppedOut,
     slHit: stoppedOut,
-    stoppedOutAt: existing.stoppedOutAt || incoming.stoppedOutAt,
-    stoppedOutRoiPct: incoming.stoppedOutRoiPct ?? existing.stoppedOutRoiPct,
+    stoppedOutAt: stickyLoss ? (incoming.stoppedOutAt || existing.stoppedOutAt) : (existing.stoppedOutAt || incoming.stoppedOutAt),
+    stoppedOutRoiPct: stickyLoss ? (incoming.stoppedOutRoiPct ?? existing.stoppedOutRoiPct) : (incoming.stoppedOutRoiPct ?? existing.stoppedOutRoiPct),
     status,
+    frozen: Boolean(incoming.frozen || existing.frozen || stickyLoss || stickyWin10),
+    isClosedHistory: Boolean(incoming.isClosedHistory || existing.isClosedHistory || stickyLoss || stickyWin10),
     hit10PctRoi: stickyWin10,
-    hit10PctAt: existing.hit10PctAt || incoming.hit10PctAt || null,
-    slHitBefore10: stickyWin10 ? false : Boolean(existing.slHitBefore10 || incoming.slHitBefore10),
+    hit10PctAt: stickyWin10 ? (incoming.hit10PctAt || existing.hit10PctAt || null) : null,
+    slHitBefore10: stickyLoss,
     slAfter10,
-    summaryBucket: stickyWin10
-      ? 'ROI_10_PLUS'
-      : existing.summaryBucket === 'SL_5_NET' || incoming.summaryBucket === 'SL_5_NET'
-      ? 'SL_5_NET'
-      : existing.slHitBefore10 || incoming.slHitBefore10 || stoppedOut
-      ? 'LOSS'
-      : incoming.summaryBucket || existing.summaryBucket || 'PENDING',
-    lockedStatus: stickyWin10 ? 'WIN_10_ROI' : keepExistingLock ? existing.lockedStatus : incoming.lockedStatus,
-    lockedAtMs: stickyWin10 ? existing.lockedAtMs ?? incoming.lockedAtMs : keepExistingLock ? existing.lockedAtMs : incoming.lockedAtMs,
-    lockedPrice: stickyWin10 ? existing.lockedPrice ?? incoming.lockedPrice : keepExistingLock ? existing.lockedPrice : incoming.lockedPrice,
-    lockedRoiPct: stickyWin10 ? existing.lockedRoiPct ?? incoming.lockedRoiPct : keepExistingLock ? existing.lockedRoiPct : incoming.lockedRoiPct,
+    summaryBucket: nextSummaryBucket,
+    lockedStatus: nextLockedStatus,
+    lockedAtMs: stickyLoss
+      ? (incoming.lockedAtMs ?? existing.lockedAtMs)
+      : stickyWin10
+      ? (incoming.lockedAtMs ?? existing.lockedAtMs)
+      : (incoming.lockedAtMs ?? existing.lockedAtMs),
+    lockedPrice: stickyLoss
+      ? (incoming.lockedPrice ?? incoming.stopLossPrice ?? existing.lockedPrice)
+      : stickyWin10
+      ? (incoming.lockedPrice ?? existing.lockedPrice)
+      : (incoming.lockedPrice ?? existing.lockedPrice),
+    lockedRoiPct: stickyLoss
+      ? (incoming.lockedRoiPct ?? existing.lockedRoiPct)
+      : stickyWin10
+      ? (incoming.lockedRoiPct ?? existing.lockedRoiPct)
+      : (incoming.lockedRoiPct ?? existing.lockedRoiPct),
     lastKnownPrice: incoming.lastKnownPrice || existing.lastKnownPrice || incoming.entryPrice
   };
 }
@@ -770,20 +825,25 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       lifecycleStatus === 'TP2 HIT' ? 2 : lifecycleStatus === 'TP1 HIT' ? 1 : 0,
       fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0)
     );
-    const localLock = readLockedOutcomeMap()[row.id];
     const mfeVal = Number(row.mfe_pct || 0);
     const roiVal = Number(raw.net_roi_pct ?? row.roi_pct ?? 0);
-    const rawHit10 = Boolean(
-      raw.hit_10_pct_roi ||
-        raw.summary_bucket === 'ROI_10_PLUS' ||
-        (lifecycleStatus === 'CLOSED' && raw.summary_bucket === 'ROI_10_PLUS') ||
-        localLock?.status === 'WIN_10_ROI' ||
-        roiVal >= 10 ||
-        mfeVal >= 10
+    const dbBucketUpper = String(raw.summary_bucket || '').toUpperCase();
+
+    // Supabase DB columns are the single source of truth — NEVER let localStorage override DB status!
+    const dbWin10Explicit = Boolean(
+      raw.hit_10_pct_roi === true || dbBucketUpper === 'ROI_10_PLUS'
     );
     const rawStoppedFlag =
       lifecycleStatus === 'SL HIT' ||
-      Boolean(raw.sl_hit || raw.stoppedOut || raw.summary_bucket === 'SL_5_NET');
+      Boolean(
+        raw.sl_hit === true ||
+          raw.stoppedOut === true ||
+          raw.sl_hit_before_10 === true ||
+          dbBucketUpper === 'SL_5_NET' ||
+          dbBucketUpper === 'LOSS'
+      );
+    const dbLossExplicit = !dbWin10Explicit && rawStoppedFlag;
+    const rawHit10 = dbWin10Explicit || (!dbLossExplicit && (roiVal >= 10 || mfeVal >= 10));
     const stoppedOut = rawHit10 ? false : rawStoppedFlag;
     const isClosed = Boolean(row.archived || raw.frozen || stoppedOut || rawHit10 || lifecycleStatus === 'CLOSED');
     const entryHit = Boolean(lifecycleStatus !== 'PENDING' || highestTpHit > 0 || stoppedOut || rawHit10);
@@ -812,22 +872,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const rawHit10At =
       (typeof raw.hit_10_pct_at === 'string' && raw.hit_10_pct_at) ||
-      (rawHit10 && localLock?.lockedAtMs ? new Date(localLock.lockedAtMs).toISOString() : null) ||
       (rawHit10 ? new Date(updatedAtMs || createdAtMs).toISOString() : null);
-    const rawSlBefore10 = rawHit10
-      ? false
-      : Boolean(
-          raw.sl_hit_before_10 ||
-            raw.summary_bucket === 'LOSS' ||
-            raw.summary_bucket === 'SL_5_NET' ||
-            stoppedOut ||
-            localLock?.status === 'LOSS_SL'
-        );
-    const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || rawStoppedFlag));
+    const rawSlBefore10 = rawHit10 ? false : rawStoppedFlag;
+    const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || raw.sl_hit === true || lifecycleStatus === 'SL HIT'));
     const summaryBucket: SummaryBucket = rawHit10
       ? 'ROI_10_PLUS'
       : rawSlBefore10
-      ? raw.summary_bucket === 'SL_5_NET'
+      ? dbBucketUpper === 'SL_5_NET'
         ? 'SL_5_NET'
         : 'LOSS'
       : 'PENDING';
@@ -838,22 +889,19 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       ? 'LOSS_SL'
       : undefined;
     const lockedAtMs =
-      localLock?.lockedAtMs ??
-      (rawHit10 && rawHit10At ? Date.parse(rawHit10At) || updatedAtMs : lockedStatus ? updatedAtMs : undefined);
+      rawHit10 && rawHit10At ? Date.parse(rawHit10At) || updatedAtMs : lockedStatus ? updatedAtMs : undefined;
     const lockedPrice =
-      localLock?.lockedPrice ??
-      (lockedStatus === 'LOSS_SL'
+      lockedStatus === 'LOSS_SL'
         ? stopLossPrice
         : lockedStatus === 'WIN_10_ROI'
         ? fiveTargets[0]?.price ?? entryPrice
-        : undefined);
+        : undefined;
     const lockedRoiPct =
-      localLock?.lockedRoiPct ??
-      (lockedStatus === 'LOSS_SL'
-        ? computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum)
+      lockedStatus === 'LOSS_SL'
+        ? (roiVal < 0 ? roiVal : computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum))
         : lockedStatus === 'WIN_10_ROI'
-        ? Math.max(10, mfeVal || roiVal || 10)
-        : undefined);
+        ? Math.max(10, roiVal >= 10 ? roiVal : mfeVal || 10)
+        : undefined;
 
     return {
       id: row.id,
@@ -1394,7 +1442,20 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         setSyncedSignals(prev =>
           prev.map(current => {
-            if (current.id !== sig.id || current.stoppedOut || current.frozen || current.isClosedHistory || current.highestTpHit >= 5) {
+            if (
+              current.id !== sig.id ||
+              current.stoppedOut ||
+              current.slHitBefore10 ||
+              current.summaryBucket === 'SL_5_NET' ||
+              current.summaryBucket === 'LOSS' ||
+              current.lockedStatus === 'LOSS_SL' ||
+              current.hit10PctRoi ||
+              current.summaryBucket === 'ROI_10_PLUS' ||
+              current.lockedStatus === 'WIN_10_ROI' ||
+              current.frozen ||
+              current.isClosedHistory ||
+              current.highestTpHit >= 5
+            ) {
               return current;
             }
             const isLong = current.direction === 'LONG';
@@ -1409,7 +1470,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
             const nextTargets = current.targets.map(t => ({ ...t }));
 
-            let lockedStatus = current.lockedStatus;
+            let lockedStatus: 'WIN_10_ROI' | 'LOSS_SL' | undefined = current.lockedStatus;
             let lockedAtMs = current.lockedAtMs;
             let lockedPrice = current.lockedPrice;
             let lockedRoiPct = current.lockedRoiPct;
@@ -1421,7 +1482,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
             for (const candle of postSignalCandles) {
               // Immediately stop updating extremes once SL, +10% Net Profit, or final TP has been hit
-              if (stopped || lockedStatus === 'WIN_10_ROI' || highestHit >= 5) break;
+              if (stopped || lockedStatus !== undefined || highestHit >= 5) break;
 
               const candleHigh = parseFloat(candle[2]);
               const candleLow = parseFloat(candle[3]);
@@ -1619,6 +1680,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       if (
         sig.stoppedOut ||
+        sig.slHitBefore10 ||
+        sig.summaryBucket === 'SL_5_NET' ||
+        sig.summaryBucket === 'LOSS' ||
         sig.frozen ||
         sig.isClosedHistory ||
         sig.hit10PctRoi ||

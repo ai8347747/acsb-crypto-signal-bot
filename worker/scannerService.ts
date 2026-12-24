@@ -845,7 +845,7 @@ export class AcsbScannerService {
             riskReward: signalRecord.riskReward,
             telegramMessageId: trade.telegramMessageId ?? null,
             newAlertSent: Boolean(trade.newAlertSent),
-            source: 'SCANNER_SERVICE'
+            source: 'CLASSIC_SCANNER_WORKER'
           },
           created_at: new Date(trade.openedAt).toISOString(),
           updated_at: new Date(trade.updatedAt || Date.now()).toISOString()
@@ -923,7 +923,7 @@ export class AcsbScannerService {
     const pyUrl = resolvePythonUrl();
     const started = Date.now();
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 12_000);
+    const timer = setTimeout(() => ctrl.abort(), 4_500);
     try {
       const res = await fetch(`${pyUrl}/evaluate`, {
         method: 'POST',
@@ -962,7 +962,7 @@ export class AcsbScannerService {
         mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
         pythonUrl: pyUrl,
         lastPythonOk: false,
-        lastPythonError: err?.name === 'AbortError' ? 'Timeout (12s Cold-Start -> TS Backup Active)' : err?.message || 'Unreachable (TS Backup Active)',
+        lastPythonError: err?.name === 'AbortError' ? 'Timeout (5s Cold-Start -> TS Backup Active)' : err?.message || 'Unreachable (TS Backup Active)',
         lastLatencyMs: Date.now() - started
       };
     } finally {

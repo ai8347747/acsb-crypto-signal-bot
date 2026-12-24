@@ -29,6 +29,10 @@ export interface TradeLike {
   summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' | string;
   hit_10_pct_roi?: boolean;
   hit10PctRoi?: boolean;
+  sl_hit_before_10?: boolean;
+  slHitBefore10?: boolean;
+  lockedStatus?: 'WIN_10_ROI' | 'LOSS_SL';
+  locked_status?: 'WIN_10_ROI' | 'LOSS_SL';
 }
 
 export interface BestTpHitInfo {
@@ -143,6 +147,7 @@ export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
  */
 export function isTenPercentWin(trade: TradeLike): boolean {
   const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
+  // Explicit authoritative ROI_10_PLUS / hit_10_pct_roi always wins
   if (
     trade.hit_10_pct_roi === true ||
     trade.hit10PctRoi === true ||
@@ -151,9 +156,26 @@ export function isTenPercentWin(trade: TradeLike): boolean {
     return true;
   }
 
+  // Authoritative SL_5_NET / LOSS / sl_hit_before_10 is permanently locked as a loss
+  const lockedLoss =
+    bucketUpper === 'SL_5_NET' ||
+    bucketUpper === 'LOSS' ||
+    trade.sl_hit_before_10 === true ||
+    trade.slHitBefore10 === true ||
+    trade.lockedStatus === 'LOSS_SL' ||
+    trade.locked_status === 'LOSS_SL';
+  if (lockedLoss) {
+    return false;
+  }
+
   const netRoiVal = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? NaN);
   if (Number.isFinite(netRoiVal) && netRoiVal >= TEN_PERCENT_ROI_THRESHOLD) {
     return true;
+  }
+
+  const isStopped = isTradeStoppedOutRaw(trade);
+  if (isStopped) {
+    return false;
   }
 
   const bestTpHit = getBestTpHit(trade);
@@ -161,8 +183,7 @@ export function isTenPercentWin(trade: TradeLike): boolean {
     return true;
   }
 
-  const isStopped = isTradeStoppedOutRaw(trade);
-  if (trade.isClosedHistory && !isStopped && Number.isFinite(trade.closedRoiPct)) {
+  if (trade.isClosedHistory && Number.isFinite(trade.closedRoiPct)) {
     return Number(trade.closedRoiPct) >= TEN_PERCENT_ROI_THRESHOLD;
   }
 
@@ -554,16 +575,51 @@ export function evaluateLockedTenPercentOutcome(
       ? computeOutcomeRoiPct(trade.direction, trade.entryPrice, validLive, lev)
       : null;
 
-  // 1. Existing permanent lock is strictly immutable (Sticky +10% ROI Milestone Policy)
+  // 1. Authoritative permanent locks MUST be evaluated BEFORE live price checks.
+  //    Never allow live price rebounds to flip closed SL_5_NET / LOSS / sl_hit_before_10 into WIN_10_ROI.
   const existingLock = trade.lockedStatus ?? trade.locked_status;
+  const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
+
+  const stickyWin10Explicit = Boolean(
+    trade.hit_10_pct_roi === true ||
+      trade.hit10PctRoi === true ||
+      bucketUpper === 'ROI_10_PLUS'
+  );
+  const stickyLossBefore10 = Boolean(
+    !stickyWin10Explicit &&
+      (existingLock === 'LOSS_SL' ||
+        trade.sl_hit_before_10 === true ||
+        trade.slHitBefore10 === true ||
+        bucketUpper === 'LOSS' ||
+        bucketUpper === 'SL_5_NET' ||
+        isTradeStoppedOutRaw(trade))
+  );
+  if (stickyLossBefore10) {
+    const slFallback = -Math.abs(computeOutcomeRoiPct(trade.direction, trade.entryPrice, trade.stopLossPrice, lev));
+    const savedLossRoi = Number(trade.net_roi_pct ?? trade.roi_pct ?? NaN);
+    return {
+      status: 'LOSS_SL',
+      bucket: 'loss',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: trade.lockedAtMs ?? trade.stoppedOutAt ?? trade.stoppedOutAtMs,
+      lockedPrice: trade.lockedPrice ?? (trade.stopLossPrice || undefined),
+      lockedRoiPct:
+        trade.lockedRoiPct ??
+        (Number.isFinite(trade.stoppedOutRoiPct)
+          ? Number(trade.stoppedOutRoiPct)
+          : Number.isFinite(savedLossRoi) && savedLossRoi < 0
+          ? savedLossRoi
+          : slFallback),
+      justLocked: false,
+      outcome
+    };
+  }
+
   const stickyHit10 = Boolean(
-    trade.hit_10_pct_roi ||
-      trade.hit10PctRoi ||
-      trade.summary_bucket === 'ROI_10_PLUS' ||
-      trade.summaryBucket === 'ROI_10_PLUS' ||
+    stickyWin10Explicit ||
       existingLock === 'WIN_10_ROI' ||
-      Number(trade.net_roi_pct ?? trade.roi_pct ?? 0) >= TEN_PERCENT_ROI_THRESHOLD ||
-      (liveRoiPct !== null && liveRoiPct >= TEN_PERCENT_ROI_THRESHOLD)
+      Number(trade.net_roi_pct ?? trade.roi_pct ?? 0) >= TEN_PERCENT_ROI_THRESHOLD
   );
   if (stickyHit10) {
     const parsedHit10Ms =
@@ -578,29 +634,6 @@ export function evaluateLockedTenPercentOutcome(
       lockedAtMs: Number.isFinite(parsedHit10Ms) ? parsedHit10Ms : undefined,
       lockedPrice: trade.lockedPrice ?? (target10Price || undefined),
       lockedRoiPct: trade.lockedRoiPct ?? Math.max(TEN_PERCENT_ROI_THRESHOLD, outcome.displayRoiPct || TEN_PERCENT_ROI_THRESHOLD),
-      justLocked: false,
-      outcome
-    };
-  }
-  const stickyLossBefore10 = Boolean(
-    existingLock === 'LOSS_SL' ||
-      trade.sl_hit_before_10 ||
-      trade.slHitBefore10 ||
-      trade.summary_bucket === 'LOSS' ||
-      trade.summaryBucket === 'LOSS' ||
-      trade.summary_bucket === 'SL_5_NET' ||
-      trade.summaryBucket === 'SL_5_NET'
-  );
-  if (stickyLossBefore10) {
-    const slFallback = -Math.abs(computeOutcomeRoiPct(trade.direction, trade.entryPrice, trade.stopLossPrice, lev));
-    return {
-      status: 'LOSS_SL',
-      bucket: 'loss',
-      target10Price,
-      liveRoiPct,
-      lockedAtMs: trade.lockedAtMs,
-      lockedPrice: trade.lockedPrice ?? (trade.stopLossPrice || undefined),
-      lockedRoiPct: trade.lockedRoiPct ?? (Number.isFinite(trade.stoppedOutRoiPct) ? Number(trade.stoppedOutRoiPct) : slFallback),
       justLocked: false,
       outcome
     };

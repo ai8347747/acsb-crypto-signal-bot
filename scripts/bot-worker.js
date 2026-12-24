@@ -89,6 +89,12 @@ const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000; // 60 minutes before re-signalin
 const SIGNAL_COOLDOWN_MS = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60)) * 60 * 1000;
 const TABLE_SIGNALS_HISTORY = 'signals_history';
 
+function normalizeScorePct(rawScore) {
+  const num = Number(rawScore);
+  if (!Number.isFinite(num)) return 0;
+  return Number(Math.max(0, Math.min(100, Math.abs(num))).toFixed(2));
+}
+
 function getSignalCooldownKey(symbol, timeframe, direction) {
   return `${String(symbol || '').toUpperCase().trim()}_${String(timeframe || '15m').toLowerCase().trim()}_${String(direction || '').toUpperCase().trim()}`;
 }
@@ -168,7 +174,7 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
     roi_pct: netRoiVal,
     mae_pct: Number(Number(sig.mae_pct ?? 0).toFixed(2)),
     mfe_pct: Number(Number(sig.mfe_pct ?? 0).toFixed(2)),
-    score: Number(Number(sig.score || 0).toFixed(2)),
+    score: normalizeScorePct(sig.score),
     archived: isClosed,
     raw_data: {
       signalCode: sig.signalCode ?? null,
@@ -192,7 +198,7 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       riskReward: sig.riskReward ?? null,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
-      source: 'ACSB_SCRIPTS_BOT_WORKER'
+      source: 'CLASSIC_SCANNER_WORKER'
     },
     created_at: new Date(createdMs).toISOString(),
     updated_at: new Date(nowMs).toISOString()
@@ -379,7 +385,7 @@ async function fetchLivePricesMap(symbols) {
   return priceMap;
 }
 
-async function fetchKlines(symbol, interval, { limit = 120, startTime } = {}) {
+async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOpen = false } = {}) {
   const params = new URLSearchParams({
     symbol,
     interval,
@@ -390,7 +396,7 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime } = {}) {
   }
   const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`);
   if (!Array.isArray(raw)) return [];
-  return raw.map((k) => ({
+  const parsed = raw.map((k) => ({
     openTime: Number(k[0]),
     open: parseFloat(k[1]),
     high: parseFloat(k[2]),
@@ -401,6 +407,10 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime } = {}) {
     quoteVolume: parseFloat(k[7]),
     takerBuyBaseVol: parseFloat(k[9])
   }));
+  if (includeOpen || parsed.length <= 1) return parsed;
+  const nowMs = Date.now();
+  const closed = parsed.filter((b) => !Number.isFinite(b.closeTime) || b.closeTime <= nowMs);
+  return closed.length < parsed.length ? closed : parsed.slice(0, -1);
 }
 
 // ---------------------------------------------------------------------------
@@ -567,8 +577,8 @@ function analyzeSingleTimeframe(candles) {
   const buyVolSum5 = recent5.reduce((s, c) => s + c.takerBuyBaseVol, 0);
   const takerBuyRatio = volSum5 > 0 ? buyVolSum5 / volSum5 : 0.5;
 
-  const recent20 = candles.slice(-20);
-  const avgVol20 = recent20.reduce((s, c) => s + c.volume, 0) / recent20.length;
+  const recent20 = candles.length >= 21 ? candles.slice(-21, -1) : candles.slice(-20);
+  const avgVol20 = recent20.reduce((s, c) => s + c.volume, 0) / Math.max(1, recent20.length);
   const latestVol = candles[candles.length - 1].volume;
   const volumeSpike = avgVol20 > 0 ? latestVol / avgVol20 : 1;
 
@@ -711,9 +721,11 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
 
   const isVerifiedInstitutional = !opposingBlocked && confluenceConditionsMet >= 4;
   const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
-  const score = isVerifiedInstitutional
-    ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(99, Math.round(rawScore * 1.15)))
-    : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore));
+  const score = normalizeScorePct(
+    isVerifiedInstitutional
+      ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(99, Math.round(rawScore * 1.15)))
+      : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore))
+  );
 
   const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
   const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
@@ -995,7 +1007,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
     const startMs = Math.max(sig.createdAtMs, (sig.lastCheckedAtMs || sig.createdAtMs) - 60_000);
     let candles = [];
     try {
-      candles = await fetchKlines(sig.symbol, '1m', { startTime: startMs, limit: 1000 });
+      candles = await fetchKlines(sig.symbol, '1m', { startTime: startMs, limit: 1000, includeOpen: true });
     } catch (err) {
       console.warn(`[Monitor] Failed 1m klines for ${sig.symbol}:`, err.message);
     }
@@ -1250,18 +1262,32 @@ async function runWorker() {
   let newSignalsCount = 0;
   const topCandidates = [];
 
-  // BTC Correlation Guard Agent: Fetch BTC 15m/1H trend to safeguard altcoin positions
+  // BTC Correlation & Dump/Pump Guard Agent (completed bars, limit=100 ensures 99 >= 55)
   let btcTrendBias = 0;
+  let btcVetoLong = false;
+  let btcVetoShort = false;
   try {
     const [btck15m, btck1h] = await Promise.all([
-      fetchKlines('BTCUSDT', '15m', { limit: 50 }),
-      fetchKlines('BTCUSDT', '1h', { limit: 50 })
+      fetchKlines('BTCUSDT', '15m', { limit: 100, includeOpen: false }),
+      fetchKlines('BTCUSDT', '1h', { limit: 100, includeOpen: false })
     ]);
+    if (btck15m.length >= 21) {
+      const curr = btck15m[btck15m.length - 1];
+      const prev1 = btck15m[btck15m.length - 2];
+      const prev4 = btck15m[btck15m.length - 5];
+      const d1 = prev1.close > 0 ? ((curr.close - prev1.close) / prev1.close) * 100 : 0;
+      const d4 = prev4.close > 0 ? ((curr.close - prev4.close) / prev4.close) * 100 : 0;
+      const p20 = btck15m.slice(-21, -1);
+      const avgVol = p20.reduce((s, b) => s + b.volume, 0) / p20.length;
+      const vr = avgVol > 0 ? curr.volume / avgVol : 1.0;
+      btcVetoLong = (d1 <= -0.60 || d4 <= -1.25) && vr >= 1.25;
+      btcVetoShort = (d1 >= 0.55 || d4 >= 1.10) && vr >= 1.10;
+    }
     const btc15m = analyzeSingleTimeframe(btck15m);
     const btc1h = analyzeSingleTimeframe(btck1h);
     btcTrendBias = btc15m.bias * 0.4 + btc1h.bias * 0.6;
   } catch {
-    btcTrendBias = 10;
+    btcTrendBias = 0;
   }
 
   const rejectCounts = { Htf: 0, Adx: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0, Confluence: 0, Dedup: 0, Cap: 0, InvalidSig: 0, SaveErr: 0 };
@@ -1271,9 +1297,9 @@ async function runWorker() {
 
     try {
       const [k15m, k1h, k4h] = await Promise.all([
-        fetchKlines(symbol, '15m', { limit: 100 }),
-        fetchKlines(symbol, '1h', { limit: 100 }),
-        fetchKlines(symbol, '4h', { limit: 100 })
+        fetchKlines(symbol, '15m', { limit: 100, includeOpen: false }),
+        fetchKlines(symbol, '1h', { limit: 100, includeOpen: false }),
+        fetchKlines(symbol, '4h', { limit: 100, includeOpen: false })
       ]);
       scannedCount++;
 
@@ -1300,15 +1326,15 @@ async function runWorker() {
         continue;
       }
 
-      // Accuracy Guard 1: Symmetric BTC Correlation Guard (blocks alt LONG on BTC dump & alt SHORT on BTC pump)
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -15) {
+      // Accuracy Guard 1: Symmetric Completed-Candle BTC Guard (blocks LONG on dump & SHORT on pump)
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && (btcTrendBias < -15 || btcVetoLong)) {
         rejectCounts.BtcGuard += 1;
-        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is bearish (${btcTrendBias.toFixed(1)})`);
+        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC bearish/dump (bias=${btcTrendBias.toFixed(1)}, veto=${btcVetoLong})`);
         continue;
       }
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcTrendBias > 15) {
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && (btcTrendBias > 15 || btcVetoShort)) {
         rejectCounts.BtcGuard += 1;
-        console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC trend is bullish (${btcTrendBias.toFixed(1)})`);
+        console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC bullish/pump (bias=${btcTrendBias.toFixed(1)}, veto=${btcVetoShort})`);
         continue;
       }
 

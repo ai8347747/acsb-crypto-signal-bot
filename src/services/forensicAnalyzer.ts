@@ -1390,7 +1390,7 @@ export function formatForensicReportMarkdown(report: Omit<ForensicReport, 'markd
     `• ${rootCause.explanationBn}`,
     `• তুলনা (Entry vs Reality): ${rootCause.entryVsRealityBn}`,
     ``,
-    `3️⃣ INDICATOR-BY-INDICATOR SNAPSHOT (AT ENTRY — SUPER TEN)`,
+    `3️⃣ INDICATOR-BY-INDICATOR SNAPSHOT (AT ENTRY — CORE INDICATORS)`,
     ...indicatorTableLines,
     ``,
     `4️⃣ MASTER CONFLUENCE & FALSE-SIGNAL AUDIT`,

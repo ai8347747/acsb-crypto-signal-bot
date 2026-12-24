@@ -244,7 +244,7 @@ export async function persistSignalHistory(
     veto_reasons: Array.isArray(signal.vetoReasons) ? signal.vetoReasons : [],
     risk: signal.risk ?? null,
     super_ten_indicators: signal.indicators ?? null,
-    source: signal.source || 'SUPER_TEN_LIVE',
+    source: signal.source || 'CLASSIC_SCANNER_LIVE',
     created_at: createdIso,
     updated_at: new Date().toISOString(),
     date_key: dateKey,
@@ -254,7 +254,7 @@ export async function persistSignalHistory(
   upsertLocalRecord(LS_SIGNALS_KEY, docId, record);
   const [okCloud] = await Promise.all([
     writeFirestoreSafe(COLLECTION_SIGNALS_HISTORY, docId, record),
-    appendToBackendLog('signal', record, 'SUPER_TEN_SNAPSHOT')
+    appendToBackendLog('signal', record, 'CLASSIC_SCANNER_SNAPSHOT')
   ]);
   return okCloud;
 }

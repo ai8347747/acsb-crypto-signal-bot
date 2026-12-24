@@ -500,6 +500,11 @@ export class ResilientExchangeClient {
     const cleanSym = symbol.toUpperCase();
     const safeLimit = Math.max(60, Math.min(500, Math.floor(limit)));
     const errors: string[] = [];
+    const now = Date.now();
+    const dropUnclosed = (bars: OhlcvCandle[]): OhlcvCandle[] => {
+      const closed = bars.filter((b) => (Number.isFinite(b.closeTime) ? b.closeTime <= now : true));
+      return closed.length > 0 ? closed : bars.slice(0, -1);
+    };
     const tfMs =
       interval === '5m' ? 300_000 : interval === '15m' ? 900_000 : interval === '1h' ? 3_600_000 : 14_400_000;
 
@@ -514,15 +519,17 @@ export class ResilientExchangeClient {
           if (Array.isArray(raw) && raw.length > 0) {
             this.stats.lastProvider = 'binance-futures';
             return {
-              candles: raw.map((k: any[]) => ({
-                openTime: Number(k[0]),
-                open: Number(k[1]),
-                high: Number(k[2]),
-                low: Number(k[3]),
-                close: Number(k[4]),
-                volume: Number(k[5]),
-                closeTime: Number(k[6])
-              })),
+              candles: dropUnclosed(
+                raw.map((k: any[]) => ({
+                  openTime: Number(k[0]),
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Number(k[5]),
+                  closeTime: Number(k[6])
+                }))
+              ),
               provider: 'binance-futures',
               error: null
             };
@@ -549,18 +556,20 @@ export class ResilientExchangeClient {
         if (raw.length > 0) {
           this.stats.lastProvider = 'bybit-linear';
           return {
-            candles: [...raw].reverse().map((k: any[]) => {
-              const openTime = Number(k[0]);
-              return {
-                openTime,
-                open: Number(k[1]),
-                high: Number(k[2]),
-                low: Number(k[3]),
-                close: Number(k[4]),
-                volume: Number(k[5]),
-                closeTime: openTime + tfMs
-              };
-            }),
+            candles: dropUnclosed(
+              [...raw].reverse().map((k: any[]) => {
+                const openTime = Number(k[0]);
+                return {
+                  openTime,
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Number(k[5]),
+                  closeTime: openTime + tfMs
+                };
+              })
+            ),
             provider: 'bybit-linear',
             error: null
           };
@@ -588,18 +597,20 @@ export class ResilientExchangeClient {
           if (raw.length > 0) {
             this.stats.lastProvider = 'okx-swap';
             return {
-              candles: [...raw].reverse().map((k: any[]) => {
-                const openTime = Number(k[0]);
-                return {
-                  openTime,
-                  open: Number(k[1]),
-                  high: Number(k[2]),
-                  low: Number(k[3]),
-                  close: Number(k[4]),
-                  volume: Number(k[5]),
-                  closeTime: openTime + tfMs
-                };
-              }),
+              candles: dropUnclosed(
+                [...raw].reverse().map((k: any[]) => {
+                  const openTime = Number(k[0]);
+                  return {
+                    openTime,
+                    open: Number(k[1]),
+                    high: Number(k[2]),
+                    low: Number(k[3]),
+                    close: Number(k[4]),
+                    volume: Number(k[5]),
+                    closeTime: openTime + tfMs
+                  };
+                })
+              ),
               provider: 'okx-swap',
               error: null
             };
@@ -625,15 +636,17 @@ export class ResilientExchangeClient {
             const prov = base.replace(/^https?:\/\//, '');
             this.stats.lastProvider = prov;
             return {
-              candles: raw.map((k: any[]) => ({
-                openTime: Number(k[0]),
-                open: Number(k[1]),
-                high: Number(k[2]),
-                low: Number(k[3]),
-                close: Number(k[4]),
-                volume: Number(k[5]),
-                closeTime: Number(k[6])
-              })),
+              candles: dropUnclosed(
+                raw.map((k: any[]) => ({
+                  openTime: Number(k[0]),
+                  open: Number(k[1]),
+                  high: Number(k[2]),
+                  low: Number(k[3]),
+                  close: Number(k[4]),
+                  volume: Number(k[5]),
+                  closeTime: Number(k[6])
+                }))
+              ),
               provider: prov,
               error: null
             };

@@ -1,4 +1,4 @@
-name: ACSB 24/7 Crypto Signal Bot
+name: ACSB 24/7 Crypto Signal Bot (Classic Scanner)
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: acsb-crypto-bot-state
+  group: acsb-classic-scanner
   cancel-in-progress: false
 
 jobs:
@@ -28,11 +28,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install dependencies
         run: npm install --no-audit --no-fund --omit=dev --legacy-peer-deps
 
@@ -45,7 +40,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
         run: |
-          echo "Node: $(node -v) | Python: $(python3 --version)"
+          echo "Node: $(node -v)"
           echo "HAS_SUPABASE_URL=$([ -n "$SUPABASE_URL" ] && echo true || echo false)"
           echo "HAS_SUPABASE_SERVICE_ROLE_KEY=$([ -n "$SUPABASE_SERVICE_ROLE_KEY" ] && echo true || echo false)"
           echo "HAS_SUPABASE_ANON_KEY=$([ -n "$SUPABASE_ANON_KEY" ] && echo true || echo false)"
@@ -54,9 +49,8 @@ jobs:
           echo "APP_BASE_URL=$APP_BASE_URL"
           node --check bot_worker.js
           node --check scripts/bot-worker.js
-          python3 -m py_compile super_ten_engine.py obi_engine.py
 
-      - name: Run continuous ACSB full-market worker (5h cycle, 15s pause)
+      - name: Run continuous Classic Scanner worker (5h cycle, 15s pause)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -65,7 +59,6 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
           MAX_ACTIVE_TRADES: '50'
-          SCAN_SYMBOLS: 'ALL'
           SCAN_TIMEFRAME: '15m'
           MAX_RUNTIME_MS: '18000000'
         run: node bot_worker.js

@@ -577,7 +577,7 @@ export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
                 {searching ? 'Firestore রেকর্ড খোঁজা হচ্ছে...' : 'Deep Forensic Post-Mortem তৈরি হচ্ছে...'}
               </div>
               <p className="text-[11px] text-[#94A3B8]">
-                Reading Supabase signals_history, SUPER TEN snapshots &amp; live Binance audit
+                Reading Supabase signals_history, indicator snapshots &amp; live Binance audit
               </p>
             </div>
           )}
@@ -774,7 +774,7 @@ export const AiAnalysisScreen: React.FC<AiProps> = ({ setCurrentScreen }) => {
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        SUPER TEN (10)
+                        Core (10)
                       </button>
                       <button
                         type="button"

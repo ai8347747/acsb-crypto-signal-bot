@@ -489,21 +489,9 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
-  const refreshSuperTen = useCallback(async (symbolOverride?: string) => {
-    const sym = (symbolOverride || activeSymbolRef.current || 'BTCUSDT').toUpperCase();
-    const reqId = ++superTenReqIdRef.current;
-    try {
-      const json = await fetchJsonWithTimeout(`/api/super-ten/live?symbol=${encodeURIComponent(sym)}`, 7_000);
-      if (reqId !== superTenReqIdRef.current) return;
-      if (json?.superTen) {
-        setSuperTen(json.superTen as SuperTenPayload);
-        if (json.superTen.obi) {
-          setObiEngine(json.superTen.obi as ObiEngineTelemetry);
-        }
-      }
-    } catch {
-      // Keep last good snapshot
-    }
+  const refreshSuperTen = useCallback(async (_symbolOverride?: string) => {
+    // Retired Python SUPER TEN endpoint disabled (ACSB runs exclusively on Classic Scanner).
+    return;
   }, []);
 
   // Single centralized 15-second background sync loop shared across ALL tabs
@@ -535,7 +523,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void refreshSuperTen(activeSymbol);
   }, [activeSymbol, refreshIndicatorFeeds, refreshSuperTen]);
 
-  // Persistent Supabase Realtime listener for worker SUPER TEN snapshots on signals_history
+  // Read-only Supabase Realtime listener for historical indicator snapshots on signals_history
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     let cancelled = false;

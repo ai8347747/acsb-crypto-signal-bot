@@ -103,8 +103,8 @@ const CONFIGURED_USDT_PAIRS = [
 
 const STRICT_SCORE_THRESHOLD = 85;
 const MIN_CONFLUENCE_CONDITIONS = 4;
-const MAX_ACTIVE_SIGNALS = 10;
-const DEFAULT_LEVERAGE = 20;
+const MAX_ACTIVE_SIGNALS = Math.max(1, Math.min(50, Number(process.env.MAX_ACTIVE_TRADES || process.env.MAX_ACTIVE_SIGNALS || 50)));
+const DEFAULT_LEVERAGE = Math.min(5, Math.max(1, Number(process.env.MAX_LEVERAGE || 5)));
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_CLOSED_HISTORY = 100;
 const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000;
@@ -188,7 +188,7 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       reasonBreakdown: sig.reasonBreakdown ?? null,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
-      source: 'ACSB_BOT_JS'
+      source: 'CLASSIC_SCANNER_WORKER'
     },
     created_at: new Date(createdMs).toISOString(),
     updated_at: new Date(nowMs).toISOString()
@@ -403,7 +403,7 @@ async function fetchLivePricesMap(symbols) {
   return priceMap;
 }
 
-async function fetchKlines(symbol, interval, { limit = 100, startTime } = {}) {
+async function fetchKlines(symbol, interval, { limit = 100, startTime, includeOpen = false } = {}) {
   const params = new URLSearchParams({
     symbol,
     interval,
@@ -414,7 +414,7 @@ async function fetchKlines(symbol, interval, { limit = 100, startTime } = {}) {
   }
   const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`);
   if (!Array.isArray(raw)) return [];
-  return raw.map((k) => ({
+  const parsed = raw.map((k) => ({
     openTime: Number(k[0]),
     open: parseFloat(k[1]),
     high: parseFloat(k[2]),
@@ -424,6 +424,10 @@ async function fetchKlines(symbol, interval, { limit = 100, startTime } = {}) {
     closeTime: Number(k[6]),
     takerBuyBaseVol: parseFloat(k[9])
   }));
+  if (includeOpen || parsed.length <= 1) return parsed;
+  const nowMs = Date.now();
+  const closed = parsed.filter((b) => !Number.isFinite(b.closeTime) || b.closeTime <= nowMs);
+  return closed.length < parsed.length ? closed : parsed.slice(0, -1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1292,7 +1296,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
 
     let candles = [];
     try {
-      candles = await fetchKlines(sig.symbol, '1m', { startTime: startMs, limit: 1000 });
+      candles = await fetchKlines(sig.symbol, '1m', { startTime: startMs, limit: 1000, includeOpen: true });
     } catch (err) {
       console.warn(`[Monitor] Failed 1m klines for ${sig.symbol}: ${err.message}`);
     }
@@ -1572,7 +1576,7 @@ async function runBot() {
     }
   }
 
-  // Rank qualifying 85%+ institutional setups and cap simultaneous active signals at MAX_ACTIVE_SIGNALS (10)
+  // Rank qualifying 85%+ institutional setups and cap simultaneous active signals at MAX_ACTIVE_SIGNALS (50)
   verifiedSetups.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (b.confluenceConditionsMet !== a.confluenceConditionsMet) {

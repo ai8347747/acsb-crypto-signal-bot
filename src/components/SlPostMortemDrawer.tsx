@@ -806,7 +806,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
               {data?.engineSource && (
                 <>
                   <span>•</span>
-                  <span className="text-cyan-300">{data.engineSource === 'PYTHON_FASTAPI_RENDER' ? 'Python Quant Engine' : 'TS Backup Engine'}</span>
+                  <span className="text-cyan-300">Classic Scanner Engine</span>
                 </>
               )}
             </div>

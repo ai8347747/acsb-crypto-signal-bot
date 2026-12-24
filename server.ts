@@ -28,8 +28,6 @@ import {
   type LearnedCalibrationBadge
 } from './worker/stateStore';
 import { acsbScannerService, isEmbeddedScannerEnabled } from './worker/scannerService';
-import { obiBridge } from './obiBridge.js';
-import { superTenBridge } from './superTenBridge.js';
 import {
   DEFAULT_PORTFOLIO_TIMEZONE,
   resolveSafeTimeZone,
@@ -72,7 +70,9 @@ function resolvePythonFastApiUrl(rawEnv?: string): string {
 }
 
 const PYTHON_FASTAPI_URL = resolvePythonFastApiUrl(process.env.PYTHON_FASTAPI_URL);
-const PYTHON_FASTAPI_TIMEOUT_MS = 30_000;
+const PYTHON_FASTAPI_TIMEOUT_MS = 4_500;
+const PYTHON_OFFLINE_BACKOFF_MS = 60_000;
+let pythonOfflineBackoffUntilMs = 0;
 
 interface PythonEngineStatusState {
   online: boolean;
@@ -130,6 +130,9 @@ async function checkPythonEngineHealth(force = false): Promise<PythonEngineStatu
   if (!force && pythonEngineStatusCache.checkedAt && now - pythonEngineStatusCache.checkedAt < 20_000) {
     return pythonEngineStatusCache;
   }
+  if (!force && now < pythonOfflineBackoffUntilMs) {
+    return pythonEngineStatusCache;
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), PYTHON_FASTAPI_TIMEOUT_MS);
   const started = Date.now();
@@ -141,7 +144,8 @@ async function checkPythonEngineHealth(force = false): Promise<PythonEngineStatu
     const latencyMs = Date.now() - started;
     if (!res.ok) {
       const detail = await readUpstreamErrorDetail(res);
-      console.error(`[Python Quant /healthz HTTP ${res.status}] ${detail}`);
+      console.warn(`[Python Quant /healthz HTTP ${res.status}] ${detail} — using TS Backup`);
+      pythonOfflineBackoffUntilMs = Date.now() + PYTHON_OFFLINE_BACKOFF_MS;
       pythonEngineStatusCache = {
         online: false,
         host: pythonEngineHost,
@@ -158,6 +162,7 @@ async function checkPythonEngineHealth(force = false): Promise<PythonEngineStatu
     }
     const json: any = await res.json();
     const isOk = Boolean(json?.ok);
+    pythonOfflineBackoffUntilMs = isOk ? 0 : Date.now() + PYTHON_OFFLINE_BACKOFF_MS;
     pythonEngineStatusCache = {
       online: isOk,
       host: pythonEngineHost,
@@ -172,8 +177,10 @@ async function checkPythonEngineHealth(force = false): Promise<PythonEngineStatu
     };
     return pythonEngineStatusCache;
   } catch (err: any) {
-    const msg = err?.name === 'AbortError' ? 'Timeout (30s)' : err?.message || 'Unreachable';
-    console.error(`[Python Quant /healthz Error] ${msg}`);
+    const timeoutSec = Math.round(PYTHON_FASTAPI_TIMEOUT_MS / 1000);
+    const msg = err?.name === 'AbortError' ? `Timeout (${timeoutSec}s)` : err?.message || 'Unreachable';
+    console.warn(`[Python Quant /healthz Fallback] ${msg} — using TS Backup`);
+    pythonOfflineBackoffUntilMs = Date.now() + PYTHON_OFFLINE_BACKOFF_MS;
     pythonEngineStatusCache = {
       online: false,
       host: pythonEngineHost,
@@ -197,6 +204,9 @@ async function postPythonFastApi<T = any>(
   body: unknown,
   timeoutMs = PYTHON_FASTAPI_TIMEOUT_MS
 ): Promise<T | null> {
+  if (Date.now() < pythonOfflineBackoffUntilMs) {
+    return null;
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const started = Date.now();
@@ -210,7 +220,8 @@ async function postPythonFastApi<T = any>(
     const latencyMs = Date.now() - started;
     if (!res.ok) {
       const detail = await readUpstreamErrorDetail(res);
-      console.error(`[Python Quant ${endpoint} HTTP ${res.status}] ${detail}`);
+      console.warn(`[Python Quant ${endpoint} HTTP ${res.status}] ${detail} — using TS Backup`);
+      pythonOfflineBackoffUntilMs = Date.now() + PYTHON_OFFLINE_BACKOFF_MS;
       pythonEngineStatusCache = {
         ...pythonEngineStatusCache,
         online: false,
@@ -223,6 +234,7 @@ async function postPythonFastApi<T = any>(
       return null;
     }
     const json = (await res.json()) as T;
+    pythonOfflineBackoffUntilMs = 0;
     pythonEngineStatusCache = {
       ...pythonEngineStatusCache,
       online: true,
@@ -235,8 +247,10 @@ async function postPythonFastApi<T = any>(
     };
     return json;
   } catch (err: any) {
-    const msg = err?.name === 'AbortError' ? 'Timeout (30s)' : err?.message || 'Unreachable';
-    console.error(`[Python Quant ${endpoint} Error] ${msg}`);
+    const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+    const msg = err?.name === 'AbortError' ? `Timeout (${timeoutSec}s)` : err?.message || 'Unreachable';
+    console.warn(`[Python Quant ${endpoint} Fallback] ${msg} — using TS Backup`);
+    pythonOfflineBackoffUntilMs = Date.now() + PYTHON_OFFLINE_BACKOFF_MS;
     pythonEngineStatusCache = {
       ...pythonEngineStatusCache,
       online: false,
@@ -350,20 +364,25 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000, headers?: Rec
 }
 
 async function fetchBinanceKlinesServer(symbol: string, interval: string, limit: number) {
+  const now = Date.now();
   for (const host of BINANCE_HOSTS) {
     const data = await fetchJsonWithTimeout(
       `${host}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
     );
     if (Array.isArray(data) && data.length > 0) {
-      return data.map((k: any[]) => ({
+      const mapped = data.map((k: any[]) => ({
         openTime: Number(k[0]),
         open: parseFloat(k[1]),
         high: parseFloat(k[2]),
         low: parseFloat(k[3]),
         close: parseFloat(k[4]),
         volume: parseFloat(k[5]),
+        closeTime: Number(k[6]),
         takerBuyBaseVol: parseFloat(k[9])
       }));
+      // Drop any still-forming unclosed candle before running indicators
+      const closed = mapped.filter((bar) => Number.isFinite(bar.closeTime) ? bar.closeTime <= now : true);
+      return closed.length > 0 ? closed : mapped.slice(0, -1);
     }
   }
   return [];
@@ -2679,141 +2698,7 @@ $${live.fmt(tp3Price)}
             })
           : null;
 
-      // Evaluate real-time Python AccurateOBIEngine via obiBridge.js
-      let obiEngineResult: any = null;
-      try {
-        let obiBids = publicFeeds.orderBookRaw?.bids || [];
-        let obiAsks = publicFeeds.orderBookRaw?.asks || [];
-        if (obiBids.length === 0 || obiAsks.length === 0) {
-          for (const host of ['https://fapi.binance.com/fapi/v1/depth', ...BINANCE_HOSTS.map((h) => `${h}/api/v3/depth`)]) {
-            const d = await fetchJsonWithTimeout(`${host}?symbol=${encodeURIComponent(symbol)}&limit=20`, 4000);
-            if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0 && d.asks.length > 0) {
-              obiBids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-              obiAsks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-              break;
-            }
-          }
-        }
-        const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
-        let btcDumpGuard = false;
-        if (btcRef.length >= 2) {
-          const prevC = btcRef[btcRef.length - 2].open || btcRef[btcRef.length - 2].close;
-          const lastC = btcRef[btcRef.length - 1].close;
-          if (prevC > 0 && ((lastC - prevC) / prevC) * 100 <= -1.5) {
-            btcDumpGuard = true;
-          }
-        }
-        const spotPerpBasis = publicFeeds.spotPerpBasis?.basisPct ?? 0;
-        const oiSupport = publicFeeds.openInterest?.oiDeltaPct ?? 0;
-        let betaSupport = 0;
-        if (barsPrimary.length >= 5) {
-          const base5 = barsPrimary[barsPrimary.length - 5].close;
-          const currC = barsPrimary[barsPrimary.length - 1].close;
-          if (base5 > 0) betaSupport = ((currC - base5) / base5) * 100;
-        }
-        obiEngineResult = await obiBridge.evaluateSnapshot({
-          symbol,
-          bids: obiBids,
-          asks: obiAsks,
-          btcDumpGuard,
-          spotPerpBasis,
-          betaSupport,
-          oiSupport,
-          ts: Date.now()
-        });
-
-        // Overlay AccurateOBIEngine result onto quant65.indicators ml_obi_dom entry
-        if (quant65 && obiEngineResult && obiEngineResult.mid_price > 0) {
-          const idx = quant65.indicators.findIndex((ind) => ind.id === 'ml_obi_dom');
-          const sigMapped =
-            obiEngineResult.signal === 'LONG'
-              ? 'BULLISH'
-              : obiEngineResult.signal === 'SHORT'
-              ? 'BEARISH'
-              : 'NEUTRAL';
-          const noteText = `OBI EMA ${obiEngineResult.obi_ema >= 0 ? '+' : ''}${Number(obiEngineResult.obi_ema).toFixed(3)} · Z ${obiEngineResult.z_score >= 0 ? '+' : ''}${Number(obiEngineResult.z_score).toFixed(2)} · ${obiEngineResult.reason}`;
-          if (idx >= 0) {
-            quant65.indicators[idx] = {
-              ...quant65.indicators[idx],
-              status: 'ACTIVE',
-              signal: sigMapped,
-              score: Number(obiEngineResult.obi_ema),
-              rawValue: Number(obiEngineResult.obi_weighted),
-              confidencePct: Number(obiEngineResult.confidence),
-              dynamicWeight: Number(obiEngineResult.dyn_weight),
-              note: noteText
-            };
-          }
-        }
-      } catch (obiErr: any) {
-        console.error('[OBIBridge] telemetry evaluation fallback:', obiErr?.message || obiErr);
-      }
-
-      // Evaluate real-time Python SuperTenEngine via superTenBridge.js
-      let superTenResult: any = null;
-      try {
-        let stBids = publicFeeds.orderBookRaw?.bids || [];
-        let stAsks = publicFeeds.orderBookRaw?.asks || [];
-        if (stBids.length === 0 || stAsks.length === 0) {
-          stBids = obiEngineResult?.mid_price > 0 ? [] : stBids;
-          for (const host of ['https://fapi.binance.com/fapi/v1/depth', ...BINANCE_HOSTS.map((h) => `${h}/api/v3/depth`)]) {
-            const d = await fetchJsonWithTimeout(`${host}?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
-            if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0 && d.asks.length > 0) {
-              stBids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-              stAsks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-              break;
-            }
-          }
-        }
-        const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
-        const spotPerpBasis = publicFeeds.spotPerpBasis?.basisPct ?? 0;
-        const oiSupport = publicFeeds.openInterest?.oiDeltaPct ?? 0;
-        let betaSupport = 0;
-        if (barsPrimary.length >= 5) {
-          const base5 = barsPrimary[barsPrimary.length - 5].close;
-          const currC = barsPrimary[barsPrimary.length - 1].close;
-          if (base5 > 0) betaSupport = ((currC - base5) / base5) * 100;
-        }
-        superTenResult = await superTenBridge.evaluateSnapshot({
-          symbol,
-          candles_primary: barsPrimary,
-          candles_1h: bars1h,
-          candles_4h: bars4h,
-          btc_candles_primary: btcRef,
-          agg_trades: publicFeeds.aggTrades || [],
-          orderbook: { bids: stBids, asks: stAsks },
-          spotPerpBasis,
-          betaSupport,
-          oiSupport,
-          ts: Date.now()
-        });
-
-        // Keep quant65.indicators synced for all 10 SUPER TEN indicators
-        if (quant65 && superTenResult?.indicators) {
-          for (const [indId, stObj] of Object.entries<any>(superTenResult.indicators)) {
-            const idx = quant65.indicators.findIndex((ind) => ind.id === indId);
-            if (idx >= 0 && stObj) {
-              const sig =
-                stObj.signal === 'BULLISH' || stObj.signal === 'LONG'
-                  ? 'BULLISH'
-                  : stObj.signal === 'BEARISH' || stObj.signal === 'SHORT'
-                  ? 'BEARISH'
-                  : 'NEUTRAL';
-              quant65.indicators[idx] = {
-                ...quant65.indicators[idx],
-                status: stObj.status === 'DATA_UNAVAILABLE' ? 'DATA_UNAVAILABLE' : 'ACTIVE',
-                signal: sig,
-                confidencePct: Number(stObj.confidence ?? quant65.indicators[idx].confidencePct),
-                dynamicWeight: Number(stObj.dyn_weight ?? quant65.indicators[idx].dynamicWeight),
-                note: typeof stObj.summary === 'string' ? stObj.summary : quant65.indicators[idx].note
-              };
-            }
-          }
-        }
-      } catch (stErr: any) {
-        console.error('[SuperTenBridge] telemetry evaluation fallback:', stErr?.message || stErr);
-      }
-
+      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Classic Scanner.
       res.json({
         symbol,
         hybridMode: pythonOnline ? 'PYTHON_FASTAPI_RENDER' : 'TS_EMERGENCY_BACKUP',
@@ -2829,260 +2714,15 @@ $${live.fmt(tp3Price)}
         quant65,
         multiAgent,
         publicFeeds,
-        obiEngine: obiEngineResult,
-        superTen: superTenResult
+        obiEngine: null,
+        superTen: null
       });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'API Connection Error' });
     }
   });
 
-  // Real-time Python AccurateOBIEngine endpoint via obiBridge.js
-  app.get('/api/obi/live', async (req, res) => {
-    try {
-      const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'BTCUSDT';
-      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
-      const emaPeriod = req.query.emaPeriod !== undefined ? Number(req.query.emaPeriod) : undefined;
-      const zThreshold = req.query.zThreshold !== undefined ? Number(req.query.zThreshold) : undefined;
-
-      // Fresh top-20 orderbook snapshot with multi-exchange fallback
-      let bids: Array<[number, number]> = [];
-      let asks: Array<[number, number]> = [];
-      let sourceExchange = 'none';
-
-      const fapiDepth = await fetchJsonWithTimeout(
-        `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=20`,
-        3500
-      );
-      if (Array.isArray(fapiDepth?.bids) && Array.isArray(fapiDepth?.asks) && fapiDepth.bids.length > 0) {
-        bids = fapiDepth.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-        asks = fapiDepth.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-        sourceExchange = 'binance_futures';
-      }
-
-      if (bids.length === 0 || asks.length === 0) {
-        const bybitDepth = await fetchJsonWithTimeout(
-          `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=25`,
-          3500
-        );
-        const resOb = bybitDepth?.result;
-        if (Array.isArray(resOb?.b) && Array.isArray(resOb?.a) && resOb.b.length > 0) {
-          bids = resOb.b.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-          asks = resOb.a.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-          sourceExchange = 'bybit_linear';
-        }
-      }
-
-      if (bids.length === 0 || asks.length === 0) {
-        for (const host of BINANCE_HOSTS) {
-          const d = await fetchJsonWithTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
-          if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0) {
-            bids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-            asks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-            sourceExchange = 'binance_spot';
-            break;
-          }
-        }
-      }
-
-      const [publicFeeds, btc5m] = await Promise.all([
-        fetchInstitutionalPublicFeeds(symbol).catch(() => null),
-        fetchBinanceKlinesServer('BTCUSDT', '5m', 4).catch(() => [])
-      ]);
-
-      if ((bids.length === 0 || asks.length === 0) && publicFeeds?.orderBookRaw) {
-        bids = publicFeeds.orderBookRaw.bids || [];
-        asks = publicFeeds.orderBookRaw.asks || [];
-        sourceExchange = 'cached_feed';
-      }
-
-      let btcDumpGuard = false;
-      if (btc5m.length >= 2) {
-        const prevOpen = btc5m[btc5m.length - 2].open;
-        const currClose = btc5m[btc5m.length - 1].close;
-        if (prevOpen > 0 && ((currClose - prevOpen) / prevOpen) * 100 <= -1.5) {
-          btcDumpGuard = true;
-        }
-      }
-
-      const spotPerpBasis = publicFeeds?.spotPerpBasis?.basisPct ?? 0;
-      const oiSupport = publicFeeds?.openInterest?.oiDeltaPct ?? 0;
-      const betaSupport =
-        publicFeeds?.topLongShort?.longShortRatio !== undefined
-          ? publicFeeds.topLongShort.longShortRatio - 1.0
-          : 0;
-
-      const obi = await obiBridge.evaluateSnapshot({
-        symbol,
-        bids,
-        asks,
-        btcDumpGuard,
-        spotPerpBasis,
-        betaSupport,
-        oiSupport,
-        emaPeriod,
-        zThreshold,
-        ts: Date.now()
-      });
-
-      res.json({
-        ok: true,
-        sourceExchange,
-        bridgeStatus: obiBridge.getStatus(),
-        context: { btcDumpGuard, spotPerpBasis, betaSupport, oiSupport },
-        obi
-      });
-    } catch (err: any) {
-      res.status(502).json({
-        ok: false,
-        error: err?.message || 'OBI engine evaluation failed',
-        bridgeStatus: obiBridge.getStatus()
-      });
-    }
-  });
-
-  app.post('/api/obi/outcome', async (req, res) => {
-    try {
-      const rawSym = String(req.body?.symbol || 'BTCUSDT').trim().toUpperCase();
-      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
-      const outcome = Number(req.body?.outcome);
-      if (outcome !== 0 && outcome !== 1) {
-        return res.status(400).json({ ok: false, error: 'outcome must be 0 (loss) or 1 (win)' });
-      }
-      const result = await obiBridge.recordOutcome(symbol, outcome);
-      res.json(result);
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed recording OBI outcome' });
-    }
-  });
-
-  // Real-time Python SuperTenEngine endpoint via superTenBridge.js
-  app.get('/api/super-ten/live', async (req, res) => {
-    try {
-      const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'BTCUSDT';
-      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
-
-      const [barsPrimary, bars1h, bars4h, btcBarsPrimary, publicFeeds] = await Promise.all([
-        fetchBinanceKlinesServer(symbol, '15m', 200),
-        fetchBinanceKlinesServer(symbol, '1h', 120),
-        fetchBinanceKlinesServer(symbol, '4h', 120),
-        symbol === 'BTCUSDT' ? Promise.resolve([]) : fetchBinanceKlinesServer('BTCUSDT', '15m', 120),
-        fetchInstitutionalPublicFeeds(symbol).catch(() => null)
-      ]);
-
-      // Fresh top-20 orderbook snapshot with multi-exchange fallback
-      let bids: Array<[number, number]> = [];
-      let asks: Array<[number, number]> = [];
-      let sourceExchange = 'none';
-
-      const fapiDepth = await fetchJsonWithTimeout(
-        `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=20`,
-        3500
-      );
-      if (Array.isArray(fapiDepth?.bids) && Array.isArray(fapiDepth?.asks) && fapiDepth.bids.length > 0) {
-        bids = fapiDepth.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-        asks = fapiDepth.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-        sourceExchange = 'binance_futures';
-      }
-
-      if (bids.length === 0 || asks.length === 0) {
-        const bybitDepth = await fetchJsonWithTimeout(
-          `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=25`,
-          3500
-        );
-        const resOb = bybitDepth?.result;
-        if (Array.isArray(resOb?.b) && Array.isArray(resOb?.a) && resOb.b.length > 0) {
-          bids = resOb.b.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-          asks = resOb.a.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-          sourceExchange = 'bybit_linear';
-        }
-      }
-
-      if (bids.length === 0 || asks.length === 0) {
-        for (const host of BINANCE_HOSTS) {
-          const d = await fetchJsonWithTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=20`, 3500);
-          if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0) {
-            bids = d.bids.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-            asks = d.asks.slice(0, 20).map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number]);
-            sourceExchange = 'binance_spot';
-            break;
-          }
-        }
-      }
-
-      if ((bids.length === 0 || asks.length === 0) && publicFeeds?.orderBookRaw) {
-        bids = publicFeeds.orderBookRaw.bids || [];
-        asks = publicFeeds.orderBookRaw.asks || [];
-        sourceExchange = 'cached_feed';
-      }
-
-      const btcRef = symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary;
-      const spotPerpBasis = publicFeeds?.spotPerpBasis?.basisPct ?? 0;
-      const oiSupport = publicFeeds?.openInterest?.oiDeltaPct ?? 0;
-      const betaSupport =
-        publicFeeds?.topLongShort?.longShortRatio !== undefined
-          ? publicFeeds.topLongShort.longShortRatio - 1.0
-          : 0;
-
-      const superTen = await superTenBridge.evaluateSnapshot({
-        symbol,
-        candles_primary: barsPrimary,
-        candles_1h: bars1h,
-        candles_4h: bars4h,
-        btc_candles_primary: btcRef,
-        agg_trades: publicFeeds?.aggTrades || [],
-        orderbook: { bids, asks },
-        spotPerpBasis,
-        betaSupport,
-        oiSupport,
-        ts: Date.now()
-      });
-
-      res.json({
-        ok: true,
-        sourceExchange,
-        bridgeStatus: superTenBridge.getStatus(),
-        superTen
-      });
-    } catch (err: any) {
-      res.status(502).json({
-        ok: false,
-        error: err?.message || 'Super Ten engine evaluation failed',
-        bridgeStatus: superTenBridge.getStatus()
-      });
-    }
-  });
-
-  app.post('/api/super-ten/outcome', async (req, res) => {
-    try {
-      const rawSym = String(req.body?.symbol || 'BTCUSDT').trim().toUpperCase();
-      const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
-      const rawInd = String(req.body?.indicatorId || 'ml_obi_dom').trim();
-      const validIds = new Set([
-        'tr_supertrend',
-        'tr_adx',
-        'osc_rsi_14',
-        'osc_ttm_squeeze',
-        'of_session_vwap',
-        'of_cvd',
-        'smc_fvg',
-        'smc_mtf_align',
-        'ml_btc_dump_guard',
-        'ml_obi_dom'
-      ]);
-      if (!validIds.has(rawInd)) {
-        return res.status(400).json({ ok: false, error: 'Invalid SUPER TEN indicatorId' });
-      }
-      const outcome = Number(req.body?.outcome);
-      if (outcome !== 0 && outcome !== 1) {
-        return res.status(400).json({ ok: false, error: 'outcome must be 0 (loss) or 1 (win)' });
-      }
-      const result = await superTenBridge.recordOutcome(symbol, rawInd, outcome);
-      res.json(result);
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed recording Super Ten outcome' });
-    }
-  });
+  // OBI & SUPER TEN Python engine endpoints removed (Classic Scanner only).
 
   // Return Self-Learning Indicator Calibration State
   app.get('/api/indicators/calibration', async (_req, res) => {
@@ -3308,20 +2948,7 @@ $${live.fmt(tp3Price)}
     }
   });
 
-  const gracefulShutdown = () => {
-    try {
-      obiBridge.close();
-    } catch {
-      // Ignore cleanup errors
-    }
-    try {
-      superTenBridge.close();
-    } catch {
-      // Ignore cleanup errors
-    }
-  };
-  process.once('SIGTERM', gracefulShutdown);
-  process.once('SIGINT', gracefulShutdown);
+  // Graceful shutdown placeholder (Python bridges retired)
 }
 
 startServer();

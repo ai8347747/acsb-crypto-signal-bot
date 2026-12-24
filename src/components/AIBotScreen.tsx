@@ -804,7 +804,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                         <div className="flex items-center justify-between mb-2">
                           <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
                             <Trophy className="w-3.5 h-3.5" />
-                            <span>Top Culprit Leaderboard (SUPER TEN)</span>
+                            <span>Top Culprit Leaderboard (Indicators)</span>
                           </h2>
                           {reportIdx === 0 && activeIndFilter && (
                             <button
