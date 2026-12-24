@@ -169,7 +169,7 @@ export function buildNewSignalTelegramMessage({
   pair,
   timeframe = '15m',
   direction,
-  leverageNum = 10,
+  leverageNum = 5,
   entryRange,
   entryPrice,
   stopLossFormatted,
@@ -267,7 +267,6 @@ export function buildNewSignalTelegramMessage({
  * @param {string} [params.eventPriceFormatted]
  * @param {number} [params.stopLossPrice]
  * @param {string} [params.stopLossFormatted]
- * @param {boolean} [params.breakevenActive]
  * @param {number} [params.roiPct]
  * @param {string} [params.periodText]
  * @param {string|number|null} [params.chatId]
@@ -278,19 +277,18 @@ export function buildNewSignalTelegramMessage({
 export function buildFollowUpTelegramMessage({
   signalId,
   signalCode,
-  eventType, // 'TP1' | 'TP2' | 'TP3' | 'TP' | 'BE' | 'SL'
+  eventType, // 'TP1' | 'TP2' | 'TP3' | 'TP' | 'SL'
   targetLevel,
   pair,
   timeframe = '15m',
   direction,
-  leverageNum = 10,
+  leverageNum = 5,
   entryPrice,
   entryPriceFormatted,
   eventPrice,
   eventPriceFormatted,
   stopLossPrice,
   stopLossFormatted,
-  breakevenActive = false,
   roiPct = 0,
   periodText = '',
   chatId,
@@ -325,30 +323,19 @@ export function buildFollowUpTelegramMessage({
   let priceLine = '';
   let slLine = '';
 
-  if (eventType === 'BE') {
-    titleLine = `🛡 <b>BREAKEVEN SL ACTIVATED — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
-    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>`;
-    slLine = `🛡 <b>Stop Loss:</b> <code>${escapeTgHtml(epStr)}</code> (Moved to BE ✓)`;
-  } else if (eventType === 'SL') {
+  if (eventType === 'SL') {
     titleLine = `🛑 <b>SL HIT — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
-    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n❌ <b>Stop Loss Hit:</b> <code>${escapeTgHtml(hitStr)}</code> (${signedRoi} ROI)`;
-    slLine = breakevenActive ? `🛡 <b>Status:</b> Closed at Breakeven SL` : `🛡 <b>Status:</b> STOPPED OUT`;
+    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n❌ <b>Stop Loss Hit:</b> <code>${escapeTgHtml(hitStr)}</code> (${signedRoi} Net ROI)`;
+    slLine = `🛡 <b>Status:</b> STOPPED OUT`;
   } else {
     const lvl = targetLevel || (eventType === 'TP2' ? 2 : eventType === 'TP3' ? 3 : 1);
     const tpIcon = lvl >= 2 ? '🎯' : '✅';
     titleLine = `${tpIcon} <b>TP${lvl} HIT! — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
-    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n💰 <b>Target Price:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% ROI)`;
-    slLine = breakevenActive
-      ? `🛡 <b>Stop Loss:</b> <code>${escapeTgHtml(epStr)}</code> (Moved to BE ✓)`
-      : `🛡 <b>Stop Loss:</b> <code>${escapeTgHtml(slStr)}</code>`;
+    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n💰 <b>Target Price:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% Net ROI)`;
+    slLine = `🛡 <b>Stop Loss:</b> <code>${escapeTgHtml(slStr)}</code>`;
   }
 
-  const lines = [header, titleLine];
-  if (eventType === 'BE') {
-    lines.push(priceLine, slLine, `📌 <b>Protection:</b> Trade is now risk-free at entry price.`);
-  } else {
-    lines.push(priceLine, slLine);
-  }
+  const lines = [header, titleLine, priceLine, slLine];
   if (periodText) {
     lines.push(`⏱ <b>Duration:</b> ${escapeTgHtml(periodText)}`);
   }

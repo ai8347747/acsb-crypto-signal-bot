@@ -1,9 +1,4 @@
 export type ScreenType = 
-  | 'splash'
-  | 'login'
-  | 'register'
-  | 'forgot'
-  | 'otp'
   | 'home'
   | 'signals'
   | 'signal-detail'

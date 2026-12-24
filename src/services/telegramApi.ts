@@ -298,7 +298,7 @@ export function formatTelegramSignalHtml(
   const dirIcon = sig.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
   const displayCode = formatSignalDisplayCode(sig.id, options.signalCode);
   const signalUrl = buildAppSignalDeepLink(sig.id, 'signals');
-  const timeframe = options.timeframe || '1H';
+  const timeframe = options.timeframe || '15m';
   const tpLines = [
     ...sig.scalpingTargets.map(
       (tp) => `🎯 <b>TP${tp.targetNum}:</b> <code>${escapeHtml(tp.price)}</code> (${escapeHtml(tp.roi)})`
@@ -331,12 +331,11 @@ export function formatTelegramTpSlAlertHtml(params: {
   timeframe?: string;
   direction: 'LONG' | 'SHORT';
   leverageNum: number;
-  type: 'TP' | 'BE' | 'SL';
+  type: 'TP' | 'SL';
   targetLevel?: number;
   targetPriceFormatted: string;
   entryPriceFormatted: string;
   stopLossFormatted?: string;
-  breakevenActive?: boolean;
   roiPct: number;
   periodText: string;
   chatId?: string;
@@ -365,28 +364,16 @@ export function formatTelegramTpSlAlertHtml(params: {
     ? (params.stopLossFormatted.startsWith('$') ? params.stopLossFormatted : `$${params.stopLossFormatted}`)
     : targetDisplay;
 
-  if (params.type === 'BE') {
-    return (
-      `${header}\n` +
-      `🛡 <b>BREAKEVEN SL ACTIVATED — ${cleanPair}</b> (${tf} • ${params.direction} ${params.leverageNum}x)\n` +
-      `📍 <b>Original Entry:</b> <code>${escapeHtml(entryDisplay)}</code>\n` +
-      `🛡 <b>Stop Loss:</b> <code>${escapeHtml(entryDisplay)}</code> (Moved to BE ✓)\n` +
-      `⏱ <b>Duration:</b> ${period}`
-    );
-  }
-
   if (params.type === 'TP') {
     const lvl = params.targetLevel || 1;
     const icon = lvl >= 2 ? '🎯' : '✅';
     const roiStr = Math.abs(params.roiPct).toFixed(1);
-    const slLine = params.breakevenActive
-      ? `🛡 <b>Stop Loss:</b> <code>${escapeHtml(entryDisplay)}</code> (Moved to BE ✓)`
-      : `🛡 <b>Stop Loss:</b> <code>${escapeHtml(slDisplay)}</code>`;
+    const slLine = `🛡 <b>Stop Loss:</b> <code>${escapeHtml(slDisplay)}</code>`;
     return (
       `${header}\n` +
       `${icon} <b>TP${lvl} HIT! — ${cleanPair}</b> (${tf} • ${params.direction} ${params.leverageNum}x)\n` +
       `📍 <b>Original Entry:</b> <code>${escapeHtml(entryDisplay)}</code>\n` +
-      `💰 <b>Target Price:</b> <code>${escapeHtml(targetDisplay)}</code> (+${roiStr}% ROI)\n` +
+      `💰 <b>Target Price:</b> <code>${escapeHtml(targetDisplay)}</code> (+${roiStr}% NET ROI)\n` +
       `${slLine}\n` +
       `⏱ <b>Duration:</b> ${period}`
     );

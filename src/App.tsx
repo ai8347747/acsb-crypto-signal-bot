@@ -26,8 +26,6 @@ import { AuthProvider } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AlertCircle, X, RefreshCw } from 'lucide-react';
 
-const AUTH_SCREENS: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
-
 const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   home: 'home',
   signals: 'signals',
@@ -89,9 +87,7 @@ function AppContent() {
     return 'home';
   });
 
-  const showReconnectingPill = Boolean(
-    !AUTH_SCREENS.includes(currentScreen) && (signalsReconnecting || appDataReconnecting)
-  );
+  const showReconnectingPill = Boolean(signalsReconnecting || appDataReconnecting);
 
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
   const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: string | null; signalId: string | null } | null>(() => {
@@ -186,12 +182,6 @@ function AppContent() {
     }
   }, [pendingDeepLink, syncedSignals, closedSignals, isSyncingGitHub, firestoreReady, lastGitHubSyncAt, deepLinkWaitTimedOut, setPortfolioFilter, showToast]);
 
-  useEffect(() => {
-    if (AUTH_SCREENS.includes(currentScreen)) {
-      setCurrentScreen('home');
-    }
-  }, [currentScreen]);
-
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (
@@ -247,7 +237,7 @@ function AppContent() {
 
       {/* Mobile container wrapper for stunning mobile UX simulation */}
       <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
-        {(currentScreen === 'home' || AUTH_SCREENS.includes(currentScreen)) && (
+        {currentScreen === 'home' && (
           <HomeDashboard
             setCurrentScreen={setCurrentScreen}
             setSelectedSignal={setSelectedSignal}

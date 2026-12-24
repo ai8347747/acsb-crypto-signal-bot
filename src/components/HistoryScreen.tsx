@@ -452,7 +452,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
       stopLoss: acsb.stopLoss,
       confidenceScore: sig.score,
       riskLevel: sig.score >= 88 ? 'Low' : 'Medium',
-      timeframe: sig.timeframe || '1H',
+      timeframe: sig.timeframe || '15m',
       status: sig.stoppedOut
         ? 'CLOSED'
         : sig.highestTpHit >= 3
@@ -990,7 +990,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ setCurrentScreen, 
                 {monthSignals.length ? `${insightsData.avgScore.toFixed(1)}%` : '--'}
               </div>
               <div className="text-[10px] text-[#8B9BB4] mt-1">
-                1H/4H Institutional Engine
+                15m / 1H / 4H Institutional Engine
               </div>
             </div>
           </div>

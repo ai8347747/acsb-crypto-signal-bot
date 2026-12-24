@@ -1994,14 +1994,21 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
     };
   }
 
-  // Strictly READ-ONLY SELECT directly from Supabase signals_history
-  const signalsRes = await supabase
-    .from(TABLE_SIGNALS_HISTORY)
-    .select(SIGNALS_HISTORY_SELECT_COLUMNS)
-    .order('created_at', { ascending: false })
-    .limit(500);
-
-  const signalsRows = Array.isArray(signalsRes.data) ? (signalsRes.data as SignalsHistoryRow[]) : [];
+  // Strictly READ-ONLY paginated SELECT directly from Supabase signals_history (all rows)
+  const signalsRows: SignalsHistoryRow[] = [];
+  const PAGE_SIZE = 1000;
+  for (let page = 0; page < 10; page++) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    const pageRes = await supabase
+      .from(TABLE_SIGNALS_HISTORY)
+      .select(SIGNALS_HISTORY_SELECT_COLUMNS)
+      .order('created_at', { ascending: false })
+      .range(from, to);
+    if (pageRes.error || !Array.isArray(pageRes.data)) break;
+    signalsRows.push(...(pageRes.data as SignalsHistoryRow[]));
+    if (pageRes.data.length < PAGE_SIZE) break;
+  }
   const usingFallbackTable = false;
 
   // Index saved indicators_snapshot from signals_history by id

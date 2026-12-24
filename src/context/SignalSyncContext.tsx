@@ -114,11 +114,9 @@ export interface SyncedSignalItem {
   source: 'GITHUB_BOT';
   signalCode?: string;
   telegramMessageId?: number | null;
-  breakevenActive?: boolean;
   newAlertSent?: boolean;
   tp1AlertSent?: boolean;
   tp2AlertSent?: boolean;
-  beAlertSent?: boolean;
   slAlertSent?: boolean;
   lockedStatus?: 'WIN_10_ROI' | 'LOSS_SL';
   lockedAtMs?: number;
@@ -159,22 +157,19 @@ export type PortfolioFilterMode =
   | 'all'
   | 'tp'
   | 'sl'
-  | 'breakeven'
   | 'profit10'
   | 'loss10'
   | 'pending'
   | 'today_all'
   | 'today_tp'
   | 'today_sl'
-  | 'today_pending'
-  | 'today_breakeven';
+  | 'today_pending';
 
 interface SignalSyncContextValue {
   syncedSignals: SyncedSignalItem[];
   closedSignals: SyncedSignalItem[];
   allPortfolioSignals: SyncedSignalItem[];
   roi10Signals: SyncedSignalItem[];
-  breakevenSignals: SyncedSignalItem[];
   pendingSignals: SyncedSignalItem[];
   allTpHitSignals: SyncedSignalItem[];
   allSlHitSignals: SyncedSignalItem[];
@@ -183,7 +178,6 @@ interface SignalSyncContextValue {
   todayWin10Signals: SyncedSignalItem[];
   todayLossSignals: SyncedSignalItem[];
   todayPendingSignals: SyncedSignalItem[];
-  todayBreakevenSignals: SyncedSignalItem[];
   todayProfit10Signals: SyncedSignalItem[];
   todayLoss10Signals: SyncedSignalItem[];
   portfolioFilter: PortfolioFilterMode;
@@ -224,9 +218,6 @@ interface SignalSyncContextValue {
   resetSyncedSignals: () => Promise<number>;
   toAcsbSignalFormat: (sig: SyncedSignalItem) => AcsbSignal;
 }
-
-const GITHUB_SIGNALS_STATE_URL =
-  'https://raw.githubusercontent.com/ai8347747/acsb-crypto-signal-bot/main/data/signals-state.json';
 
 const LEGACY_SIGNAL_STORAGE_KEYS = [
   'acsb_synced_signals_v1',
@@ -276,8 +267,8 @@ function writeCachedSignalsSnapshot(active: SyncedSignalItem[], closed: SyncedSi
     const payload: CachedSignalsSnapshot = {
       savedAt: Date.now(),
       dateKey: getDhakaDateKey(),
-      active: active.slice(0, 300),
-      closed: closed.slice(0, 300)
+      active: active.slice(0, 500),
+      closed: closed.slice(0, 1500)
     };
     localStorage.setItem(STORAGE_SIGNALS_CACHE_KEY, JSON.stringify(payload));
   } catch {
@@ -311,9 +302,11 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
       hitRoiPct: t.hitRoiPct ?? exT?.hitRoiPct
     };
   });
-  const stoppedOut = Boolean(existing.stoppedOut || incoming.stoppedOut);
-  const entryHit = Boolean(existing.entryHit || incoming.entryHit || highestHit > 0 || stoppedOut);
-  const status: SyncedTradeStatus = stoppedOut
+  const stoppedOut = stickyWin10 ? false : Boolean(existing.stoppedOut || incoming.stoppedOut);
+  const entryHit = Boolean(existing.entryHit || incoming.entryHit || highestHit > 0 || stoppedOut || stickyWin10);
+  const status: SyncedTradeStatus = stickyWin10
+    ? ((highestHit > 0 ? `TP${highestHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
+    : stoppedOut
     ? 'STOPPED OUT'
     : highestHit > 0
     ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
@@ -493,369 +486,6 @@ function saveLockedOutcomeEntry(signalId: string, entry: LockedOutcomeEntry): vo
   }
 }
 
-function getLocalDateKey(date: Date = new Date()): string {
-  return getDhakaDateKey(date.getTime());
-}
-
-function extractLifecycleFlags(raw: Record<string, unknown>, riskObj: Record<string, unknown>) {
-  const statusStr = String(raw.status ?? '').toUpperCase().trim();
-  const statusLabelStr = String(raw.status_label ?? '').toUpperCase().trim();
-  const lifecycleTokens = [statusStr, statusLabelStr].filter(
-    t => t && t !== 'LONG' && t !== 'SHORT' && t !== 'NEUTRAL'
-  );
-
-  let highestFromFlags = 0;
-  for (let lvl = 1; lvl <= 8; lvl++) {
-    const hitBool =
-      raw[`tp${lvl}_hit`] === true ||
-      riskObj[`tp${lvl}_hit`] === true ||
-      lifecycleTokens.some(t => t.includes(`TP${lvl} HIT`) || t.includes(`TP${lvl}_HIT`));
-    if (hitBool && lvl > highestFromFlags) {
-      highestFromFlags = lvl;
-    }
-  }
-
-  const slFromFlags =
-    raw.stoppedOut === true ||
-    raw.sl_hit === true ||
-    riskObj.sl_hit === true ||
-    lifecycleTokens.some(t => t.includes('SL HIT') || t.includes('SL_HIT') || t.includes('STOPPED OUT'));
-
-  const isClosedToken =
-    raw.isClosedHistory === true ||
-    raw.archived === true ||
-    raw.frozen === true ||
-    lifecycleTokens.some(t => t === 'CLOSED' || t === 'COMPLETED' || t === 'EXPIRED');
-
-  return { highestFromFlags, slFromFlags, isClosedToken, statusStr, statusLabelStr };
-}
-
-function mapGitHubSignalToSyncedItem(raw: Record<string, unknown>): SyncedSignalItem | null {
-  const id =
-    typeof raw.id === 'string' && raw.id.trim().length > 0
-      ? raw.id.trim()
-      : typeof raw.signal_id === 'string' && raw.signal_id.trim().length > 0
-      ? raw.signal_id.trim()
-      : '';
-  if (!id) return null;
-
-  const riskObj =
-    raw.risk && typeof raw.risk === 'object' ? (raw.risk as Record<string, unknown>) : {};
-  const masterObj =
-    raw.master && typeof raw.master === 'object' ? (raw.master as Record<string, unknown>) : {};
-
-  // STRICT: derive direction ONLY from direction / risk.direction / master.direction / master.signal
-  // NEVER derive direction from status_label
-  const rawDirCandidate = String(
-    raw.direction ?? riskObj.direction ?? masterObj.direction ?? masterObj.signal ?? ''
-  )
-    .toUpperCase()
-    .trim();
-  const direction: 'LONG' | 'SHORT' | null =
-    rawDirCandidate === 'LONG' || rawDirCandidate === 'BUY'
-      ? 'LONG'
-      : rawDirCandidate === 'SHORT' || rawDirCandidate === 'SELL'
-      ? 'SHORT'
-      : null;
-  if (!direction) return null;
-
-  const rawPair =
-    typeof raw.pair === 'string' && raw.pair.trim().length > 0
-      ? raw.pair.trim().toUpperCase()
-      : typeof raw.coin === 'string' && raw.coin.trim().length > 0
-      ? raw.coin.trim().toUpperCase()
-      : '';
-  const rawSymbol =
-    typeof raw.symbol === 'string' && raw.symbol.trim().length > 0
-      ? raw.symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
-      : rawPair.replace(/[^A-Z0-9]/g, '');
-  if (!rawSymbol) return null;
-
-  const symbol = rawSymbol.endsWith('USDT') ? rawSymbol : `${rawSymbol}USDT`;
-  const pair =
-    rawPair && rawPair.includes('/')
-      ? rawPair
-      : `${symbol.replace(/USDT$/, '')}/USDT`;
-
-  const entryPrice = Number(
-    raw.entryPrice ?? raw.entry_price ?? riskObj.entry_price ?? riskObj.entryPrice ?? 0
-  );
-  const stopLossPrice = Number(
-    raw.stopLossPrice ?? raw.sl_price ?? raw.stop_loss ?? riskObj.sl_price ?? riskObj.stopLossPrice ?? 0
-  );
-  if (!Number.isFinite(entryPrice) || entryPrice <= 0 || !Number.isFinite(stopLossPrice) || stopLossPrice <= 0) {
-    return null;
-  }
-
-  const rawLev = Number(raw.leverageNum ?? raw.leverage ?? riskObj.leverage ?? 20);
-  const leverageNum = Number.isFinite(rawLev) && rawLev > 0 ? rawLev : 20;
-  const rawMargin = Number(raw.margin ?? raw.margin_usd ?? riskObj.margin ?? 50);
-  const margin = Number.isFinite(rawMargin) && rawMargin > 0 ? rawMargin : 50;
-
-  let fiveTargets: SyncedTargetLevel[] = [];
-  let extraTargets: Array<{ targetNum: number; price: string; roi: string; hit?: boolean }> = [];
-
-  if (Array.isArray(raw.targets) && raw.targets.length > 0) {
-    const rawTargets = raw.targets as Array<Record<string, unknown>>;
-    fiveTargets = rawTargets.slice(0, 5).map((t, idx) => {
-      const level = typeof t.level === 'number' ? t.level : idx + 1;
-      const price = Number(t.price ?? entryPrice);
-      const safePrice = Number.isFinite(price) && price > 0 ? price : entryPrice;
-      const priceFormatted =
-        typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(safePrice);
-      const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, safePrice, leverageNum);
-      const hit = Boolean(t.hit || raw[`tp${level}_hit`] === true || riskObj[`tp${level}_hit`] === true);
-      const hitAt =
-        typeof t.hitAtMs === 'number' ? t.hitAtMs : typeof t.hitAt === 'number' ? t.hitAt : undefined;
-      return {
-        level,
-        label: typeof t.label === 'string' ? t.label : `TP${level}`,
-        price: safePrice,
-        priceFormatted,
-        expectedRoiPct,
-        hit,
-        hitAt,
-        hitRoiPct: hit ? expectedRoiPct : undefined
-      };
-    });
-
-    extraTargets = rawTargets.slice(5, 8).map((t, idx) => {
-      const level = typeof t.level === 'number' ? t.level : idx + 6;
-      const price = Number(t.price ?? entryPrice);
-      const safePrice = Number.isFinite(price) && price > 0 ? price : entryPrice;
-      const priceFormatted =
-        typeof t.priceFormatted === 'string' ? t.priceFormatted : formatDynamicPrice(safePrice);
-      const roiPct = computeLevelRoiPct(direction, entryPrice, safePrice, leverageNum);
-      return {
-        targetNum: level,
-        price: priceFormatted,
-        roi: `+${roiPct.toFixed(1)}% ROI`,
-        hit: Boolean(t.hit)
-      };
-    });
-  } else {
-    // Support Firestore signals_history docs using nested risk.tp1_price..tp5_price
-    const builtLevels: SyncedTargetLevel[] = [];
-    for (let lvl = 1; lvl <= 5; lvl++) {
-      const tpVal = Number(
-        raw[`tp${lvl}_price`] ?? riskObj[`tp${lvl}_price`] ?? (lvl === 1 ? raw.tp1 : lvl === 2 ? raw.tp2 : lvl === 3 ? raw.tp3 : 0)
-      );
-      if (Number.isFinite(tpVal) && tpVal > 0) {
-        const expectedRoiPct = computeLevelRoiPct(direction, entryPrice, tpVal, leverageNum);
-        const hit = Boolean(raw[`tp${lvl}_hit`] === true || riskObj[`tp${lvl}_hit`] === true);
-        builtLevels.push({
-          level: lvl,
-          label: `TP${lvl}`,
-          price: tpVal,
-          priceFormatted: formatDynamicPrice(tpVal),
-          expectedRoiPct,
-          hit,
-          hitRoiPct: hit ? expectedRoiPct : undefined
-        });
-      }
-    }
-    if (builtLevels.length === 0) {
-      // Fallback only to exact leverage-based 10% ROI TP1 if doc omitted tp prices
-      const tp1Fallback = computeTenPercentTargetPrice(direction, entryPrice, leverageNum);
-      if (tp1Fallback > 0) {
-        builtLevels.push({
-          level: 1,
-          label: 'TP1',
-          price: tp1Fallback,
-          priceFormatted: formatDynamicPrice(tp1Fallback),
-          expectedRoiPct: computeLevelRoiPct(direction, entryPrice, tp1Fallback, leverageNum),
-          hit: Boolean(raw.tp1_hit === true || riskObj.tp1_hit === true)
-        });
-      }
-    }
-    if (builtLevels.length === 0) return null;
-    fiveTargets = builtLevels;
-  }
-
-  const tp3Price = fiveTargets[2]?.price || fiveTargets[fiveTargets.length - 1]?.price || entryPrice;
-  const riskMetrics = computeSignalRiskMetrics({
-    avgEntry: entryPrice,
-    stoplossPrice: stopLossPrice,
-    tp3Price,
-    leverageNum,
-    positionSizeUsd: margin * leverageNum
-  });
-
-  const dateKeyRaw =
-    typeof raw.date_key === 'string' && raw.date_key.trim().length > 0
-      ? raw.date_key.trim()
-      : typeof raw.dateKey === 'string' && raw.dateKey.trim().length > 0
-      ? raw.dateKey.trim()
-      : undefined;
-
-  const parsedCreatedAtMs =
-    parseSignalTimestampMs(raw.createdAtMs) ??
-    parseSignalTimestampMs(raw.created_at_ms) ??
-    parseSignalTimestampMs(raw.createdAt) ??
-    parseSignalTimestampMs(raw.created_at) ??
-    parseSignalTimestampMs(raw.generatedAtMs) ??
-    parseSignalTimestampMs(raw.generatedAt) ??
-    parseSignalTimestampMs(raw.timestamp);
-  const createdAtMs = parsedCreatedAtMs ?? 0;
-  const lastCheckedAtMs = parseSignalTimestampMs(raw.lastCheckedAtMs ?? raw.updated_at_ms) ?? createdAtMs;
-
-  const highestPriceSinceSignal =
-    typeof raw.highestPriceSinceSignal === 'number' && raw.highestPriceSinceSignal > 0
-      ? raw.highestPriceSinceSignal
-      : entryPrice;
-  const lowestPriceSinceSignal =
-    typeof raw.lowestPriceSinceSignal === 'number' && raw.lowestPriceSinceSignal > 0
-      ? raw.lowestPriceSinceSignal
-      : entryPrice;
-
-  const hasRawExtremes =
-    typeof raw.highestPriceSinceSignal === 'number' &&
-    raw.highestPriceSinceSignal > 0 &&
-    typeof raw.lowestPriceSinceSignal === 'number' &&
-    raw.lowestPriceSinceSignal > 0;
-  const straddledEntry =
-    hasRawExtremes &&
-    (highestPriceSinceSignal !== entryPrice || lowestPriceSinceSignal !== entryPrice) &&
-    highestPriceSinceSignal >= entryPrice * 0.998 &&
-    lowestPriceSinceSignal <= entryPrice * 1.002;
-
-  const { highestFromFlags, slFromFlags, isClosedToken, statusLabelStr } = extractLifecycleFlags(raw, riskObj);
-  const highestTargetHit = fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0);
-  const highestTpHit = Math.max(
-    typeof raw.highestTpHit === 'number' ? raw.highestTpHit : 0,
-    highestFromFlags,
-    highestTargetHit
-  );
-  const stoppedOut = slFromFlags;
-  const entryHit =
-    Boolean(raw.entryHit) ||
-    Boolean(raw.entry_hit) ||
-    Boolean(raw.entryTelegramSent) ||
-    highestTpHit > 0 ||
-    stoppedOut ||
-    straddledEntry;
-  const entryHitAt =
-    parseSignalTimestampMs(raw.entryHitAtMs) ??
-    parseSignalTimestampMs(raw.entryHitAt) ??
-    (entryHit ? (createdAtMs > 0 ? createdAtMs : lastCheckedAtMs > 0 ? lastCheckedAtMs : undefined) : undefined);
-  const stoppedOutAt =
-    parseSignalTimestampMs(raw.stoppedOutAtMs) ??
-    parseSignalTimestampMs(raw.stoppedOutAt) ??
-    undefined;
-
-  const status: SyncedTradeStatus = stoppedOut
-    ? 'STOPPED OUT'
-    : highestTpHit > 0
-    ? (`TP${highestTpHit} HIT ✅` as SyncedTradeStatus)
-    : isClosedToken
-    ? 'MONITORING'
-    : 'MONITORING';
-
-  const rawLocked =
-    raw.lockedStatus === 'WIN_10_ROI' || raw.lockedStatus === 'LOSS_SL'
-      ? raw.lockedStatus
-      : raw.locked_status === 'WIN_10_ROI' || raw.locked_status === 'LOSS_SL'
-      ? raw.locked_status
-      : undefined;
-  const localLock = readLockedOutcomeMap()[id];
-  const lockedStatus = localLock?.status ?? rawLocked;
-  const lockedAtMs =
-    localLock?.lockedAtMs ??
-    (typeof raw.lockedAtMs === 'number' && raw.lockedAtMs > 0 ? raw.lockedAtMs : undefined);
-  const lockedPrice =
-    localLock?.lockedPrice ??
-    (typeof raw.lockedPrice === 'number' && raw.lockedPrice > 0 ? raw.lockedPrice : undefined);
-  const lockedRoiPct =
-    localLock?.lockedRoiPct ??
-    (typeof raw.lockedRoiPct === 'number' && Number.isFinite(raw.lockedRoiPct) ? raw.lockedRoiPct : undefined);
-
-  const normalizedStatusLabel =
-    statusLabelStr && statusLabelStr !== 'LONG' && statusLabelStr !== 'SHORT'
-      ? statusLabelStr
-      : stoppedOut
-      ? 'SL HIT'
-      : highestTpHit > 0
-      ? `TP${highestTpHit} HIT`
-      : isClosedToken
-      ? 'CLOSED'
-      : entryHit
-      ? 'ACTIVE'
-      : 'PENDING';
-
-  const frozen = Boolean(raw.frozen || stoppedOut || isClosedToken || highestTpHit >= 5);
-  const rawMae = Number(raw.mae_pct ?? raw.maePct);
-  const rawMfe = Number(raw.mfe_pct ?? raw.mfePct);
-
-  return {
-    id,
-    symbol,
-    pair,
-    direction,
-    leverageNum,
-    leverageLabel: typeof raw.leverageLabel === 'string' ? raw.leverageLabel : `Cross ${leverageNum}x`,
-    entryPrice,
-    entryRange: typeof raw.entryRange === 'string' ? raw.entryRange : formatDynamicPrice(entryPrice),
-    stopLossPrice,
-    stopLossFormatted:
-      typeof raw.stopLossFormatted === 'string' ? raw.stopLossFormatted : formatDynamicPrice(stopLossPrice),
-    stopLossDetail: riskMetrics.stopLossDetail,
-    targets: fiveTargets,
-    extraTargets,
-    margin,
-    marginLabel: typeof raw.marginLabel === 'string' ? raw.marginLabel : `$${margin.toFixed(2)} (Cross ${leverageNum}x)`,
-    positionSizeLabel: riskMetrics.positionSizeLabel,
-    riskReward: riskMetrics.riskRewardLabel,
-    score: (() => {
-      const n = Number(raw.score ?? masterObj.confidence);
-      return Number.isFinite(n) ? Number(n.toFixed(1)) : 0;
-    })(),
-    analysisSentiment:
-      raw.analysisSentiment === 'Bearish' || direction === 'SHORT' ? 'Bearish' : 'Bullish',
-    reasonBreakdown: typeof raw.reasonBreakdown === 'string' ? raw.reasonBreakdown : undefined,
-    exchange: typeof raw.exchange === 'string' ? raw.exchange : 'Binance Futures',
-    timeframe: typeof raw.timeframe === 'string' ? raw.timeframe : '1H',
-    createdAtMs,
-    trackingStartedAtMs: Math.max(createdAtMs, lastCheckedAtMs),
-    highestPriceSinceSignal,
-    lowestPriceSinceSignal,
-    status,
-    entryHit,
-    entryHitAt,
-    highestTpHit,
-    stoppedOut,
-    stoppedOutAt,
-    stoppedOutRoiPct: stoppedOut
-      ? (typeof raw.stoppedOutRoiPct === 'number' && Number.isFinite(raw.stoppedOutRoiPct)
-          ? raw.stoppedOutRoiPct
-          : computeLevelRoiPct(direction, entryPrice, stopLossPrice, leverageNum))
-      : undefined,
-    isClosedHistory: Boolean(isClosedToken || stoppedOut),
-    anchoredToLive: true,
-    source: 'GITHUB_BOT',
-    signalCode: typeof raw.signalCode === 'string' ? raw.signalCode : undefined,
-    telegramMessageId:
-      typeof raw.telegramMessageId === 'number' && Number.isFinite(raw.telegramMessageId) && raw.telegramMessageId > 0
-        ? Math.floor(raw.telegramMessageId)
-        : null,
-    breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
-    newAlertSent: Boolean(raw.newAlertSent ?? raw.entryTelegramSent),
-    tp1AlertSent: Boolean(raw.tp1AlertSent),
-    tp2AlertSent: Boolean(raw.tp2AlertSent),
-    beAlertSent: Boolean(raw.beAlertSent),
-    slAlertSent: Boolean(raw.slAlertSent ?? raw.slTelegramSent),
-    lockedStatus,
-    lockedAtMs,
-    lockedPrice,
-    lockedRoiPct,
-    dateKey: dateKeyRaw,
-    statusLabel: normalizedStatusLabel,
-    slHit: stoppedOut,
-    frozen,
-    maePct: Number.isFinite(rawMae) ? rawMae : undefined,
-    mfePct: Number.isFinite(rawMfe) ? rawMfe : undefined
-  };
-}
-
 const SignalSyncContext = createContext<SignalSyncContextValue | undefined>(undefined);
 
 export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -944,13 +574,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const hasInitialSyncRef = useRef<boolean>(false);
   const whaleCooldownRef = useRef<Record<string, number>>({});
   const lastSpotPriceRef = useRef<Record<string, number>>({});
-  const latestGitHubReqIdRef = useRef<number>(0);
-  const gitHubAbortRef = useRef<AbortController | null>(null);
   const latestSupabaseReqIdRef = useRef<number>(0);
-  const gitHubErrorFlagRef = useRef<boolean>(false);
   const supabaseErrorFlagRef = useRef<boolean>(false);
   const syncReconnectState = useCallback(() => {
-    setIsReconnecting(Boolean(gitHubErrorFlagRef.current || supabaseErrorFlagRef.current));
+    setIsReconnecting(Boolean(supabaseErrorFlagRef.current));
   }, []);
 
   const setTelegramBotToken = useCallback((token: string) => {
@@ -1062,7 +689,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return null;
     }
 
-    const leverageNum = parseNum(row.leverage, 10) > 0 ? parseNum(row.leverage, 10) : 10;
+    const leverageNum = parseNum(row.leverage, 5) > 0 ? parseNum(row.leverage, 5) : 5;
     const symbolClean = String(row.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const symbol = symbolClean.endsWith('USDT') ? symbolClean : `${symbolClean}USDT`;
     const pair =
@@ -1143,11 +770,23 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       lifecycleStatus === 'TP2 HIT' ? 2 : lifecycleStatus === 'TP1 HIT' ? 1 : 0,
       fiveTargets.reduce((max, t) => (t.hit && t.level > max ? t.level : max), 0)
     );
-    const stoppedOut =
+    const localLock = readLockedOutcomeMap()[row.id];
+    const mfeVal = Number(row.mfe_pct || 0);
+    const roiVal = Number(raw.net_roi_pct ?? row.roi_pct ?? 0);
+    const rawHit10 = Boolean(
+      raw.hit_10_pct_roi ||
+        raw.summary_bucket === 'ROI_10_PLUS' ||
+        (lifecycleStatus === 'CLOSED' && raw.summary_bucket === 'ROI_10_PLUS') ||
+        localLock?.status === 'WIN_10_ROI' ||
+        roiVal >= 10 ||
+        mfeVal >= 10
+    );
+    const rawStoppedFlag =
       lifecycleStatus === 'SL HIT' ||
       Boolean(raw.sl_hit || raw.stoppedOut || raw.summary_bucket === 'SL_5_NET');
-    const isClosed = Boolean(row.archived || raw.frozen || stoppedOut || lifecycleStatus === 'CLOSED');
-    const entryHit = Boolean(lifecycleStatus !== 'PENDING' || highestTpHit > 0 || stoppedOut);
+    const stoppedOut = rawHit10 ? false : rawStoppedFlag;
+    const isClosed = Boolean(row.archived || raw.frozen || stoppedOut || rawHit10 || lifecycleStatus === 'CLOSED');
+    const entryHit = Boolean(lifecycleStatus !== 'PENDING' || highestTpHit > 0 || stoppedOut || rawHit10);
 
     const createdAtMs = parseSignalTimestampMs(row.created_at) ?? 0;
     const updatedAtMs = parseSignalTimestampMs(row.updated_at) ?? createdAtMs;
@@ -1161,7 +800,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       positionSizeUsd: margin * leverageNum
     });
 
-    const syncedStatus: SyncedTradeStatus = stoppedOut
+    const syncedStatus: SyncedTradeStatus = rawHit10
+      ? ((highestTpHit > 0 ? `TP${highestTpHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
+      : stoppedOut
       ? 'STOPPED OUT'
       : highestTpHit > 0
       ? (`TP${highestTpHit} HIT ✅` as SyncedTradeStatus)
@@ -1169,17 +810,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       ? 'ACTIVE'
       : 'MONITORING';
 
-    const localLock = readLockedOutcomeMap()[row.id];
-    const mfeVal = Number(row.mfe_pct || 0);
-    const roiVal = Number(raw.net_roi_pct ?? row.roi_pct ?? 0);
-    const rawHit10 = Boolean(
-      raw.hit_10_pct_roi ||
-        raw.summary_bucket === 'ROI_10_PLUS' ||
-        (lifecycleStatus === 'CLOSED' && raw.summary_bucket === 'ROI_10_PLUS') ||
-        localLock?.status === 'WIN_10_ROI' ||
-        roiVal >= 10 ||
-        mfeVal >= 10
-    );
     const rawHit10At =
       (typeof raw.hit_10_pct_at === 'string' && raw.hit_10_pct_at) ||
       (rawHit10 && localLock?.lockedAtMs ? new Date(localLock.lockedAtMs).toISOString() : null) ||
@@ -1193,7 +823,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             stoppedOut ||
             localLock?.status === 'LOSS_SL'
         );
-    const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || stoppedOut));
+    const rawSlAfter10 = Boolean(rawHit10 && (raw.sl_after_10 || rawStoppedFlag));
     const summaryBucket: SummaryBucket = rawHit10
       ? 'ROI_10_PLUS'
       : rawSlBefore10
@@ -1267,11 +897,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         typeof raw.telegramMessageId === 'number' && Number.isFinite(raw.telegramMessageId) && raw.telegramMessageId > 0
           ? Math.floor(raw.telegramMessageId)
           : null,
-      breakevenActive: Boolean(raw.breakevenActive || highestTpHit >= 1),
       newAlertSent: Boolean(raw.newAlertSent),
       tp1AlertSent: Boolean(raw.tp1AlertSent),
       tp2AlertSent: Boolean(raw.tp2AlertSent),
-      beAlertSent: Boolean(raw.beAlertSent),
       slAlertSent: Boolean(raw.slAlertSent),
       lockedStatus,
       lockedAtMs,
@@ -1332,31 +960,34 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       const reqId = ++latestSupabaseReqIdRef.current;
       const sb = supabase;
-      const activeDateKey = getDhakaDateKey();
 
       try {
-        const [todayRes, recentRes] = await Promise.all([
-          sb
+        const allRows: SignalsHistoryRow[] = [];
+        const PAGE_SIZE = 1000;
+        let queryError: { message?: string; code?: string } | null = null;
+
+        for (let page = 0; page < 10; page++) {
+          const from = page * PAGE_SIZE;
+          const to = from + PAGE_SIZE - 1;
+          const pageRes = await sb
             .from(TABLE_SIGNALS_HISTORY)
             .select(SIGNALS_HISTORY_SELECT_COLUMNS)
-            .eq('date_key', activeDateKey)
             .order('created_at', { ascending: false })
-            .limit(300),
-          sb
-            .from(TABLE_SIGNALS_HISTORY)
-            .select(SIGNALS_HISTORY_SELECT_COLUMNS)
-            .order('created_at', { ascending: false })
-            .limit(300)
-        ]);
+            .range(from, to);
 
-        if (cancelled || reqId !== latestSupabaseReqIdRef.current) return 0;
+          if (cancelled || reqId !== latestSupabaseReqIdRef.current) return 0;
 
-        const hasTodayData = !todayRes.error && Array.isArray(todayRes.data);
-        const hasRecentData = !recentRes.error && Array.isArray(recentRes.data);
+          if (pageRes.error || !Array.isArray(pageRes.data)) {
+            if (page === 0) queryError = pageRes.error || { message: 'Supabase query failed' };
+            break;
+          }
+          allRows.push(...(pageRes.data as SignalsHistoryRow[]));
+          if (pageRes.data.length < PAGE_SIZE) break;
+        }
 
-        if (!hasTodayData && !hasRecentData) {
-          const errMsg = todayRes.error?.message || recentRes.error?.message || 'Supabase query failed';
-          const errCode = todayRes.error?.code || recentRes.error?.code || '';
+        if (queryError && allRows.length === 0) {
+          const errMsg = queryError.message || 'Supabase query failed';
+          const errCode = queryError.code || '';
           const isTransientNetworkErr =
             !errCode &&
             /failed to fetch|networkerror|load failed|abort|timed out|timeout|offline/i.test(errMsg);
@@ -1372,15 +1003,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         }
 
         const rowMap = new Map<string, SignalsHistoryRow>();
-        if (hasRecentData) {
-          for (const r of (recentRes.data as SignalsHistoryRow[]) || []) {
-            if (r?.id) rowMap.set(r.id, r);
-          }
-        }
-        if (hasTodayData) {
-          for (const r of (todayRes.data as SignalsHistoryRow[]) || []) {
-            if (r?.id) rowMap.set(r.id, r);
-          }
+        for (const r of allRows) {
+          if (r?.id) rowMap.set(r.id, r);
         }
 
         const liveActive: SyncedSignalItem[] = [];
@@ -1421,9 +1045,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
         supabaseErrorFlagRef.current = false;
         syncReconnectState();
-        if (!gitHubErrorFlagRef.current) {
-          setGitHubSyncError(null);
-        }
+        setGitHubSyncError(null);
         setLastGitHubSyncAt(new Date().toISOString());
         return rowMap.size;
       } catch {
@@ -1479,7 +1101,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return () => {
       cancelled = true;
       window.clearInterval(centralSyncTimer);
-      gitHubAbortRef.current?.abort();
       if (channel && supabase) {
         void supabase.removeChannel(channel);
       }
@@ -1530,7 +1151,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     todayWin10Signals,
     todayLossSignals,
     todayPendingSignals,
-    todayBreakevenSignals,
     todayProfit10Signals,
     todayLoss10Signals
   } = useMemo(() => {
@@ -1555,7 +1175,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const win10List: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
     const lossList: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
     const pendingList: SyncedSignalItem[] = [];
-    const breakevenList: SyncedSignalItem[] = [];
     const profit10Strict: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
     const loss10Strict: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
 
@@ -1589,7 +1208,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       todayWin10Signals: win10List.map(x => x.sig),
       todayLossSignals: lossList.map(x => x.sig),
       todayPendingSignals: pendingList,
-      todayBreakevenSignals: breakevenList,
       todayProfit10Signals: profit10Strict.map(x => x.sig),
       todayLoss10Signals: loss10Strict.map(x => x.sig)
     };
@@ -1609,7 +1227,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const {
     allPortfolioSignals,
     roi10Signals,
-    breakevenSignals,
     pendingSignals,
     allTpHitSignals,
     allSlHitSignals
@@ -1624,7 +1241,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const tpList: SyncedSignalItem[] = [];
     const roiList: SyncedSignalItem[] = [];
-    const breakevenList: SyncedSignalItem[] = [];
     const slList: SyncedSignalItem[] = [];
     const pendingList: SyncedSignalItem[] = [];
 
@@ -1635,8 +1251,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         tpList.push(sig);
       } else if (outcome.isStrictLoss) {
         slList.push(sig);
-      } else if (outcome.isBreakevenSmall) {
-        breakevenList.push(sig);
       } else {
         pendingList.push(sig);
       }
@@ -1650,13 +1264,11 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     tpList.sort((a, b) => getLastTpMs(b) - getLastTpMs(a));
     roiList.sort((a, b) => getLastTpMs(b) - getLastTpMs(a));
-    breakevenList.sort((a, b) => (b.stoppedOutAt || getLastTpMs(b)) - (a.stoppedOutAt || getLastTpMs(a)));
     slList.sort((a, b) => (b.stoppedOutAt || b.createdAtMs) - (a.stoppedOutAt || a.createdAtMs));
 
     return {
       allPortfolioSignals: allList,
       roi10Signals: roiList,
-      breakevenSignals: breakevenList,
       pendingSignals: pendingList,
       allTpHitSignals: tpList,
       allSlHitSignals: slList
@@ -1808,8 +1420,8 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             );
 
             for (const candle of postSignalCandles) {
-              // Immediately stop updating extremes once SL or final TP has been hit
-              if (stopped || highestHit >= 5) break;
+              // Immediately stop updating extremes once SL, +10% Net Profit, or final TP has been hit
+              if (stopped || lockedStatus === 'WIN_10_ROI' || highestHit >= 5) break;
 
               const candleHigh = parseFloat(candle[2]);
               const candleLow = parseFloat(candle[3]);
@@ -1886,7 +1498,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 }
               }
 
-              if (!stopped && slHitInCandle) {
+              if (!stopped && slHitInCandle && lockedStatus !== 'WIN_10_ROI') {
                 stopped = true;
                 stoppedAt = candleCloseTime;
                 stoppedRoi = computeLevelRoiPct(current.direction, current.entryPrice, current.stopLossPrice, current.leverageNum);
@@ -1920,9 +1532,17 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                   }
                 }
               }
+
+              // Close immediately once +10% Net ROI is locked so later reversals never trigger SL
+              if (lockedStatus === 'WIN_10_ROI') {
+                break;
+              }
             }
 
-            const nextStatus: SyncedTradeStatus = stopped
+            const win10Locked = lockedStatus === 'WIN_10_ROI';
+            const nextStatus: SyncedTradeStatus = win10Locked
+              ? ((highestHit > 0 ? `TP${highestHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
+              : stopped
               ? 'STOPPED OUT'
               : highestHit > 0
               ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
@@ -1933,16 +1553,17 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               highestPriceSinceSignal: nextHigh,
               lowestPriceSinceSignal: nextLow,
               targets: nextTargets,
-              entryHit: nextEntryHit,
+              entryHit: nextEntryHit || win10Locked,
               entryHitAt: nextEntryHitAt,
-              highestTpHit: highestHit,
-              stoppedOut: stopped,
-              stoppedOutAt: stoppedAt,
-              stoppedOutRoiPct: stoppedRoi,
-              slHit: stopped,
-              frozen: Boolean(stopped || highestHit >= 5),
-              breakevenActive: Boolean(current.breakevenActive || highestHit >= 1),
-              statusLabel: stopped ? 'SL HIT' : highestHit > 0 ? `TP${highestHit} HIT` : current.statusLabel,
+              highestTpHit: win10Locked ? Math.max(1, highestHit) : highestHit,
+              stoppedOut: win10Locked ? false : stopped,
+              stoppedOutAt: win10Locked ? undefined : stoppedAt,
+              stoppedOutRoiPct: win10Locked ? undefined : stoppedRoi,
+              slHit: win10Locked ? false : stopped,
+              frozen: Boolean(stopped || win10Locked || highestHit >= 5),
+              hit10PctRoi: win10Locked || current.hit10PctRoi,
+              summaryBucket: win10Locked ? 'ROI_10_PLUS' : current.summaryBucket,
+              statusLabel: win10Locked ? 'CLOSED' : stopped ? 'SL HIT' : highestHit > 0 ? `TP${highestHit} HIT` : current.statusLabel,
               status: nextStatus,
               lockedStatus,
               lockedAtMs,
@@ -1996,7 +1617,16 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return sig;
       }
 
-      if (sig.stoppedOut || sig.frozen || sig.isClosedHistory || sig.highestTpHit >= 5) {
+      if (
+        sig.stoppedOut ||
+        sig.frozen ||
+        sig.isClosedHistory ||
+        sig.hit10PctRoi ||
+        sig.summaryBucket === 'ROI_10_PLUS' ||
+        sig.lockedStatus === 'WIN_10_ROI' ||
+        sig.lockedStatus === 'LOSS_SL' ||
+        sig.highestTpHit >= 5
+      ) {
         return sig;
       }
 
@@ -2036,7 +1666,7 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
 
       const target10Price = computeTenPercentTargetPrice(sig.direction, sig.entryPrice, sig.leverageNum);
-      let nextLockedStatus = sig.lockedStatus;
+      let nextLockedStatus: 'WIN_10_ROI' | 'LOSS_SL' | undefined = sig.lockedStatus;
       let nextLockedAtMs = sig.lockedAtMs;
       let nextLockedPrice = sig.lockedPrice;
       let nextLockedRoiPct = sig.lockedRoiPct;
@@ -2120,7 +1750,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               targetPriceFormatted: sig.stopLossFormatted,
               entryPriceFormatted: formatDynamicPrice(sig.entryPrice),
               stopLossFormatted: sig.stopLossFormatted,
-              breakevenActive: sig.breakevenActive,
               roiPct: slRoiPct,
               periodText: periodStr,
               chatId: normalizeTelegramChatId(connectedChannel),
@@ -2215,7 +1844,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 targetPriceFormatted: t.priceFormatted,
                 entryPriceFormatted: formatDynamicPrice(sig.entryPrice),
                 stopLossFormatted: sig.stopLossFormatted,
-                breakevenActive: sig.breakevenActive,
                 roiPct: exactTargetRoi,
                 periodText: periodStr,
                 chatId: normalizeTelegramChatId(connectedChannel),
@@ -2264,7 +1892,10 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       if (targetUpdated || extremeChanged || entryUpdated || lockJustChanged) {
         didChange = true;
-        const nextStatus: SyncedTradeStatus = highestHit > 0
+        const win10Locked = nextLockedStatus === 'WIN_10_ROI';
+        const nextStatus: SyncedTradeStatus = win10Locked
+          ? ((highestHit > 0 ? `TP${highestHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
+          : highestHit > 0
           ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
           : 'MONITORING';
 
@@ -2273,11 +1904,17 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           highestPriceSinceSignal: nextHigh,
           lowestPriceSinceSignal: nextLow,
           targets: nextTargets,
-          entryHit: nextEntryHit,
+          entryHit: nextEntryHit || win10Locked,
           entryHitAt: nextEntryHitAt,
-          highestTpHit: highestHit,
-          tp1AlertSent: sig.tp1AlertSent || highestHit >= 1,
+          highestTpHit: win10Locked ? Math.max(1, highestHit) : highestHit,
+          tp1AlertSent: sig.tp1AlertSent || highestHit >= 1 || win10Locked,
           tp2AlertSent: sig.tp2AlertSent || highestHit >= 2,
+          frozen: win10Locked ? true : sig.frozen,
+          isClosedHistory: win10Locked ? true : sig.isClosedHistory,
+          hit10PctRoi: win10Locked ? true : sig.hit10PctRoi,
+          hit10PctAt: win10Locked ? (sig.hit10PctAt || new Date(nextLockedAtMs || now).toISOString()) : sig.hit10PctAt,
+          summaryBucket: (win10Locked ? 'ROI_10_PLUS' : sig.summaryBucket) as SummaryBucket | undefined,
+          statusLabel: win10Locked ? 'CLOSED' : sig.statusLabel,
           status: nextStatus,
           lockedStatus: nextLockedStatus,
           lockedAtMs: nextLockedAtMs,
@@ -2528,7 +2165,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     closedSignals,
     allPortfolioSignals,
     roi10Signals,
-    breakevenSignals,
     pendingSignals,
     allTpHitSignals,
     allSlHitSignals,
@@ -2537,7 +2173,6 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     todayWin10Signals,
     todayLossSignals,
     todayPendingSignals,
-    todayBreakevenSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     portfolioFilter,

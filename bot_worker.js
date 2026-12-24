@@ -72,7 +72,9 @@ const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const DEFAULT_LEVERAGE = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(process.env.DEFAULT_LEVERAGE || 5)));
 const STOP_LOSS_NET_ROI_PCT = 5.0;
-const MIN_SIGNAL_SCORE_PCT = 78;
+const MIN_SIGNAL_SCORE_PCT = 80;
+const MIN_SCORE_LONG = 80;
+const MIN_SCORE_SHORT = 82;
 const MIN_ADX_TREND = 19;
 const MIN_VOLUME_RATIO = 1.0;
 const MAX_ATR14_PCT_FOR_5X = 1.35;
@@ -364,7 +366,6 @@ function buildTradeSignature(row) {
     row.raw_data?.tp2_hit ? 1 : 0,
     row.raw_data?.tp3_hit ? 1 : 0,
     row.raw_data?.sl_hit ? 1 : 0,
-    row.raw_data?.breakevenActive ? 1 : 0,
     row.raw_data?.hit_10_pct_roi ? 1 : 0,
     row.raw_data?.sl_hit_before_10 ? 1 : 0,
     row.raw_data?.sl_after_10 ? 1 : 0,
@@ -434,7 +435,6 @@ function buildSignalHistoryRow(tradeDoc) {
       stopLossFormatted: tradeDoc.stopLossFormatted ?? null,
       originalStopLossPrice: tradeDoc.originalStopLossPrice ?? tradeDoc.stopLossPrice ?? null,
       live_price: tradeDoc.live_price ?? null,
-      breakevenActive: Boolean(tradeDoc.breakevenActive),
       targets,
       highestTpHit,
       tp1_hit: Boolean(tradeDoc.tp1_hit || highestTpHit >= 1),
@@ -457,7 +457,6 @@ function buildSignalHistoryRow(tradeDoc) {
       newAlertSent: Boolean(tradeDoc.newAlertSent),
       tp1AlertSent: Boolean(tradeDoc.tp1AlertSent),
       tp2AlertSent: Boolean(tradeDoc.tp2AlertSent),
-      beAlertSent: Boolean(tradeDoc.beAlertSent),
       slAlertSent: Boolean(tradeDoc.slAlertSent),
       super_ten_indicators: tradeDoc.super_ten_indicators ?? null,
       source: tradeDoc.source ?? 'GITHUB_ACTIONS_SUPER_TEN'
@@ -532,7 +531,6 @@ function hydrateTradeFromRow(row) {
     stopLossPrice: Number(row.sl_price || 0),
     stopLossFormatted: raw.stopLossFormatted || formatPrice(row.sl_price),
     originalStopLossPrice: Number(raw.originalStopLossPrice || row.sl_price || 0),
-    breakevenActive: false,
     targets: builtTargets,
     highestTpHit,
     stoppedOut: slHit,
@@ -561,7 +559,6 @@ function hydrateTradeFromRow(row) {
     newAlertSent: Boolean(raw.newAlertSent ?? true),
     tp1AlertSent: Boolean(raw.tp1AlertSent),
     tp2AlertSent: Boolean(raw.tp2AlertSent),
-    beAlertSent: Boolean(raw.beAlertSent),
     slAlertSent: Boolean(raw.slAlertSent),
     source: raw.source || 'GITHUB_ACTIONS_SUPER_TEN',
     createdAtMs: Date.parse(row.created_at || '') || Date.now(),
@@ -965,7 +962,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
   );
   let reservedOpenSlots = openOnlyTrades.length;
 
-  // 3. Evaluate existing open trades for TP1 / TP2 / TP3 / BE / SL / MAE / MFE updates
+  // 3. Evaluate existing open trades for +10% Net TP / -5% Net SL / TP1 / TP2 / TP3 / MAE / MFE updates
   for (let idx = 0; idx < activeTrades.length; idx++) {
     const trade = activeTrades[idx];
     if (
@@ -991,8 +988,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     if (entryPrice <= 0 || stopLossPrice <= 0 || targets.length === 0) continue;
 
     let highestTpHit = Number(trade.highestTpHit || 0);
-    const breakevenActive = false;
-    let nextSl = stopLossPrice;
+    const nextSl = stopLossPrice;
     let stoppedOut = Boolean(trade.stoppedOut);
     let status = trade.raw_status || trade.status || 'MONITORING';
     let archived = Boolean(trade.archived);
@@ -1000,14 +996,12 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
 
     const tp1AlertSent = Boolean(trade.tp1AlertSent);
     const tp2AlertSent = Boolean(trade.tp2AlertSent);
-    const beAlertSent = Boolean(trade.beAlertSent);
     const slAlertSent = Boolean(trade.slAlertSent);
 
     const nextFlags = {
       newAlertSent: Boolean(trade.newAlertSent ?? true),
       tp1AlertSent,
       tp2AlertSent,
-      beAlertSent,
       slAlertSent
     };
 
@@ -1048,7 +1042,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
           entryPrice,
           eventPrice: netSlHit ? px : nextSl,
           stopLossPrice: nextSl,
-          breakevenActive,
           roiPct: slCloseRoi,
           periodText,
           chatId,
@@ -1118,7 +1111,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
           entryPrice,
           eventPrice: px,
           stopLossPrice: nextSl,
-          breakevenActive,
           roiPct: liveNetRoi,
           periodText,
           chatId,
@@ -1184,7 +1176,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
             entryPrice,
             eventPrice: targetPrice,
             stopLossPrice: nextSl,
-            breakevenActive: false,
             roiPct: tpNetRoi,
             periodText,
             chatId,
@@ -1271,7 +1262,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         live_price: px,
         stopLossPrice: nextSl,
         stopLossFormatted: formatPrice(nextSl),
-        breakevenActive,
         targets,
         highestTpHit,
         tp1_hit: highestTpHit >= 1,
@@ -1539,12 +1529,14 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      // Mandatory HTF (1h) Trend Alignment + 4h Non-Conflict
+      // Mandatory HTF (1h) Trend Alignment + 4h Non-Conflict (stricter 4h gate for SHORTs)
       const tf1hTrend = String(superTen.indicators?.smc_mtf_align?.tf_1h?.trend || 'NEUTRAL').toUpperCase();
       const tf4hTrend = String(superTen.indicators?.smc_mtf_align?.tf_4h?.trend || 'NEUTRAL').toUpperCase();
       const htfAligned =
         (direction === 'LONG' && tf1hTrend === 'BULLISH' && tf4hTrend !== 'BEARISH') ||
-        (direction === 'SHORT' && tf1hTrend === 'BEARISH' && tf4hTrend !== 'BULLISH');
+        (direction === 'SHORT' &&
+          tf1hTrend === 'BEARISH' &&
+          (tf4hTrend === 'BEARISH' || (tf4hTrend !== 'BULLISH' && absScorePct >= 85)));
       if (!htfAligned) {
         rejectCounts.HTF += 1;
         console.log(
@@ -1553,8 +1545,16 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      // Symmetric BTC Pump Guard (blocks altcoin SHORT fades while BTC surges)
-      if (symbol !== 'BTCUSDT' && direction === 'SHORT' && (btc1BarPct >= 0.7 || btc4BarPct >= 1.4)) {
+      // Symmetric BTC Pump/Dump Guard (blocks alt LONG on BTC dump & alt SHORT on BTC pump)
+      if (symbol !== 'BTCUSDT' && direction === 'LONG' && (btc1BarPct <= -0.6 || btc4BarPct <= -1.25)) {
+        rejectCounts.Veto += 1;
+        vetoCounts.BTC += 1;
+        console.log(
+          `[Worker] SKIPPED ${formatPair(symbol)} LONG: BTC Dump Guard active (1b=${btc1BarPct.toFixed(2)}%, 4b=${btc4BarPct.toFixed(2)}%).`
+        );
+        return;
+      }
+      if (symbol !== 'BTCUSDT' && direction === 'SHORT' && (btc1BarPct >= 0.55 || btc4BarPct >= 1.1)) {
         rejectCounts.Veto += 1;
         vetoCounts.BTC += 1;
         console.log(
@@ -1599,8 +1599,8 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       const rsiVal = Number(rsiInd?.rsi ?? 50);
       const rsiDiv = String(rsiInd?.divergence || 'NONE').toUpperCase();
       const rsiSafe =
-        (direction === 'LONG' && rsiVal >= 42 && rsiVal <= 63 && rsiDiv !== 'REGULAR_BEAR_DIV') ||
-        (direction === 'SHORT' && rsiVal >= 37 && rsiVal <= 58 && rsiDiv !== 'REGULAR_BULL_DIV');
+        (direction === 'LONG' && rsiVal >= 43 && rsiVal <= 62 && rsiDiv !== 'REGULAR_BEAR_DIV') ||
+        (direction === 'SHORT' && rsiVal >= 38 && rsiVal <= 55 && rsiDiv !== 'REGULAR_BULL_DIV');
       if (!rsiSafe) {
         rejectCounts.RSI += 1;
         console.log(
@@ -1633,11 +1633,12 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      // Minimum Confluence Score >= 78 for higher win-rate while maintaining healthy signal volume
-      if (absScorePct < MIN_SIGNAL_SCORE_PCT) {
+      // Asymmetric Confluence Gate: LONG >= 80%, SHORT >= 82% (cuts historical <80% and weak SHORT losses)
+      const requiredScore = direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG;
+      if (absScorePct < requiredScore) {
         rejectCounts.Confluence += 1;
         console.log(
-          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Score ${absScorePct.toFixed(1)}% < ${MIN_SIGNAL_SCORE_PCT}%.`
+          `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: Score ${absScorePct.toFixed(1)}% < ${requiredScore}%.`
         );
         return;
       }
@@ -1653,7 +1654,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         return;
       }
 
-      // Safety filter: reject signal if 3 or more indicators warn against the entry direction
+      // Safety filter: reject signal if 2 or more indicators warn against the entry direction
       const opposingDirCount =
         direction === 'LONG'
           ? Number(superTen.master.agree_short || 0)
@@ -1662,12 +1663,15 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       if (superTen.indicators && typeof superTen.indicators === 'object') {
         const btcInd = superTen.indicators.ml_btc_dump_guard;
         const mtfInd = superTen.indicators.smc_mtf_align;
+        const cvdInd = superTen.indicators.of_cvd;
         if (direction === 'LONG' && btcInd?.veto_long) opposingGuardCount += 1;
+        if (direction === 'SHORT' && btcInd?.veto_short) opposingGuardCount += 1;
         if (direction === 'LONG' && mtfInd?.blocks_long) opposingGuardCount += 1;
         if (direction === 'SHORT' && mtfInd?.blocks_short) opposingGuardCount += 1;
+        if (direction === 'SHORT' && Number(cvdInd?.vote ?? 0) === 1) opposingGuardCount += 1;
       }
       const totalOpposingCount = opposingDirCount + opposingGuardCount;
-      if (totalOpposingCount >= 3) {
+      if (totalOpposingCount >= 2) {
         rejectCounts.Opp += 1;
         console.log(
           `[Worker] SKIPPED ${formatPair(symbol)} ${direction}: ${totalOpposingCount} indicators warn against entry.`
@@ -1724,7 +1728,8 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / leverageNum;
       const stopLossPrice =
         direction === 'LONG' ? entryPrice * (1 - slMove) : entryPrice * (1 + slMove);
-      const tp1SpotMove = 0.10 / leverageNum;
+      // TP1 equals exact +10.0% NET ROI after round-trip trading fees
+      const tp1SpotMove = (0.10 / leverageNum) + ROUND_TRIP_FEE_RATE;
       const tp1 =
         direction === 'LONG'
           ? entryPrice * (1 + tp1SpotMove)
@@ -1817,7 +1822,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         stopLossPrice,
         stopLossFormatted: formatPrice(stopLossPrice),
         originalStopLossPrice: stopLossPrice,
-        breakevenActive: false,
         targets,
         highestTpHit: 0,
         stoppedOut: false,
@@ -1848,7 +1852,6 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         newAlertSent: false,
         tp1AlertSent: false,
         tp2AlertSent: false,
-        beAlertSent: false,
         slAlertSent: false,
         source: 'GITHUB_ACTIONS_SUPER_TEN',
         createdAtMs: emitNowMs,

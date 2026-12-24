@@ -2135,7 +2135,6 @@ $${live.fmt(tp3Price)}
   });
 
   const portfolioStateStore = new ConfluenceStateStore();
-  const portfolioSettingsPath = path.resolve(__dirname, 'data', 'portfolio-settings.json');
 
   // Automated TP / SL Post-Mortem & Self-Learning Calibration Analysis
   const handlePortfolioPostMortemRequest = async (req: express.Request, res: express.Response) => {
@@ -3147,37 +3146,6 @@ $${live.fmt(tp3Price)}
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed applying indicator fix' });
-    }
-  });
-
-  // Persist Portfolio Auto Break-Even (60% of TP1) setting
-  app.get('/api/portfolio/settings', (_req, res) => {
-    try {
-      if (fs.existsSync(portfolioSettingsPath)) {
-        const raw = JSON.parse(fs.readFileSync(portfolioSettingsPath, 'utf8'));
-        return res.json({
-          autoBreakEvenEnabled: Boolean(raw?.autoBreakEvenEnabled),
-          breakEvenTriggerPct: 60
-        });
-      }
-    } catch {
-      // Ignore read error
-    }
-    res.json({ autoBreakEvenEnabled: true, breakEvenTriggerPct: 60 });
-  });
-
-  app.post('/api/portfolio/settings', (req, res) => {
-    try {
-      const autoBreakEvenEnabled = Boolean(req.body?.autoBreakEvenEnabled);
-      fs.mkdirSync(path.dirname(portfolioSettingsPath), { recursive: true });
-      fs.writeFileSync(
-        portfolioSettingsPath,
-        JSON.stringify({ autoBreakEvenEnabled, breakEvenTriggerPct: 60, updatedAt: Date.now() }, null, 2),
-        'utf8'
-      );
-      res.json({ ok: true, autoBreakEvenEnabled, breakEvenTriggerPct: 60 });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed saving portfolio settings' });
     }
   });
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, History,
-  Activity, Search, Send, TrendingUp, TrendingDown, ShieldCheck, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight, Filter
+  Activity, Search, Send, TrendingUp, TrendingDown, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -42,11 +42,10 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     getPriceData,
     refetchNow,
     syncedSignals,
-    todayAllSignals,
+    todayDateKey,
     todayWin10Signals,
     todayLossSignals,
     todayPendingSignals,
-    todayBreakevenSignals,
     syncFromGitHub,
     setPortfolioFilter,
     toAcsbSignalFormat
@@ -270,7 +269,6 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         const lossTodayCount = todayLossSignals.length;
         const pendingTodayCount = todayPendingSignals.length;
         const totalTodayCount = win10TodayCount + lossTodayCount + pendingTodayCount;
-        const beTodayCount = todayBreakevenSignals.length;
 
         return (
           <div className="bg-gradient-to-b from-[#0C1424] to-[#080E18] border border-cyan-500/30 rounded-3xl p-5 mb-4 relative overflow-hidden shadow-xl">
@@ -344,11 +342,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                   {totalTodayCount}
                 </div>
                 <div className="text-xs text-slate-400">
-                  {beTodayCount > 0
-                    ? `${beTodayCount} BE <10% • View →`
-                    : totalTodayCount === 0
-                    ? 'No signals today'
-                    : 'View Today →'}
+                  {totalTodayCount === 0 ? 'No signals today' : 'View Today →'}
                 </div>
               </button>
 
@@ -417,7 +411,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
 
             {totalTodayCount === 0 && (
               <div className="mt-3 text-center text-[11px] font-mono text-slate-400">
-                No signals triggered today yet ({liveSummary?.dateKey || 'Today'} • Asia/Dhaka)
+                No signals triggered today yet ({todayDateKey || liveSummary?.dateKey || 'Today'} • Asia/Dhaka)
               </div>
             )}
           </div>
@@ -541,7 +535,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 stopLoss: acsb.stopLoss,
                 confidenceScore: topSynced.score,
                 riskLevel: topSynced.score >= 88 ? 'Low' : 'Medium',
-                timeframe: topSynced.timeframe || '1H',
+                timeframe: topSynced.timeframe || '15m',
                 status: acsb.status,
                 exchange: acsb.exchange || 'Binance',
                 createdAt: acsb.timeAgo
@@ -671,7 +665,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                   onClick={() => setCurrentScreen('signals')}
                   className="bg-[#111827] border border-slate-800 p-4 rounded-2xl text-center text-xs text-[#94A3B8] cursor-pointer hover:border-blue-500/40"
                 >
-                  Scanning live 1H/4H Binance markets for ≥85% Institutional Confluence setups...
+                  Scanning live 15m (1H/4H MTF) Binance markets for ≥80% Institutional Confluence setups...
                 </div>
               )}
             </div>

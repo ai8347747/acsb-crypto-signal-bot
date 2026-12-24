@@ -63,5 +63,4 @@ jobs:
           MAX_ACTIVE_TRADES: '50'
           SCAN_TIMEFRAME: '15m'
           SCAN_SYMBOLS: 'ALL'
-          MAX_SCAN_SYMBOLS: '15'
         run: node bot_worker.js --single-run

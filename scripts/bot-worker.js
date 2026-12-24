@@ -71,7 +71,9 @@ const TOP_USDT_PAIRS = [
   'UNIUSDT'
 ];
 
-const STRICT_SCORE_THRESHOLD = 78;
+const STRICT_SCORE_THRESHOLD = 80;
+const MIN_SCORE_LONG = 80;
+const MIN_SCORE_SHORT = 82;
 const MIN_ADX_TREND = 19;
 const MIN_VOLUME_RATIO = 1.0;
 const MIN_ATR14_PCT_FOR_5X = 0.15;
@@ -185,6 +187,8 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       hit_10_pct_at: sig.hit_10_pct_at ?? null,
       sl_hit_before_10: Boolean(sig.sl_hit_before_10),
       summary_bucket: summaryBucket,
+      reasonBreakdown: sig.reasonBreakdown ?? null,
+      indicator_snapshot: sig.indicatorSnapshot ?? null,
       riskReward: sig.riskReward ?? null,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
@@ -677,7 +681,7 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   // 5. Minimum 1:2 Risk-to-Reward (R:R) ratio guaranteed by ATR stop-loss buffer
   confluenceConditionsMet++;
 
-  // Safety Filter: Reject signal if 3 or more indicators warn against the entry direction
+  // Safety Filter: Reject signal if 2 or more indicators warn against the entry direction
   const isLongDir = direction === 'LONG';
   const opposingWarnings = [];
   if (isLongDir ? tf15m.bias < 0 : tf15m.bias > 0) opposingWarnings.push('15m Bias');
@@ -685,7 +689,7 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   if (isLongDir ? tf4h.bias < 0 : tf4h.bias > 0) opposingWarnings.push('4H Bias');
   if (isLongDir ? tf15m.takerBuyRatio < 0.46 : tf15m.takerBuyRatio > 0.54) opposingWarnings.push('15m Flow');
   if (isLongDir ? tf1h.takerBuyRatio < 0.46 : tf1h.takerBuyRatio > 0.54) opposingWarnings.push('1H Flow');
-  const opposingBlocked = opposingWarnings.length >= 3;
+  const opposingBlocked = opposingWarnings.length >= 2;
 
   const adxInfo15m = calcAdxDetails(k15m, 14);
   const adx15m = adxInfo15m.adx;
@@ -763,8 +767,8 @@ function createSignalFromAnalysis(analysis, nowMs) {
   const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
 
-  // Exact leverage-based +10% ROI for TP1; keep TP2..TP8 progression relative to strategy
-  const tp1SpotMove = 0.10 / safeLeverageNum;
+  // Exact leverage-based +10.0% NET ROI for TP1 (including round-trip fee); keep TP2..TP8 progression relative to strategy
+  const tp1SpotMove = (0.10 / safeLeverageNum) + ROUND_TRIP_FEE_RATE;
   const targetMoves = [tp1SpotMove, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
   const targets = targetMoves.map((move, idx) => {
     const rawPrice = isLong ? avgEntry * (1 + move) : avgEntry * (1 - move);
@@ -824,6 +828,16 @@ function createSignalFromAnalysis(analysis, nowMs) {
     score,
     analysisSentiment,
     reasonBreakdown,
+    indicatorSnapshot: {
+      adx15m: analysis.adx15m,
+      plusDi15m: analysis.plusDi15m,
+      minusDi15m: analysis.minusDi15m,
+      rsi15m: analysis.rsi15m,
+      atr15mPct: analysis.atr15mPct,
+      volumeRatio: analysis.volumeRatio,
+      htf1hTrend: analysis.htf1hTrend,
+      htf4hTrend: analysis.htf4hTrend
+    },
     timeframe,
     exchange: 'Binance / Bybit / OKX',
     createdAtMs: nowMs,
@@ -836,11 +850,9 @@ function createSignalFromAnalysis(analysis, nowMs) {
     status: 'MONITORING',
     telegramMessageId: null,
     originalStopLossPrice: stopLossPrice,
-    breakevenActive: false,
     newAlertSent: false,
     tp1AlertSent: false,
     tp2AlertSent: false,
-    beAlertSent: false,
     slAlertSent: false,
     entryTelegramSent: false,
     slTelegramSent: false
@@ -856,7 +868,7 @@ function formatTelegramNewSignalHtml(sig) {
     signalId: sig.id,
     signalCode: sig.signalCode,
     pair: sig.pair,
-    timeframe: sig.timeframe || '1H',
+    timeframe: sig.timeframe || '15m',
     direction: sig.direction,
     leverageNum: sig.leverageNum,
     entryRange: sig.entryRange,
@@ -875,21 +887,20 @@ function formatTelegramNewSignalHtml(sig) {
 }
 
 function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roiPct, periodText, chatId }) {
-  const eventType = type === 'BE' ? 'BE' : type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
+  const eventType = type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
   return buildFollowUpTelegramMessage({
     signalId: sig.id,
     signalCode: sig.signalCode,
     eventType,
     targetLevel,
     pair: sig.pair,
-    timeframe: sig.timeframe || '1H',
+    timeframe: sig.timeframe || '15m',
     direction: sig.direction,
     leverageNum: sig.leverageNum,
     entryPrice: sig.entryPrice,
     eventPriceFormatted: hitPriceFormatted,
     stopLossPrice: sig.stopLossPrice,
     stopLossFormatted: sig.stopLossFormatted,
-    breakevenActive: false,
     roiPct,
     periodText,
     chatId,
@@ -1124,7 +1135,6 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
             sig.highestTpHit = tp.level;
           }
           sig.status = `TP${sig.highestTpHit} HIT ✅`;
-          sig.breakevenActive = false;
           stateChanged = true;
           tpHitsCount++;
 
@@ -1270,10 +1280,12 @@ async function runWorker() {
       const analysis = analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice);
       topCandidates.push({ symbol: analysis.symbol, direction: analysis.direction, score: analysis.score });
 
-      // Mandatory HTF Trend Alignment: strict 1h match + 4h non-conflict
+      // Mandatory HTF Trend Alignment: strict 1h match + 4h non-conflict (stricter 4h gate for SHORTs)
       const htfAligned =
         (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend !== 'BEARISH') ||
-        (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH' && analysis.htf4hTrend !== 'BULLISH');
+        (analysis.direction === 'SHORT' &&
+          analysis.htf1hTrend === 'BEARISH' &&
+          (analysis.htf4hTrend === 'BEARISH' || (analysis.htf4hTrend !== 'BULLISH' && analysis.score >= 85)));
       if (!htfAligned) {
         rejectCounts.Htf += 1;
         continue;
@@ -1289,14 +1301,14 @@ async function runWorker() {
       }
 
       // Accuracy Guard 1: Symmetric BTC Correlation Guard (blocks alt LONG on BTC dump & alt SHORT on BTC pump)
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -20) {
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcTrendBias < -15) {
         rejectCounts.BtcGuard += 1;
-        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is strongly bearish (${btcTrendBias.toFixed(1)})`);
+        console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC trend is bearish (${btcTrendBias.toFixed(1)})`);
         continue;
       }
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcTrendBias > 20) {
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcTrendBias > 15) {
         rejectCounts.BtcGuard += 1;
-        console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC trend is strongly bullish (${btcTrendBias.toFixed(1)})`);
+        console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC trend is bullish (${btcTrendBias.toFixed(1)})`);
         continue;
       }
 
@@ -1309,8 +1321,8 @@ async function runWorker() {
 
       // Accuracy Guard 3: Exhaustion RSI Zone (avoid chasing overextended spikes or shorting oversold bounces)
       const safeRsi =
-        (analysis.direction === 'LONG' && analysis.rsi15m >= 42 && analysis.rsi15m <= 63) ||
-        (analysis.direction === 'SHORT' && analysis.rsi15m >= 37 && analysis.rsi15m <= 58);
+        (analysis.direction === 'LONG' && analysis.rsi15m >= 43 && analysis.rsi15m <= 62) ||
+        (analysis.direction === 'SHORT' && analysis.rsi15m >= 38 && analysis.rsi15m <= 55);
       if (!safeRsi) {
         rejectCounts.Rsi += 1;
         continue;
@@ -1322,8 +1334,9 @@ async function runWorker() {
         continue;
       }
 
-      // Accuracy Guard 5: 78%+ Confluence & 4-of-5 Institutional Conditions Required
-      if (analysis.score < STRICT_SCORE_THRESHOLD || !analysis.isVerifiedInstitutional) {
+      // Accuracy Guard 5: Asymmetric Confluence Gate (LONG >= 80%, SHORT >= 82%) & 4-of-5 Institutional Conditions Required
+      const requiredScore = analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG;
+      if (analysis.score < requiredScore || !analysis.isVerifiedInstitutional) {
         rejectCounts.Confluence += 1;
         continue;
       }

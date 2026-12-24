@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { useSignalSync } from '../context/SignalSyncContext';
+import { useSignalSync, computeLevelRoiPct } from '../context/SignalSyncContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { classifyTradeOutcome, computeDecidedWinRatePct } from '../utils/tradeOutcome';
 import {
@@ -109,13 +109,12 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
     all.forEach(sig => {
       const outcome = classifyTradeOutcome(sig);
       const live = getLivePrice(sig.symbol);
-      const isLong = sig.direction === 'LONG';
       let roiPct = 0;
 
       if (outcome.isTenPercentWin || outcome.isBreakevenSmall || outcome.isStrictLoss) {
         roiPct = outcome.displayRoiPct;
       } else if (live > 0 && sig.entryPrice > 0) {
-        roiPct = ((isLong ? live - sig.entryPrice : sig.entryPrice - live) / sig.entryPrice) * 100 * (sig.leverageNum || 20);
+        roiPct = computeLevelRoiPct(sig.direction, sig.entryPrice, live, sig.leverageNum || 5);
       } else {
         roiPct = outcome.displayRoiPct;
       }
@@ -295,7 +294,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
         )}
         {backupStatus?.offlineCached && backupStatus.offlineCached.queuedWrites > 0 && (
           <div className="mt-2 text-[10px] text-amber-400">
-            {backupStatus.offlineCached.queuedWrites} offline write(s) queued for Firestore sync on reconnect.
+            {backupStatus.offlineCached.queuedWrites} offline write(s) queued in local sync queue.
           </div>
         )}
       </div>

@@ -19,12 +19,6 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
     { id: 'profile' as ScreenType, label: 'Profile', icon: User },
   ];
 
-  // Don't show navbar on auth/splash screens
-  const hiddenScreens: ScreenType[] = ['splash', 'login', 'register', 'forgot', 'otp'];
-  if (hiddenScreens.includes(currentScreen)) {
-    return null;
-  }
-
   // Map nested sub-screens to their parent bottom-nav tab
   const activeNavId: ScreenType =
     currentScreen === 'signal-detail'

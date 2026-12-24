@@ -1006,11 +1006,9 @@ function createSignalFromAnalysis(analysis, nowMs) {
     status: 'MONITORING',
     telegramMessageId: null,
     originalStopLossPrice: stopLossPrice,
-    breakevenActive: false,
     newAlertSent: false,
     tp1AlertSent: false,
     tp2AlertSent: false,
-    beAlertSent: false,
     slAlertSent: false,
     entryTelegramSent: false,
     slTelegramSent: false,
@@ -1046,21 +1044,20 @@ function formatTelegramNewSignalHtml(sig) {
 }
 
 function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roiPct, periodText, chatId }) {
-  const eventType = type === 'BE' ? 'BE' : type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
+  const eventType = type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
   return buildFollowUpTelegramMessage({
     signalId: sig.id,
     signalCode: sig.signalCode,
     eventType,
     targetLevel,
     pair: sig.pair,
-    timeframe: sig.timeframe || '1H',
+    timeframe: sig.timeframe || '15m',
     direction: sig.direction,
     leverageNum: sig.leverageNum,
     entryPrice: sig.entryPrice,
     eventPriceFormatted: hitPriceFormatted,
     stopLossPrice: sig.stopLossPrice,
     stopLossFormatted: sig.stopLossFormatted,
-    breakevenActive: Boolean(sig.breakevenActive),
     roiPct,
     periodText,
     chatId,
@@ -1380,21 +1377,6 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
           const exactRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, tp.price, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
 
-          // Move SL to Breakeven after TP1 hit
-          let justMovedToBe = false;
-          if (tp.level === 1 && !sig.breakevenActive) {
-            const shouldMoveBe = isLong
-              ? sig.stopLossPrice < sig.entryPrice
-              : sig.stopLossPrice > sig.entryPrice;
-            if (shouldMoveBe) {
-              sig.originalStopLossPrice = sig.originalStopLossPrice ?? sig.stopLossPrice;
-              sig.stopLossPrice = sig.entryPrice;
-              sig.stopLossFormatted = formatDynamicPrice(sig.entryPrice);
-              sig.breakevenActive = true;
-              justMovedToBe = true;
-            }
-          }
-
           const shouldSendTp =
             tp.level === 1
               ? !sig.tp1AlertSent
@@ -1423,26 +1405,6 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, fcmCon
               }
             } catch (err) {
               console.error(`[Telegram] TP${tp.level} alert failed for ${sig.pair}: ${err.message}`);
-            }
-          }
-
-          if (justMovedToBe && !sig.beAlertSent) {
-            const beMsg = formatTelegramTpSlHtml({
-              sig,
-              type: 'BE',
-              hitPriceFormatted: formatDynamicPrice(sig.entryPrice),
-              roiPct: 0,
-              periodText,
-              chatId
-            });
-            try {
-              const beRes = await sendTelegramMessage(botToken, chatId, beMsg.html, {
-                reply_markup: beMsg.reply_markup,
-                reply_to_message_id: beMsg.reply_to_message_id
-              });
-              if (beRes.ok || beRes.skipped) sig.beAlertSent = true;
-            } catch (err) {
-              console.error(`[Telegram] BE alert failed for ${sig.pair}: ${err.message}`);
             }
           }
 

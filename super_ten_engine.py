@@ -874,6 +874,7 @@ def _calc_btc_dump_guard(btc_bars: List[Dict[str, float]]) -> Dict[str, Any]:
             "signal": "NEUTRAL",
             "state": "CLEAR",
             "veto_long": False,
+            "veto_short": False,
             "drop_1bar_pct": 0.0,
             "drop_4bar_pct": 0.0,
             "vol_ratio": 1.0,
@@ -890,15 +891,17 @@ def _calc_btc_dump_guard(btc_bars: List[Dict[str, float]]) -> Dict[str, Any]:
     avg_vol = sum(hist_vols) / max(1, len(hist_vols))
     vol_ratio = curr["volume"] / (avg_vol + 1e-12) if avg_vol > 0 else 1.0
 
-    veto_long = (drop_1bar <= -0.8 or drop_4bar <= -1.8) and vol_ratio >= 1.8
-    state = "VETOED" if veto_long else "CLEAR"
-    sig = "BEARISH" if veto_long else "BULLISH"
-    conf = int(min(98, 70 + abs(min(drop_1bar, drop_4bar)) * 12)) if veto_long else 75
+    veto_long = (drop_1bar <= -0.60 or drop_4bar <= -1.25) and vol_ratio >= 1.25
+    veto_short = (drop_1bar >= 0.55 or drop_4bar >= 1.10) and vol_ratio >= 1.10
+    state = "VETOED" if (veto_long or veto_short) else "CLEAR"
+    sig = "BEARISH" if veto_long else ("BULLISH" if veto_short else ("BULLISH" if drop_4bar >= 0 else "BEARISH"))
+    conf = int(min(98, 70 + abs(min(drop_1bar, drop_4bar)) * 12)) if (veto_long or veto_short) else 75
 
     return {
         "signal": sig,
         "state": state,
         "veto_long": veto_long,
+        "veto_short": veto_short,
         "drop_1bar_pct": round(drop_1bar, 3),
         "drop_4bar_pct": round(drop_4bar, 3),
         "vol_ratio": round(vol_ratio, 2),
@@ -1107,15 +1110,15 @@ class SuperTenEngine:
 
         # Safety filter: count opposing directional votes + opposing guard warnings
         opposing_long = agree_short + (1 if btc_guard["veto_long"] else 0) + (1 if mtf["blocks_long"] else 0) + (1 if rsi["block_new_long"] else 0)
-        opposing_short = agree_long + (1 if mtf["blocks_short"] else 0) + (1 if rsi["block_new_short"] else 0)
+        opposing_short = agree_long + (1 if btc_guard.get("veto_short") else 0) + (1 if mtf["blocks_short"] else 0) + (1 if rsi["block_new_short"] else 0)
 
         def _apply_common_vetoes(side: str) -> None:
-            if abs(vwap_z) > 1.80:
-                veto_reasons.append(f"VWAP_STRETCH_VETO ({vwap_z:+.2f}σ > ±1.80σ)")
-            if st_dist_atr > 2.8:
-                veto_reasons.append(f"SUPERTREND_ATR_STRETCH_VETO ({st_dist_atr:.2f} ATR > 2.8)")
-            if vol_ratio < 0.50:
-                veto_reasons.append(f"MIN_VOLUME_RATIO_VETO ({vol_ratio:.2f}x < 0.50x)")
+            if abs(vwap_z) > 1.35:
+                veto_reasons.append(f"VWAP_STRETCH_VETO ({vwap_z:+.2f}σ > ±1.35σ)")
+            if st_dist_atr > 2.2:
+                veto_reasons.append(f"SUPERTREND_ATR_STRETCH_VETO ({st_dist_atr:.2f} ATR > 2.2)")
+            if vol_ratio < 0.90:
+                veto_reasons.append(f"MIN_VOLUME_RATIO_VETO ({vol_ratio:.2f}x < 0.90x)")
             if side == "LONG" and ema_ribbon_bias == "BEARISH":
                 veto_reasons.append("EMA_RIBBON_CONFLICT_VETO (BEARISH vs LONG)")
             if side == "SHORT" and ema_ribbon_bias == "BULLISH":
@@ -1126,10 +1129,10 @@ class SuperTenEngine:
                 veto_reasons.append("BTC_DUMP_GUARD")
             if mtf["blocks_long"]:
                 veto_reasons.append("MTF_BEARISH_LOCK")
-            if rsi["block_new_long"] or rsi_val > 68.0:
-                veto_reasons.append(f"RSI_SAFE_ZONE_LONG_68 ({rsi_val:.1f} > 68)")
-            if opposing_long >= 4:
-                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_long}>=4)")
+            if rsi["block_new_long"] or rsi_val > 63.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_LONG_63 ({rsi_val:.1f} > 63)")
+            if opposing_long >= 2:
+                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_long}>=2)")
             _apply_common_vetoes("LONG")
             if veto_reasons:
                 direction = "NEUTRAL"
@@ -1138,12 +1141,14 @@ class SuperTenEngine:
                 direction = "LONG"
                 status_label = "ACTIVE"
         elif boosted_score_pct <= -65.0 and agree_short >= 5:
+            if btc_guard.get("veto_short"):
+                veto_reasons.append("BTC_PUMP_GUARD")
             if mtf["blocks_short"]:
                 veto_reasons.append("MTF_BULLISH_LOCK")
-            if rsi["block_new_short"] or rsi_val < 32.0:
-                veto_reasons.append(f"RSI_SAFE_ZONE_SHORT_32 ({rsi_val:.1f} < 32)")
-            if opposing_short >= 4:
-                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_short}>=4)")
+            if rsi["block_new_short"] or rsi_val < 37.0:
+                veto_reasons.append(f"RSI_SAFE_ZONE_SHORT_37 ({rsi_val:.1f} < 37)")
+            if opposing_short >= 2:
+                veto_reasons.append(f"OPPOSING_INDICATORS_VETO ({opposing_short}>=2)")
             _apply_common_vetoes("SHORT")
             if veto_reasons:
                 direction = "NEUTRAL"
@@ -1152,17 +1157,18 @@ class SuperTenEngine:
                 direction = "SHORT"
                 status_label = "ACTIVE"
 
-        # Dynamic Risk Engine: SL = 1.5*ATR(14), Dynamic Leverage Cap, TP1 = exact +10% ROI for safe leverage
+        # Dynamic Risk Engine: SL = 1.5*ATR(14), 5x Max Leverage Cap, TP1 = exact +10% Net ROI (after 0.1% round-trip fee)
         atr14_series = _wilder_atr_series(bars, 14)
         atr14 = atr14_series[-1] if atr14_series else 0.0
         entry_price = bars[-1]["close"] if bars else _safe_float(obi_out.get("mid_price", 0.0))
         risk_dir = "SHORT" if (direction == "SHORT" or (direction == "NEUTRAL" and boosted_score_pct < 0)) else "LONG"
         try:
-            requested_leverage = float(payload.get("leverage") or os.environ.get("DEFAULT_LEVERAGE") or 10.0)
+            requested_leverage = float(payload.get("leverage") or os.environ.get("DEFAULT_LEVERAGE") or 5.0)
         except (TypeError, ValueError):
-            requested_leverage = 10.0
+            requested_leverage = 5.0
         if requested_leverage <= 0:
-            requested_leverage = 10.0
+            requested_leverage = 5.0
+        requested_leverage = min(5.0, requested_leverage)
 
         sl_dist = 1.5 * atr14
         if entry_price > 0 and sl_dist > 0:
@@ -1184,7 +1190,7 @@ class SuperTenEngine:
             leverage = float(min(int(requested_leverage), max_safe_leverage))
             if leverage < 1.0:
                 leverage = 1.0
-            tp1_spot_move = 0.10 / leverage
+            tp1_spot_move = (0.10 / leverage) + 0.001
             if risk_dir == "LONG":
                 tp1_price = entry_price * (1.0 + tp1_spot_move)
                 tp2_price = max(entry_price + 2.5 * sl_dist, tp1_price * 1.005)

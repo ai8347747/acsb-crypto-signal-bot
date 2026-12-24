@@ -17,7 +17,6 @@ import {
   Radio,
   RotateCcw,
   TrendingUp,
-  ShieldCheck,
   ShieldAlert,
   Sparkles,
   Globe2,
@@ -41,8 +40,6 @@ interface PortfolioProps {
   focusedSignalId?: string | null;
   onConsumeFocusedSignal?: () => void;
 }
-
-const STORAGE_AUTO_BE_KEY = 'acsb_auto_breakeven_v1';
 
 function formatExecutionDateTime(ms: number | undefined, fallbackLabel = 'Pending Entry'): string {
   if (!ms || !Number.isFinite(ms) || ms <= 0) return fallbackLabel;
@@ -121,16 +118,13 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     closedSignals,
     allPortfolioSignals: ctxAllPortfolioSignals,
     roi10Signals,
-    breakevenSignals,
     pendingSignals,
-    allTpHitSignals,
     allSlHitSignals,
     todayDateKey,
     todayAllSignals,
     todayWin10Signals,
     todayLossSignals,
     todayPendingSignals,
-    todayBreakevenSignals,
     todayProfit10Signals,
     todayLoss10Signals,
     portfolioFilter,
@@ -147,15 +141,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
   } = useSignalSync();
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [autoBreakEven, setAutoBreakEven] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_AUTO_BE_KEY);
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
-  const [savingBreakEven, setSavingBreakEven] = useState<boolean>(false);
   const [breakdownTab, setBreakdownTab] = useState<'session' | 'pair'>('session');
   const [postMortemSignal, setPostMortemSignal] = useState<SyncedSignalItem | null>(null);
   const [highlightedTradeId, setHighlightedTradeId] = useState<string | null>(null);
@@ -202,51 +187,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     return () => clearInterval(interval);
   }, []);
 
-  // Load persisted Auto Break-Even setting from backend
-  useEffect(() => {
-    let mounted = true;
-    fetch('/api/portfolio/settings')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (mounted && data && typeof data.autoBreakEvenEnabled === 'boolean') {
-          setAutoBreakEven(data.autoBreakEvenEnabled);
-          try {
-            localStorage.setItem(STORAGE_AUTO_BE_KEY, String(data.autoBreakEvenEnabled));
-          } catch {
-            // Ignore storage errors
-          }
-        }
-      })
-      .catch(() => {
-        // Keep localStorage default
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  const handleToggleAutoBreakEven = async () => {
-    const next = !autoBreakEven;
-    setAutoBreakEven(next);
-    setSavingBreakEven(true);
-    try {
-      localStorage.setItem(STORAGE_AUTO_BE_KEY, String(next));
-    } catch {
-      // Ignore storage error
-    }
-    try {
-      await fetch('/api/portfolio/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autoBreakEvenEnabled: next })
-      });
-    } catch {
-      // Local setting preserved
-    } finally {
-      setSavingBreakEven(false);
-    }
-  };
-
   // Master union of all portfolio signals (active + closed) for Equity Curve & Session/Pair Breakdown
   const allPortfolioSignals = useMemo(() => {
     const map = new Map<string, SyncedSignalItem>();
@@ -283,31 +223,14 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     chronological.forEach((sig, idx) => {
       const livePrice = getLivePrice(sig.symbol);
       const hasLive = livePrice > 0;
-      const hitTpRois = sig.targets.filter((t) => t.hit).map((t) => t.hitRoiPct ?? t.expectedRoiPct);
-      const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
-
       const outcome = classifyTradeOutcome(sig);
 
-      // Check whether Auto Break-Even (60% of TP1) would have shielded SL before full SL hit
-      const tp1Price = sig.targets[0]?.price || sig.entryPrice;
-      const isLong = sig.direction === 'LONG';
-      const tp1Dist = Math.abs(tp1Price - sig.entryPrice);
-      const maxFavMove = isLong
-        ? Math.max(0, (sig.highestPriceSinceSignal || sig.entryPrice) - sig.entryPrice)
-        : Math.max(0, sig.entryPrice - (sig.lowestPriceSinceSignal || sig.entryPrice));
-      const reached60PctTp1 = (tp1Dist > 0 && maxFavMove >= tp1Dist * 0.6) || sig.highestTpHit >= 1;
-
-      const roiPct = outcome.isTenPercentWin
-        ? outcome.displayRoiPct
-        : outcome.isStrictLoss
-        ? autoBreakEven && reached60PctTp1
-          ? 0
-          : outcome.displayRoiPct
-        : outcome.isBreakevenSmall
-        ? outcome.displayRoiPct
-        : hasLive
-        ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
-        : outcome.displayRoiPct;
+      const roiPct =
+        outcome.isTenPercentWin || outcome.isStrictLoss || outcome.isBreakevenSmall
+          ? outcome.displayRoiPct
+          : hasLive
+          ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
+          : outcome.displayRoiPct;
 
       const pnlUsd = (sig.margin * roiPct) / 100;
       cumulativePnl += pnlUsd;
@@ -380,7 +303,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
       sessionStats,
       pairStats
     };
-  }, [allPortfolioSignals, getLivePrice, autoBreakEven]);
+  }, [allPortfolioSignals, getLivePrice]);
 
   // Render Lightweight Charts Equity Curve
   useEffect(() => {
@@ -466,18 +389,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     portfolioFilter === 'today_all' ||
     portfolioFilter === 'today_tp' ||
     portfolioFilter === 'today_sl' ||
-    portfolioFilter === 'today_pending' ||
-    portfolioFilter === 'today_breakeven';
+    portfolioFilter === 'today_pending';
 
   const sourceSignals = useMemo(() => {
     if (portfolioFilter === 'today_all') return todayAllSignals;
     if (portfolioFilter === 'today_tp') return todayWin10Signals;
     if (portfolioFilter === 'today_sl') return todayLossSignals;
     if (portfolioFilter === 'today_pending') return todayPendingSignals;
-    if (portfolioFilter === 'today_breakeven') return todayBreakevenSignals;
     if (portfolioFilter === 'tp') return roi10Signals;
     if (portfolioFilter === 'sl') return allSlHitSignals;
-    if (portfolioFilter === 'breakeven') return breakevenSignals;
     if (portfolioFilter === 'pending') return pendingSignals;
     if (portfolioFilter === 'profit10') return todayProfit10Signals;
     if (portfolioFilter === 'loss10') return todayLoss10Signals;
@@ -488,18 +408,16 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     todayWin10Signals,
     todayLossSignals,
     todayPendingSignals,
-    todayBreakevenSignals,
     ctxAllPortfolioSignals,
     syncedSignals,
     roi10Signals,
-    breakevenSignals,
     allSlHitSignals,
     pendingSignals,
     todayProfit10Signals,
     todayLoss10Signals
   ]);
 
-  // Compute live signals PnL, MAE/MFE, Break-Even Protection & Progress Gauge
+  // Compute live signals fee-adjusted Net ROI, MAE/MFE & Progress Gauge
   const computedSignals = useMemo(() => {
     return sourceSignals.map((sig) => {
       const rawLive = getLivePrice(sig.symbol);
@@ -512,15 +430,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
       const tp2Price = sig.targets[1]?.price || tp1Price;
       const tp1Dist = Math.abs(tp1Price - sig.entryPrice);
       const outcome = classifyTradeOutcome(sig);
-      const anyTpHit = sig.highestTpHit >= 1 || sig.targets.some((t) => Boolean(t.hit));
       const isTradeClosed = Boolean(
         sig.stoppedOut ||
           outcome.isStrictLoss ||
+          outcome.isTenPercentWin ||
           sig.isClosedHistory ||
           (sig.targets.length > 0 && sig.highestTpHit >= sig.targets.length)
       );
 
-      // Freeze MAE/MFE immediately once SL or final TP closes the trade
+      // Freeze MAE/MFE immediately once +10% Net TP or SL closes the trade
       const trackedHigh = isTradeClosed
         ? sig.highestPriceSinceSignal || sig.entryPrice
         : Math.max(
@@ -534,37 +452,20 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
             hasLivePrice ? livePrice : sig.entryPrice
           );
 
-      // Favorable move vs TP1 (for 60% Auto Break-Even threshold)
       const maxFavDistance = isLong
         ? Math.max(0, trackedHigh - sig.entryPrice)
         : Math.max(0, sig.entryPrice - trackedLow);
       const tp1ProgressRatio = tp1Dist > 0 ? maxFavDistance / tp1Dist : 0;
-      const reached60PctTp1 = tp1ProgressRatio >= 0.6 || anyTpHit;
-      const isBreakEvenProtected = Boolean(
-        sig.breakevenActive || anyTpHit || (autoBreakEven && reached60PctTp1 && outcome.isPending)
-      );
-
-      const rawPriceDiffPct =
-        hasLivePrice && sig.entryPrice > 0
-          ? isLong
-            ? (livePrice - sig.entryPrice) / sig.entryPrice
-            : (sig.entryPrice - livePrice) / sig.entryPrice
-          : 0;
 
       const hitTpRois = sig.targets.filter((t) => t.hit).map((t) => t.hitRoiPct ?? t.expectedRoiPct);
       const maxHitTpRoi = hitTpRois.length > 0 ? Math.max(...hitTpRois) : 0;
 
-      let roiPct =
+      const roiPct =
         outcome.isTenPercentWin || outcome.isStrictLoss || outcome.isBreakevenSmall
           ? outcome.displayRoiPct
           : hasLivePrice
-          ? rawPriceDiffPct * sig.leverageNum * 100
+          ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
           : outcome.displayRoiPct;
-
-      // Apply Auto Break-Even protection floor if active and open price pulls back past entry
-      if (isBreakEvenProtected && outcome.isPending && roiPct < 0) {
-        roiPct = 0;
-      }
 
       const pnlUsd = (sig.margin * roiPct) / 100;
 
@@ -590,18 +491,12 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                 : ((sig.entryPrice - trackedHigh) / sig.entryPrice) * sig.leverageNum * 100
             )
           : 0;
-      // Freeze MAE at SL loss on SL hit — never let post-SL candles push MAE beyond SL (e.g., -83% on a -37% SL)
       const rawMaePct =
         sig.stoppedOut || outcome.isStrictLoss
           ? Math.max(Math.min(rawMaeCandidate, 0), Math.min(slRoiPct, sig.stoppedOutRoiPct ?? slRoiPct))
           : rawMaeCandidate;
 
-      // Move SL display to Break-Even (Entry Price) or better trailing SL whenever TP1+ is hit
-      const effectiveSl = isBreakEvenProtected
-        ? isLong
-          ? Math.max(sig.stopLossPrice, sig.entryPrice)
-          : Math.min(sig.stopLossPrice, sig.entryPrice)
-        : sig.stopLossPrice;
+      const effectiveSl = sig.stopLossPrice;
       const referencePrice =
         outcome.isTenPercentWin && outcome.bestTpHit && (outcome.hadRunnerStopOut || sig.isClosedHistory || !hasLivePrice)
           ? outcome.bestTpHit.price
@@ -641,13 +536,12 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
         tp1Price,
         tp2Price,
         effectiveSl,
-        isBreakEvenProtected,
         tp1ProgressPct: Math.min(100, Math.round(tp1ProgressRatio * 100)),
         progressPct,
         positionSize: sig.margin * sig.leverageNum
       };
     });
-  }, [sourceSignals, getLivePrice, getPriceData, autoBreakEven]);
+  }, [sourceSignals, getLivePrice, getPriceData]);
 
   const getStatusPillConfig = (outcome: ReturnType<typeof classifyTradeOutcome>) => {
     if (outcome.isTenPercentWin) {
@@ -789,49 +683,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           className="w-full h-[132px] rounded-2xl overflow-hidden border border-slate-800/80 bg-[#080E14]"
         />
 
-        {/* Auto Break-Even Toggle (60% of TP1) */}
-        <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
-                autoBreakEven
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
-                  : 'bg-slate-800/70 border-slate-700 text-slate-400'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
-                <span>Auto Break-Even</span>
-                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  60% TP1
-                </span>
-              </div>
-              <p className="text-[10px] text-[#94A3B8] truncate">
-                Moves SL to EP once price clears 60% toward TP1
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoBreakEven}
-            disabled={savingBreakEven}
-            onClick={handleToggleAutoBreakEven}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-              autoBreakEven ? 'bg-emerald-500' : 'bg-slate-700'
-            }`}
-          >
-            <span
-              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ease-in-out ${
-                autoBreakEven ? 'translate-x-5' : 'translate-x-0'
-              }`}
-            />
-          </button>
-        </div>
-
         {/* Session & Pair Win-Rate Breakdown */}
         <div className="mt-3 pt-3 border-t border-slate-800/80">
           <div className="flex items-center justify-between mb-2">
@@ -932,10 +783,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           className={`mb-3 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 z-10 relative ${
             portfolioFilter === 'tp' || portfolioFilter === 'profit10' || portfolioFilter === 'today_tp'
               ? 'bg-emerald-500/12 border-emerald-500/40 text-emerald-200'
-              : portfolioFilter === 'pending' ||
-                portfolioFilter === 'breakeven' ||
-                portfolioFilter === 'today_pending' ||
-                portfolioFilter === 'today_breakeven'
+              : portfolioFilter === 'pending' || portfolioFilter === 'today_pending'
               ? 'bg-amber-500/12 border-amber-500/40 text-amber-200'
               : portfolioFilter === 'today_all'
               ? 'bg-cyan-500/12 border-cyan-500/40 text-cyan-200'
@@ -949,19 +797,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
               {portfolioFilter === 'today_all'
                 ? `Today (${todayDateKey}) Total (${computedSignals.length})`
                 : portfolioFilter === 'today_tp'
-                ? `Today 10%+ ROI (${computedSignals.length})`
+                ? `Today +10% Net ROI (${computedSignals.length})`
                 : portfolioFilter === 'today_sl'
                 ? `Today Loss Coins (${computedSignals.length})`
                 : portfolioFilter === 'today_pending'
                 ? `Today Pending (${computedSignals.length})`
-                : portfolioFilter === 'today_breakeven'
-                ? `Today BE <10% (${computedSignals.length})`
                 : portfolioFilter === 'tp'
-                ? `10%+ ROI / Wins (${computedSignals.length})`
+                ? `+10% Net ROI Wins (${computedSignals.length})`
                 : portfolioFilter === 'sl'
                 ? `SL / Losses (${computedSignals.length})`
-                : portfolioFilter === 'breakeven'
-                ? `Breakeven / Small <10% (${computedSignals.length})`
                 : portfolioFilter === 'pending'
                 ? `Pending Active Trades (${computedSignals.length})`
                 : portfolioFilter === 'profit10'
@@ -1030,18 +874,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setPortfolioFilter(isTodayFilter ? 'today_breakeven' : 'breakeven')}
-          className={`min-h-[40px] px-3 py-2 rounded-2xl text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
-            portfolioFilter === 'breakeven' || portfolioFilter === 'today_breakeven'
-              ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
-              : 'bg-[#131722] border-slate-800 text-[#94A3B8] hover:text-amber-300'
-          }`}
-        >
-          <ShieldCheck className="w-3 h-3 shrink-0" />
-          <span>BE &lt;10% ({isTodayFilter ? todayBreakevenSignals.length : breakevenSignals.length})</span>
-        </button>
-        <button
-          type="button"
           onClick={() => setPortfolioFilter(isTodayFilter ? 'today_pending' : 'pending')}
           className={`min-h-[40px] px-3 py-2 rounded-2xl text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
             portfolioFilter === 'pending' || portfolioFilter === 'today_pending'
@@ -1062,8 +894,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
               className={`w-3.5 h-3.5 ${
                 portfolioFilter === 'sl' || portfolioFilter === 'loss10' || portfolioFilter === 'today_sl'
                   ? 'text-rose-400'
-                  : portfolioFilter === 'breakeven' || portfolioFilter === 'today_breakeven'
-                  ? 'text-amber-400'
                   : portfolioFilter === 'pending' || portfolioFilter === 'today_pending'
                   ? 'text-cyan-400'
                   : 'text-emerald-400'
@@ -1073,19 +903,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
               {portfolioFilter === 'today_all'
                 ? `Today's Signals (${computedSignals.length})`
                 : portfolioFilter === 'today_tp'
-                ? `Today's 10%+ ROI (${computedSignals.length})`
+                ? `Today's +10% Net ROI (${computedSignals.length})`
                 : portfolioFilter === 'today_sl'
                 ? `Today's Loss Coins (${computedSignals.length})`
                 : portfolioFilter === 'today_pending'
                 ? `Today's Pending (${computedSignals.length})`
-                : portfolioFilter === 'today_breakeven'
-                ? `Today's BE <10% (${computedSignals.length})`
                 : portfolioFilter === 'tp'
-                ? `10%+ ROI / Wins (${computedSignals.length})`
+                ? `+10% Net ROI Wins (${computedSignals.length})`
                 : portfolioFilter === 'sl'
                 ? `SL / Losses (${computedSignals.length})`
-                : portfolioFilter === 'breakeven'
-                ? `Breakeven / Small <10% (${computedSignals.length})`
                 : portfolioFilter === 'pending'
                 ? `Pending Live Trades (${computedSignals.length})`
                 : portfolioFilter === 'profit10'
@@ -1114,17 +940,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                 : portfolioFilter === 'today_all'
                 ? 'No signals triggered today yet'
                 : portfolioFilter === 'today_tp'
-                ? 'No 10%+ ROI Coins Today Yet'
+                ? 'No +10% Net ROI Coins Today Yet'
                 : portfolioFilter === 'today_sl'
                 ? 'No Loss Coins Today'
                 : portfolioFilter === 'today_pending'
                 ? 'No Pending Signals Today'
                 : portfolioFilter === 'tp'
-                ? 'No 10%+ ROI Winning Trades Found'
+                ? 'No +10% Net ROI Winning Trades Found'
                 : portfolioFilter === 'sl'
                 ? 'No Stopped-Out Loss Trades Recorded'
-                : portfolioFilter === 'breakeven'
-                ? 'No Breakeven / Small Gain Trades'
                 : portfolioFilter === 'profit10'
                 ? 'No Coins Hit 10%+ Profit Today'
                 : portfolioFilter === 'loss10'
@@ -1240,11 +1064,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         <span className="text-[10px] font-black tracking-wider text-cyan-300 uppercase font-mono">
                           LIVE IN TRADE
                         </span>
-                        {sig.isBreakEvenProtected && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold font-mono">
-                            BE @ EP
-                          </span>
-                        )}
                       </div>
                       <div className="text-[10px] font-mono text-slate-300 mt-0.5 truncate">
                         {formatExecutionDateTime(execTimestamp)}
@@ -1383,8 +1202,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                   {/* Real-Time Horizontal Price Progress Bar: SL -> EP -> TP1 -> TP2 */}
                   <div className="mt-3 pt-2.5 border-t border-slate-800/80">
                     <div className="flex items-center justify-between text-[9px] font-mono tabular-nums mb-1.5">
-                      <span className={sig.isBreakEvenProtected ? 'text-emerald-300 font-bold' : 'text-rose-400'}>
-                        {sig.isBreakEvenProtected ? 'BE: EP' : `SL $${formatDynamicPrice(sig.stopLossPrice)}`}
+                      <span className="text-rose-400">
+                        SL ${formatDynamicPrice(sig.stopLossPrice)}
                       </span>
                       <span className="text-cyan-300 font-bold">
                         EP ${formatDynamicPrice(sig.entryPrice)}
@@ -1410,9 +1229,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       />
                       {/* Anchor ticks for EP (25%), TP1 (62.5%) */}
                       <span
-                        className={`absolute top-1/2 -translate-y-1/2 w-0.5 h-3.5 ${
-                          sig.isBreakEvenProtected ? 'bg-emerald-300' : 'bg-cyan-400'
-                        }`}
+                        className="absolute top-1/2 -translate-y-1/2 w-0.5 h-3.5 bg-cyan-400"
                         style={{ left: '25%' }}
                       />
                       <span
@@ -1485,9 +1302,6 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       sig.leverageNum
                     );
                     const isRunnerStopAfterWin = sig.outcome.isTenPercentWin && sig.outcome.hadRunnerStopOut;
-                    const isSlAtBreakEven =
-                      sig.entryPrice > 0 &&
-                      Math.abs(sig.effectiveSl - sig.entryPrice) / sig.entryPrice < 0.001;
                     return (
                       <div
                         className={`rounded-xl py-1.5 px-1 border ${
@@ -1495,41 +1309,22 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                             ? 'bg-rose-500/20 border-rose-500/50'
                             : isRunnerStopAfterWin
                             ? 'bg-slate-900/60 border-slate-700/70'
-                            : sig.isBreakEvenProtected
-                            ? 'bg-emerald-500/15 border-emerald-500/40'
                             : 'bg-rose-950/15 border-rose-500/20'
                         }`}
                       >
                         <div className="text-[#94A3B8] text-[9px]">
-                          {isRunnerStopAfterWin
-                            ? isSlAtBreakEven
-                              ? 'Break-Even • BE/SL'
-                              : 'Trailing SL'
-                            : sig.isBreakEvenProtected
-                            ? isSlAtBreakEven
-                              ? 'Break-Even'
-                              : 'Trailing SL'
-                            : 'Stop Loss'}{' '}
-                          {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
+                          Stop Loss {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${
-                            isRunnerStopAfterWin
-                              ? 'text-slate-300'
-                              : sig.isBreakEvenProtected
-                              ? 'text-emerald-300'
-                              : 'text-rose-400'
+                            isRunnerStopAfterWin ? 'text-slate-300' : 'text-rose-400'
                           }`}
                         >
                           ${formatDynamicPrice(sig.effectiveSl)}
                         </div>
                         <div
                           className={`text-[9px] font-bold ${
-                            isRunnerStopAfterWin
-                              ? 'text-slate-400'
-                              : sig.isBreakEvenProtected
-                              ? 'text-emerald-300'
-                              : 'text-rose-400/80'
+                            isRunnerStopAfterWin ? 'text-slate-400' : 'text-rose-400/80'
                           }`}
                         >
                           {slRoiPct.toFixed(1)}%

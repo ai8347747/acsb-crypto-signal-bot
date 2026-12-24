@@ -177,7 +177,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </h1>
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
-          <p className="text-xs text-[#94A3B8]">Strict ≥85% (1H/4H MTF) • Max {MAX_ACTIVE_TRADES} Active Setups</p>
+          <p className="text-xs text-[#94A3B8]">15m (1H/4H MTF) • ≥80% LONG / ≥82% SHORT • Max {MAX_ACTIVE_TRADES} Active</p>
         </div>
         <button
           onClick={() => setCurrentScreen('portfolio')}
@@ -253,7 +253,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
       <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl p-2.5 mb-3.5 backdrop-blur-md shadow-xl z-10 relative">
         <div className="flex items-center justify-between mb-1.5 text-[10px] text-[#94A3B8]">
           <span className="font-semibold text-slate-300">Scanner Threshold Controller</span>
-          <span className="text-emerald-400 font-mono font-bold">Strict Rule: ≥85% • 1H/4H MTF</span>
+          <span className="text-emerald-400 font-mono font-bold">Rule: ≥80% (82% SHORT) • 15m + 1H/4H MTF</span>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -266,7 +266,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             }`}
           >
             <Zap className="w-3.5 h-3.5 text-emerald-300" />
-            <span>State B: Verified (≥85%)</span>
+            <span>State B: Verified (≥80%)</span>
           </button>
 
           <button
@@ -278,7 +278,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             }`}
           >
             <Radar className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-            <span>State A: Radar (&lt;85%)</span>
+            <span>State A: Radar (&lt;80%)</span>
           </button>
         </div>
       </div>
@@ -301,29 +301,29 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
 
           <h2 className="text-base font-extrabold text-white mb-2 leading-snug">
             {isSyncingGitHub && simulationMode === 'ACTIVE'
-              ? 'Loading Active Signals from GitHub...'
+              ? 'Loading Active Signals from Supabase...'
               : 'No High-Confidence Signals Currently.'}
           </h2>
           <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
-            Waiting for High-Accuracy 85%+ 1H/4H Setup...
+            Waiting for High-Accuracy ≥80% 15m (1H/4H MTF) Setup...
           </p>
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
               <span>● Source: Supabase signals_history</span>
-              <span className="text-emerald-400">Rule: ≥85% (Max {MAX_ACTIVE_TRADES} Active)</span>
+              <span className="text-emerald-400">Rule: ≥80% (Max {MAX_ACTIVE_TRADES} Active)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
-              <span>Institutional Filter:</span>
-              <span className="text-emerald-400 font-bold">4+/5 Confluence • 2.0x ATR SL</span>
+              <span>Risk &amp; Confluence:</span>
+              <span className="text-emerald-400 font-bold">5x Max • +10% Net TP / -5% Net SL</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
-              <span>GitHub Bot Schedule:</span>
-              <span className="text-blue-400 font-bold">Every 5 Minutes (24/7)</span>
+              <span>Bot Scanner Schedule:</span>
+              <span className="text-blue-400 font-bold">Continuous 15m Cycle (24/7)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Frontend Auto-Refresh:</span>
-              <span className="text-emerald-400 font-bold">Every 30 Seconds</span>
+              <span className="text-emerald-400 font-bold">Every 15 Seconds + Realtime</span>
             </div>
           </div>
 
@@ -339,7 +339,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
               onClick={handleSyncGitHub}
               className="py-2.5 px-4 rounded-xl text-xs font-bold bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
             >
-              Sync GitHub Now
+              Sync Supabase Now
             </button>
           </div>
         </div>
@@ -422,14 +422,14 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                   </div>
 
                   {/* Verified Institutional Confluence Badge */}
-                  {syncedSig.score >= 85 && (
+                  {syncedSig.score >= 80 && (
                     <div className="flex items-center justify-between bg-gradient-to-r from-emerald-500/15 to-blue-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-1.5 mb-2.5 text-[10px] font-mono">
                       <span className="text-emerald-300 font-bold flex items-center gap-1.5">
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Verified 1H/4H Confluence ({syncedSig.score}%)</span>
+                        <span>Verified 15m + 1H/4H Confluence ({syncedSig.score}%)</span>
                       </span>
                       <span className="text-[9px] bg-emerald-500 text-slate-950 font-black px-1.5 py-0.5 rounded">
-                        4+/5 PASS • 2x ATR
+                        5x • +10% / -5% NET
                       </span>
                     </div>
                   )}
@@ -650,7 +650,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                           stopLoss: sig.stopLoss,
                           confidenceScore: syncedSig.score,
                           riskLevel: syncedSig.score >= 88 ? 'Low' : 'Medium',
-                          timeframe: syncedSig.timeframe || '1H',
+                          timeframe: syncedSig.timeframe || '15m',
                           status: 'ACTIVE',
                           exchange: sig.exchange || 'Binance',
                           createdAt: elapsedStr
@@ -859,7 +859,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                         stopLoss: acsb.stopLoss,
                         confidenceScore: target.score,
                         riskLevel: target.score >= 88 ? 'Low' : 'Medium',
-                        timeframe: target.timeframe || '1H',
+                        timeframe: target.timeframe || '15m',
                         status: 'ACTIVE',
                         exchange: acsb.exchange || 'Binance',
                         createdAt: formatElapsedPeriod(target.createdAtMs, nowMs)

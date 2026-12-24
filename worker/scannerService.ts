@@ -106,11 +106,9 @@ export interface ForwardTestTrade {
   updatedAt: number;
   telegramMessageId?: number | null;
   originalStopLoss?: number;
-  breakevenActive?: boolean;
   newAlertSent?: boolean;
   tp1AlertSent?: boolean;
   tp2AlertSent?: boolean;
-  beAlertSent?: boolean;
   slAlertSent?: boolean;
 }
 
@@ -745,8 +743,8 @@ export class AcsbScannerService {
         symbol: trade.symbol,
         pair: trade.pair,
         direction: trade.direction,
-        leverageNum: 20,
-        leverageLabel: 'Cross 20x',
+        leverageNum: 5,
+        leverageLabel: 'Cross 5x',
         entryPrice: trade.entryPrice,
         entryRange: `${formatDynamicFixed(trade.entryLow)} - ${formatDynamicFixed(trade.entryHigh)}`,
         stopLossPrice: trade.stopLoss,
@@ -758,7 +756,7 @@ export class AcsbScannerService {
             label: 'TP1',
             price: trade.tp1,
             priceFormatted: formatDynamicFixed(trade.tp1),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp1) * 20).toFixed(2)),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp1) * 5).toFixed(2)),
             hit: false
           },
           {
@@ -766,7 +764,7 @@ export class AcsbScannerService {
             label: 'TP2',
             price: trade.tp2,
             priceFormatted: formatDynamicFixed(trade.tp2),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp2) * 20).toFixed(2)),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp2) * 5).toFixed(2)),
             hit: false
           },
           {
@@ -774,13 +772,13 @@ export class AcsbScannerService {
             label: 'TP3',
             price: trade.tp3,
             priceFormatted: formatDynamicFixed(trade.tp3),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp3) * 20).toFixed(2)),
+            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp3) * 5).toFixed(2)),
             hit: false
           }
         ],
         margin: 100,
         marginLabel: '$100 Margin',
-        positionSizeLabel: '$2,000 Notional',
+        positionSizeLabel: '$500 Notional',
         riskReward: `1:${trade.rrRatio.toFixed(2)}`,
         score: trade.confluenceScore,
         analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
@@ -799,11 +797,9 @@ export class AcsbScannerService {
         anchoredToLive: true,
         source: 'GITHUB_BOT',
         telegramMessageId: trade.telegramMessageId ?? null,
-        breakevenActive: Boolean(trade.breakevenActive),
         newAlertSent: Boolean(trade.newAlertSent),
         tp1AlertSent: Boolean(trade.tp1AlertSent),
         tp2AlertSent: Boolean(trade.tp2AlertSent),
-        beAlertSent: Boolean(trade.beAlertSent),
         slAlertSent: Boolean(trade.slAlertSent),
         entryTelegramSent: Boolean(trade.newAlertSent),
         slTelegramSent: Boolean(trade.slAlertSent)
@@ -1263,7 +1259,7 @@ export class AcsbScannerService {
 
   private async emitTelegramSignal(trade: ForwardTestTrade): Promise<void> {
     if (trade.newAlertSent) return;
-    const levNum = 20;
+    const levNum = 5;
     const movePct = (target: number) =>
       ((trade.direction === 'LONG' ? target - trade.entryPrice : trade.entryPrice - target) /
         Math.max(1e-9, trade.entryPrice)) *
@@ -1307,19 +1303,16 @@ export class AcsbScannerService {
 
   private async emitTelegramTradeUpdate(
     trade: ForwardTestTrade,
-    event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'BE_ACTIVATED' | 'SL_HIT'
+    event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT'
   ): Promise<void> {
     if (event === 'TP1_HIT' && trade.tp1AlertSent) return;
     if (event === 'TP2_HIT' && trade.tp2AlertSent) return;
-    if (event === 'BE_ACTIVATED' && trade.beAlertSent) return;
     if (event === 'SL_HIT' && trade.slAlertSent) return;
 
     const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
-    const levNum = 20;
+    const levNum = 5;
     const eventType =
-      event === 'BE_ACTIVATED'
-        ? 'BE'
-        : event === 'SL_HIT'
+      event === 'SL_HIT'
         ? 'SL'
         : event === 'TP2_HIT'
         ? 'TP2'
@@ -1334,16 +1327,12 @@ export class AcsbScannerService {
         ? trade.tp2
         : event === 'TP1_HIT'
         ? trade.tp1
-        : event === 'BE_ACTIVATED'
-        ? trade.entryPrice
         : trade.stopLoss;
     const roiPct =
-      event === 'BE_ACTIVATED'
-        ? 0
-        : ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
-            Math.max(1e-9, trade.entryPrice)) *
-          100 *
-          levNum;
+      ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
+        Math.max(1e-9, trade.entryPrice)) *
+      100 *
+      levNum;
 
     const msg = buildFollowUpTelegramMessage({
       signalId: trade.id,
@@ -1356,7 +1345,6 @@ export class AcsbScannerService {
       entryPrice: trade.entryPrice,
       eventPrice,
       stopLossPrice: trade.stopLoss,
-      breakevenActive: Boolean(trade.breakevenActive),
       roiPct,
       periodText: formatDuration((trade.closedAt || Date.now()) - trade.openedAt),
       chatId,
@@ -1375,7 +1363,6 @@ export class AcsbScannerService {
     if (res.ok) {
       if (event === 'TP1_HIT') trade.tp1AlertSent = true;
       if (event === 'TP2_HIT') trade.tp2AlertSent = true;
-      if (event === 'BE_ACTIVATED') trade.beAlertSent = true;
       if (event === 'SL_HIT') trade.slAlertSent = true;
     }
   }
@@ -1455,23 +1442,8 @@ export class AcsbScannerService {
         trade.tp1Hit = true;
         trade.tp1HitAt = now;
         trade.status = 'TP1_HIT';
-        let movedToBe = false;
-        if (isLong && trade.stopLoss < trade.entryPrice) {
-          trade.originalStopLoss = trade.originalStopLoss ?? trade.stopLoss;
-          trade.stopLoss = trade.entryPrice;
-          trade.breakevenActive = true;
-          movedToBe = true;
-        } else if (!isLong && trade.stopLoss > trade.entryPrice) {
-          trade.originalStopLoss = trade.originalStopLoss ?? trade.stopLoss;
-          trade.stopLoss = trade.entryPrice;
-          trade.breakevenActive = true;
-          movedToBe = true;
-        }
         mutated = true;
         await this.emitTelegramTradeUpdate(trade, 'TP1_HIT');
-        if (movedToBe) {
-          await this.emitTelegramTradeUpdate(trade, 'BE_ACTIVATED');
-        }
       }
 
       if (!trade.tp2Hit && (isLong ? px >= trade.tp2 : px <= trade.tp2)) {
