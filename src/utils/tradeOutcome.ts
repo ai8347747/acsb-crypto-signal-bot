@@ -23,6 +23,12 @@ export interface TradeLike {
   sl_hit?: boolean;
   isClosedHistory?: boolean;
   closedRoiPct?: number;
+  roi_pct?: number;
+  net_roi_pct?: number;
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | string;
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | string;
+  hit_10_pct_roi?: boolean;
+  hit10PctRoi?: boolean;
 }
 
 export interface BestTpHitInfo {
@@ -50,9 +56,12 @@ export interface TradeOutcomeClassification {
 }
 
 export const TEN_PERCENT_ROI_THRESHOLD = 10.0;
+export const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
+export const MAX_ACTIVE_TRADES = 50;
 
 /**
- * Computes leveraged ROI % for a given exit/target price relative to entry price.
+ * Computes fee-adjusted NET leveraged ROI % for a given exit/target price relative to entry price.
+ * Formula: ((priceMoveFraction - 0.001) * leverage * 100)
  */
 export function computeOutcomeRoiPct(
   direction: 'LONG' | 'SHORT',
@@ -68,7 +77,8 @@ export function computeOutcomeRoiPct(
     direction === 'LONG'
       ? (targetPrice - entryPrice) / entryPrice
       : (entryPrice - targetPrice) / entryPrice;
-  return move * lev * 100;
+  const netMove = move - ROUND_TRIP_FEE_RATE;
+  return netMove * lev * 100;
 }
 
 /**
@@ -130,6 +140,20 @@ export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
  * 2) It closed (without a runner SL loss override) with final ROI >= +10.0%.
  */
 export function isTenPercentWin(trade: TradeLike): boolean {
+  const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
+  if (
+    trade.hit_10_pct_roi === true ||
+    trade.hit10PctRoi === true ||
+    bucketUpper === 'ROI_10_PLUS'
+  ) {
+    return true;
+  }
+
+  const netRoiVal = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? NaN);
+  if (Number.isFinite(netRoiVal) && netRoiVal >= TEN_PERCENT_ROI_THRESHOLD) {
+    return true;
+  }
+
   const bestTpHit = getBestTpHit(trade);
   if (bestTpHit && bestTpHit.roiPct >= TEN_PERCENT_ROI_THRESHOLD) {
     return true;
@@ -145,10 +169,10 @@ export function isTenPercentWin(trade: TradeLike): boolean {
 
 /**
  * Strictly classifies every trade into exactly one non-overlapping bucket:
- * - 'win10': Hit TP with ROI >= +10% (or closed >= +10%), even if runner later hit SL/BE
- * - 'loss': Hit SL without ever achieving a >= +10% TP hit, and closed negative
- * - 'breakeven': Closed between 0% and +9.99% ROI without reaching +10%
- * - 'pending': Open / monitoring trade not yet closed or qualified as a 10%+ win
+ * - 'win10': Hit net ROI >= +10% or CLOSED with summary_bucket='ROI_10_PLUS'
+ * - 'loss': Hit SL without ever achieving a >= +10% net ROI win
+ * - 'breakeven': Closed between 0% and +9.99% net ROI without reaching +10%
+ * - 'pending': Open / monitoring trade not yet closed or qualified as a +10% net win
  */
 export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassification {
   const bestTpHit = getBestTpHit(trade);
@@ -156,11 +180,14 @@ export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassificati
   const win10 = isTenPercentWin(trade);
 
   if (win10) {
+    const netRoiVal = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? NaN);
     const displayRoiPct =
-      bestTpHit && bestTpHit.roiPct >= TEN_PERCENT_ROI_THRESHOLD
+      Number.isFinite(netRoiVal) && netRoiVal >= TEN_PERCENT_ROI_THRESHOLD
+        ? netRoiVal
+        : bestTpHit && bestTpHit.roiPct >= TEN_PERCENT_ROI_THRESHOLD
         ? bestTpHit.roiPct
-        : Number(trade.closedRoiPct ?? bestTpHit?.roiPct ?? 0);
-    const labelPrefix = bestTpHit ? `${bestTpHit.label} HIT` : 'CLOSED WIN';
+        : Number(trade.closedRoiPct ?? bestTpHit?.roiPct ?? TEN_PERCENT_ROI_THRESHOLD);
+    const labelPrefix = bestTpHit ? `${bestTpHit.label} HIT` : '+10% NET PROFIT';
     return {
       bucket: 'win10',
       isTenPercentWin: true,
@@ -171,8 +198,8 @@ export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassificati
       hadRunnerStopOut: isStoppedOutRaw,
       bestTpHit,
       displayRoiPct,
-      badgeText: `${labelPrefix} • +${displayRoiPct.toFixed(1)}% ROI`,
-      shortBadgeText: `${labelPrefix} +${displayRoiPct.toFixed(1)}%`
+      badgeText: `${labelPrefix} • +${displayRoiPct.toFixed(1)}% NET`,
+      shortBadgeText: `+${displayRoiPct.toFixed(1)}% NET`
     };
   }
 
@@ -471,10 +498,10 @@ export function isSignalCreatedOnDateKey(
 }
 
 /**
- * Exact leverage-based 10% ROI target price formula:
- * - Required price movement (%) = 0.10 / leverage
- * - LONG:  entryPrice * (1 + 0.10 / leverage)
- * - SHORT: entryPrice * (1 - 0.10 / leverage)
+ * Exact fee-adjusted leverage-based +10% NET ROI target price formula:
+ * - Required price movement (%) = (0.10 / leverage) + ROUND_TRIP_FEE_RATE (0.001)
+ * - LONG:  entryPrice * (1 + moveFraction)
+ * - SHORT: entryPrice * (1 - moveFraction)
  */
 export function computeTenPercentTargetPrice(
   direction: 'LONG' | 'SHORT',
@@ -484,7 +511,7 @@ export function computeTenPercentTargetPrice(
   const ep = Number(entryPrice);
   const lev = Number.isFinite(leverageNum) && leverageNum > 0 ? Number(leverageNum) : 1;
   if (!Number.isFinite(ep) || ep <= 0) return 0;
-  const moveFraction = 0.1 / lev;
+  const moveFraction = 0.1 / lev + ROUND_TRIP_FEE_RATE;
   return direction === 'LONG' ? ep * (1 + moveFraction) : ep * (1 - moveFraction);
 }
 
@@ -532,7 +559,9 @@ export function evaluateLockedTenPercentOutcome(
       trade.hit10PctRoi ||
       trade.summary_bucket === 'ROI_10_PLUS' ||
       trade.summaryBucket === 'ROI_10_PLUS' ||
-      existingLock === 'WIN_10_ROI'
+      existingLock === 'WIN_10_ROI' ||
+      Number(trade.net_roi_pct ?? trade.roi_pct ?? 0) >= TEN_PERCENT_ROI_THRESHOLD ||
+      (liveRoiPct !== null && liveRoiPct >= TEN_PERCENT_ROI_THRESHOLD)
   );
   if (stickyHit10) {
     const parsedHit10Ms =

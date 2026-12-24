@@ -15,7 +15,7 @@ const LIVE_FAQ_ITEMS = [
   },
   {
     q: 'Why does a coin require 85%+ confluence and 1H/4H alignment to generate a signal?',
-    a: 'ACSB prioritizes institutional quality over quantity: signals require 1H/4H trend alignment, BTC 1H EMA50/RSI macro filtering, at least 4 of 5 strict confluence checks (EMA 50/200, healthy RSI/divergence without OB/OS traps, MACD crossover, >=1.5x volume spike, S/R bounce/breakout), a 2.0x 1H ATR stop-loss with >=1:2 R:R, and a strict cap of 10 active setups.'
+    a: 'ACSB prioritizes institutional quality over quantity: signals require 1H/4H trend alignment, BTC 1H EMA50/RSI macro filtering, at least 4 of 5 strict confluence checks (EMA 50/200, healthy RSI/divergence without OB/OS traps, MACD crossover, >=1.5x volume spike, S/R bounce/breakout), a 2.0x 1H ATR stop-loss with >=1:2 R:R, and a cap of 50 active setups.'
   },
   {
     q: 'How do Telegram instant signal & TP/SL alerts work?',

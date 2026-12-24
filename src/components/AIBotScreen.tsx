@@ -15,7 +15,13 @@ import {
   RefreshCw,
   ArrowLeft,
   Filter,
-  X
+  X,
+  Activity,
+  Target,
+  ShieldAlert,
+  Gauge,
+  BarChart3,
+  Cpu
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync } from '../context/SignalSyncContext';
@@ -40,9 +46,12 @@ const DATE_FILTER_OPTIONS: Array<{ value: AIBotDateFilter; label: string }> = [
 ];
 
 const QUICK_CHIPS: Array<{ label: string; query: string; dateFilter: AIBotDateFilter }> = [
-  { label: 'আজকের SL রিপোর্ট', query: 'আজকের সব SL রিপোর্ট', dateFilter: 'TODAY' },
-  { label: 'Top Wrong Indicators', query: 'kon indicator beshi vul diche', dateFilter: 'ALL' },
-  { label: 'Last 7 Days Loss Audit', query: 'last 7 days all sl report', dateFilter: 'LAST_7_DAYS' }
+  { label: 'আজকের রিপোর্ট', query: 'আজকের রিপোর্ট', dateFilter: 'TODAY' },
+  { label: 'সক্রিয় ট্রেড', query: 'সক্রিয় ট্রেড', dateFilter: 'ALL' },
+  { label: '+10% এর কাছে', query: '+10% এর কাছে', dateFilter: 'ALL' },
+  { label: 'ইন্ডিকেটর বিশ্লেষণ', query: 'ইন্ডিকেটর বিশ্লেষণ', dateFilter: 'ALL' },
+  { label: 'টপ কয়েন', query: 'টপ কয়েন', dateFilter: 'ALL' },
+  { label: 'বট হেলথ', query: 'বট হেলথ', dateFilter: 'ALL' }
 ];
 
 async function copyTextSafe(text: string): Promise<boolean> {
@@ -70,10 +79,28 @@ async function copyTextSafe(text: string): Promise<boolean> {
   }
 }
 
+function fmtSigned(v: number): string {
+  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
+}
+
+function fmtPrice(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return '—';
+  if (v >= 1000) return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (v >= 1) return v.toFixed(4).replace(/\.?0+$/, '');
+  return v.toFixed(6).replace(/\.?0+$/, '');
+}
+
+function fmtDhakaTime(iso: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-GB', { timeZone: 'Asia/Dhaka' });
+}
+
 export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) => {
   const { allPortfolioSignals } = useSignalSync();
   const [queryInput, setQueryInput] = useState<string>('');
-  const [dateFilter, setDateFilter] = useState<AIBotDateFilter>('ALL');
+  const [dateFilter, setDateFilter] = useState<AIBotDateFilter>('TODAY');
   const [loading, setLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reports, setReports] = useState<AIBotAuditReport[]>([]);
@@ -130,9 +157,9 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
     [dateFilter, knownSymbols]
   );
 
-  // Auto-load initial All-Time SL audit once on first mount so screen is immediately useful
+  // Auto-load today's live analyst summary on mount
   useEffect(() => {
-    void executeAudit('all sl report', 'ALL');
+    void executeAudit('আজকের রিপোর্ট', 'TODAY');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -140,7 +167,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
     e.preventDefault();
     const trimmed = queryInput.trim();
     if (!trimmed) {
-      void executeAudit('all sl report', dateFilter);
+      void executeAudit('আজকের রিপোর্ট', dateFilter);
       return;
     }
     void executeAudit(trimmed);
@@ -175,11 +202,11 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
           </div>
           <div className="min-w-0">
             <h1 className="text-base font-extrabold tracking-tight text-white leading-tight truncate">
-              AIBot SL Forensics
+              AIBot Live Analyst
             </h1>
             <p className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
               <Database className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>Supabase Read-Only • Asia/Dhaka</span>
+              <span>বাংলা / English / Banglish • Supabase Live</span>
             </p>
           </div>
         </div>
@@ -203,7 +230,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
         </button>
       </div>
 
-      {/* Quick Action Bar */}
+      {/* Date Filter & Full SL Audit Action */}
       <div className="bg-[#131722] border border-slate-800/90 rounded-2xl p-3 mb-3 space-y-2.5">
         <div className="flex items-center gap-2">
           <div className="relative flex-1 min-w-0">
@@ -235,12 +262,12 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             )}
-            <span>Generate All SL Audit Report</span>
+            <span>SL Audit Report</span>
           </button>
         </div>
 
-        {/* Quick Prompt Chips */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+        {/* Exact 6 One-Tap Quick-Reply Chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
           {QUICK_CHIPS.map((chip) => (
             <button
               key={chip.label}
@@ -250,7 +277,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                 setQueryInput(chip.query);
                 void executeAudit(chip.query, chip.dateFilter);
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#0B0E14] hover:bg-slate-800/90 border border-slate-700/70 text-[10px] font-semibold text-cyan-300 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-[#0B0E14] hover:bg-slate-800/90 border border-slate-700/80 text-[10px] font-bold text-cyan-300 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
             >
               {chip.label}
             </button>
@@ -266,7 +293,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
             type="text"
             value={queryInput}
             onChange={(e) => setQueryInput(e.target.value)}
-            placeholder='জিজ্ঞাসা করুন: "ajke sob sl report" বা "trx/usd keno sl hit korlo"'
+            placeholder='জিজ্ঞাসা করুন: "BTC er indicator kemon?", "bot thikmoto cholche?", "win rate"'
             className="flex-1 bg-transparent text-xs text-white placeholder-slate-500 focus:outline-none min-w-0"
           />
           {queryInput && (
@@ -289,10 +316,13 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
           </button>
         </div>
 
-        {/* Live Intent Preview (100% Free Local Parser) */}
+        {/* Live Intent Preview */}
         {livePreview && (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1 text-[10px] text-slate-400">
             <span className="text-slate-500">Detected:</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+              {livePreview.language === 'BN' ? 'বাংলা' : livePreview.language === 'BANGLISH' ? 'Banglish' : 'English'}
+            </span>
             <span className="px-1.5 py-0.5 rounded bg-purple-500/15 border border-purple-500/30 text-purple-300 font-semibold">
               {livePreview.intent}
             </span>
@@ -324,7 +354,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
       {reports.length === 0 && loading ? (
         <div className="bg-[#131722] border border-slate-800 rounded-2xl p-6 text-center space-y-2">
           <RefreshCw className="w-5 h-5 text-cyan-400 animate-spin mx-auto" />
-          <p className="text-xs text-slate-300 font-semibold">Supabase থেকে সেভ করা SL ট্রেড বিশ্লেষণ করা হচ্ছে...</p>
+          <p className="text-xs text-slate-300 font-semibold">Supabase থেকে লাইভ ডাটা বিশ্লেষণ করা হচ্ছে...</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -335,22 +365,39 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
               ? report.rows.filter((r) => r.indicatorId === filterId)
               : report.rows;
             const maxWrong = report.leaderboard[0]?.wrongCalls || 1;
+            const showPerformanceCard =
+              report.intent === 'PORTFOLIO_SUMMARY' ||
+              report.intent === 'WIN_RATE_SUMMARY' ||
+              report.intent === 'PROFIT_SUMMARY' ||
+              report.intent === 'LOSS_SUMMARY';
+            const showTargetCard =
+              report.intent === 'TARGET_PROGRESS' || report.intent === 'ACTIVE_COUNT';
+            const showBotHealthCard = report.intent === 'BOT_HEALTH';
+            const showIndicatorAnalysisCard = report.intent === 'INDICATOR_ANALYSIS';
+            const showTopCoinsCard = report.intent === 'TOP_COINS';
+            const showCoinCard =
+              (report.intent === 'PAIR_POSTMORTEM' || report.intent === 'COIN_INDICATOR') &&
+              Boolean(report.coinHealth);
+            const showSlAuditSection =
+              report.intent === 'ALL_SL_AUDIT' ||
+              report.intent === 'INDICATOR_BLAME' ||
+              (report.intent === 'PAIR_POSTMORTEM' && report.totalSlLossTrades > 0);
 
             return (
               <section
                 key={report.id}
                 className="bg-[#131722] border border-slate-800/90 rounded-2xl overflow-hidden shadow-lg"
               >
-                {/* Report Header + One-Click Copy Full Report */}
+                {/* Report Header + Conversational Reply */}
                 <div className="p-3.5 border-b border-slate-800/80 space-y-2">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 break-words">
-                        {report.intent} • {DATE_FILTER_OPTIONS.find((d) => d.value === report.dateFilter)?.label}
+                        {report.language === 'BN' ? 'বাংলা' : report.language === 'BANGLISH' ? 'Banglish' : 'English'} • {report.intent} • {DATE_FILTER_OPTIONS.find((d) => d.value === report.dateFilter)?.label}
                         {report.pairFilter ? ` • ${report.pairFilter}` : ''}
                       </p>
-                      <p className="text-xs text-white font-bold mt-0.5 leading-snug break-words">
-                        {report.summaryHeadline}
+                      <p className="text-xs text-white font-bold mt-1 leading-relaxed break-words">
+                        {report.replyText || report.summaryHeadline}
                       </p>
                     </div>
                     <button
@@ -365,244 +412,556 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                       {isCopied ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          <span>Copied! ✅</span>
+                          <span>Copied!</span>
                         </>
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          <span>Copy Full Report</span>
+                          <span>Copy</span>
                         </>
                       )}
                     </button>
                   </div>
 
-                  {/* Compact DB Metrics Row */}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
-                    <div className="bg-[#0B0E14] border border-slate-800 rounded-xl px-2.5 py-1.5">
-                      <p className="text-[9px] text-slate-400 uppercase font-semibold">Scanned</p>
-                      <p className="text-sm font-extrabold text-white">{report.totalDbTradesScanned}</p>
+                  {/* Core Live Supabase Metrics Row (Fee-adjusted Net ROI & MAX_ACTIVE_TRADES = 50) */}
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <div className="bg-[#0B0E14] border border-cyan-500/25 rounded-xl px-2 py-1.5">
+                      <p className="text-[8.5px] text-cyan-300 uppercase font-semibold">Active</p>
+                      <p className="text-xs font-extrabold text-cyan-300 tabular-nums">
+                        {report.liveStats.activeCount}/{report.liveStats.maxActiveTrades}
+                      </p>
                     </div>
-                    <div className="bg-[#0B0E14] border border-rose-500/25 rounded-xl px-2.5 py-1.5">
-                      <p className="text-[9px] text-rose-300 uppercase font-semibold">SL-Hit Loss</p>
-                      <p className="text-sm font-extrabold text-rose-400">{report.totalSlLossTrades}</p>
+                    <div className="bg-[#0B0E14] border border-emerald-500/25 rounded-xl px-2 py-1.5">
+                      <p className="text-[8.5px] text-emerald-300 uppercase font-semibold">+10% Net</p>
+                      <p className="text-xs font-extrabold text-emerald-400 tabular-nums">{report.liveStats.win10Count}</p>
                     </div>
-                    <div className="bg-[#0B0E14] border border-emerald-500/25 rounded-xl px-2.5 py-1.5">
-                      <p className="text-[9px] text-emerald-300 uppercase font-semibold">10%+ Excl.</p>
-                      <p className="text-sm font-extrabold text-emerald-400">{report.totalLocked10Excluded}</p>
+                    <div className="bg-[#0B0E14] border border-rose-500/25 rounded-xl px-2 py-1.5">
+                      <p className="text-[8.5px] text-rose-300 uppercase font-semibold">SL Loss</p>
+                      <p className="text-xs font-extrabold text-rose-400 tabular-nums">{report.liveStats.lossCount}</p>
+                    </div>
+                    <div className="bg-[#0B0E14] border border-slate-800 rounded-xl px-2 py-1.5">
+                      <p className="text-[8.5px] text-slate-400 uppercase font-semibold">Win Rate</p>
+                      <p className="text-xs font-extrabold text-white tabular-nums">{report.liveStats.winRatePct.toFixed(0)}%</p>
                     </div>
                   </div>
-
-                  {report.usingFallbackTable && (
-                    <p className="text-[10px] text-slate-500 leading-tight">
-                      Source: saved <code className="text-slate-400">signals_history</code> records (read-only).
-                    </p>
-                  )}
                 </div>
 
-                {/* Empty State (Exact Bengali message, zero mock data) */}
-                {report.emptyMessage || report.totalSlLossTrades === 0 ? (
-                  <div className="p-6 text-center space-y-1.5">
-                    <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
-                    <p className="text-sm font-bold text-amber-200">
-                      এই ফিল্টারে কোনো সেভ করা SL-hit ট্রেড পাওয়া যায়নি
-                    </p>
-                    <p className="text-[11px] text-slate-400">
-                      অন্য তারিখ বা পেয়ার সিলেক্ট করে আবার চেষ্টা করুন (যেমন: All Time)।
-                    </p>
+                {/* 1. Performance & Leverage Breakdown (5x, 10x, 15x, 20x, 30x, 50x) */}
+                {showPerformanceCard && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-extrabold text-cyan-300 flex items-center gap-1.5">
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>Leverage Breakdown (+10% Net ROI)</span>
+                      </h2>
+                      <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                        Closed: {report.liveStats.closedCount} • Net: {fmtSigned(report.liveStats.totalNetRoiPct)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {report.leverageBreakdown.map((lev) => (
+                        <div
+                          key={lev.leverage}
+                          className={`rounded-xl p-2 border ${
+                            lev.isBest
+                              ? 'bg-emerald-500/10 border-emerald-400/50'
+                              : 'bg-[#0B0E14] border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-extrabold text-white">{lev.leverage}x</span>
+                            {lev.isBest && (
+                              <span className="text-[8px] font-extrabold text-emerald-300 uppercase">BEST</span>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-300 tabular-nums mt-0.5">
+                            <span className="text-emerald-400 font-bold">{lev.wins}W</span> /{' '}
+                            <span className="text-rose-400 font-bold">{lev.losses}L</span> /{' '}
+                            <span className="text-cyan-300 font-bold">{lev.active}A</span>
+                          </p>
+                          <p className="text-[9px] text-slate-400 tabular-nums mt-0.5">
+                            WR {lev.winRatePct}% • {fmtSigned(lev.totalNetRoiPct)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                ) : (
-                  <div className="p-3.5 space-y-4">
-                    {/* 1. Top Culprit Leaderboard */}
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
-                          <Trophy className="w-3.5 h-3.5" />
-                          <span>Top Culprit Leaderboard (SUPER TEN)</span>
-                        </h2>
-                        {reportIdx === 0 && activeIndFilter && (
-                          <button
-                            type="button"
-                            onClick={() => setActiveIndFilter(null)}
-                            className="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Filter className="w-3 h-3" />
-                            <span>Show All</span>
-                          </button>
-                        )}
-                      </div>
+                )}
 
-                      {report.leaderboard.length === 0 ? (
-                        <p className="text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-xl p-3">
-                          এই SL ট্রেডগুলোতে কোনো <code className="text-slate-300">indicators_snapshot</code> সেভ করা নেই।
+                {/* 2. Bot Health & Capacity (Cap = 50) */}
+                {showBotHealthCard && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
+                        <Gauge className="w-3.5 h-3.5" />
+                        <span>Bot Health & Capacity (Cap = {report.botHealth.maxActiveTrades})</span>
+                      </h2>
+                      <span
+                        className={`text-[9px] font-extrabold px-2 py-0.5 rounded border ${
+                          report.botHealth.healthStatus === 'HEALTHY'
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        }`}
+                      >
+                        {report.botHealth.healthStatus}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] font-semibold text-slate-300">
+                        <span>Filled: {report.botHealth.activeCount}/{report.botHealth.maxActiveTrades} ({report.botHealth.filledPct}%)</span>
+                        <span className="text-cyan-300">Free: {report.botHealth.freeSlots} slots</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400"
+                          style={{ width: `${Math.max(2, report.botHealth.filledPct)}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[10px]">
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
+                        <p className="text-slate-500 font-semibold">Latest Signal Saved</p>
+                        <p className="text-white font-bold mt-0.5">{report.botHealth.latestSignalPair || '—'}</p>
+                        <p className="text-slate-400 mt-0.5">{fmtDhakaTime(report.botHealth.latestSignalAt)}</p>
+                        <p className="text-cyan-300 font-semibold">{report.botHealth.latestSignalAgeText}</p>
+                      </div>
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
+                        <p className="text-slate-500 font-semibold">Last DB Sync Update</p>
+                        <p className="text-white font-bold mt-0.5">{report.botHealth.totalSavedSignals} signals</p>
+                        <p className="text-slate-400 mt-0.5">{fmtDhakaTime(report.botHealth.latestUpdateAt)}</p>
+                        <p className="text-emerald-300 font-semibold">{report.botHealth.latestUpdateAgeText}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. +10% Target Progress & Stop Loss Risk Alerts */}
+                {showTargetCard && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-3">
+                    <div>
+                      <h2 className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5 mb-1.5">
+                        <Target className="w-3.5 h-3.5" />
+                        <span>Near +10% Net Target (+7% to +9.9%): {report.nearTpTrades.length}</span>
+                      </h2>
+                      {report.nearTpTrades.length === 0 ? (
+                        <p className="text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
+                          এই মুহূর্তে +7% থেকে +9.9% নেট ROI রেঞ্জে কোনো অ্যাক্টিভ ট্রেড নেই।
                         </p>
                       ) : (
                         <div className="space-y-1.5">
-                          {report.leaderboard.map((item, idx) => {
-                            const widthPct = Math.max(8, Math.round((item.wrongCalls / maxWrong) * 100));
-                            const isSelected = reportIdx === 0 && activeIndFilter === item.id;
-                            return (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                  if (reportIdx !== 0) return;
-                                  setActiveIndFilter((prev) => (prev === item.id ? null : item.id));
-                                }}
-                                className={`w-full text-left rounded-xl px-3 py-2.5 border transition-colors cursor-pointer overflow-hidden ${
-                                  isSelected
-                                    ? 'bg-rose-500/15 border-rose-400/50'
-                                    : 'bg-[#0B0E14] border-slate-800/90 hover:border-slate-700'
-                                }`}
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] mb-1 min-w-0">
-                                  <span className="font-bold text-white min-w-0 truncate">
-                                    {idx + 1}. {item.name}
-                                  </span>
-                                  <span className="font-extrabold text-rose-400 whitespace-nowrap shrink-0">
-                                    {item.wrongCalls} wrong call{item.wrongCalls === 1 ? '' : 's'}
-                                  </span>
-                                </div>
-                                <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400"
-                                    style={{ width: `${widthPct}%` }}
-                                  />
-                                </div>
-                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mt-1 text-[9px] text-slate-400 min-w-0">
-                                  <span className="min-w-0 truncate">{item.samplePairs.join(', ')}</span>
-                                  <span className="whitespace-nowrap shrink-0">
-                                    {item.ratePct}% of SL{item.avgConfidence > 0 ? ` • Avg ${item.avgConfidence}%` : ''}
-                                  </span>
-                                </div>
-                              </button>
-                            );
-                          })}
+                          {report.nearTpTrades.map((t) => (
+                            <div
+                              key={t.id}
+                              className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-2.5 py-2 flex items-center justify-between text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-white truncate">
+                                  {t.pair} <span className="text-[9px] text-emerald-300">{t.direction} {t.leverage}x</span>
+                                </p>
+                                <p className="text-[9px] text-slate-300">
+                                  Entry ${fmtPrice(t.entryPrice)} → Live ${fmtPrice(t.livePrice)}
+                                </p>
+                              </div>
+                              <span className="font-extrabold text-emerald-400 tabular-nums shrink-0">
+                                {fmtSigned(t.netRoiPct)}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
-                    {/* 2. Row-by-Row Audit Cards / Table */}
                     <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <h2 className="text-xs font-extrabold text-white">
-                          Row-by-Row Forensic Audit ({visibleRows.length})
-                        </h2>
-                        {reportIdx === 0 && activeIndFilter && (
-                          <span className="text-[10px] text-amber-300 font-semibold">
-                            Filter: {SUPER_TEN_META[activeIndFilter]?.label || activeIndFilter}
+                      <h2 className="text-xs font-extrabold text-rose-300 flex items-center gap-1.5 mb-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        <span>Near Stop Loss (Risk Alert): {report.nearSlTrades.length}</span>
+                      </h2>
+                      {report.nearSlTrades.length === 0 ? (
+                        <p className="text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
+                          এই মুহূর্তে SL-এর কাছাকাছি কোনো ঝুঁকিপূর্ণ অ্যাক্টিভ ট্রেড নেই।
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {report.nearSlTrades.map((t) => (
+                            <div
+                              key={t.id}
+                              className="bg-rose-500/10 border border-rose-500/30 rounded-xl px-2.5 py-2 flex items-center justify-between text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-white truncate">
+                                  {t.pair} <span className="text-[9px] text-rose-300">{t.direction} {t.leverage}x</span>
+                                </p>
+                                <p className="text-[9px] text-slate-300">
+                                  Live ${fmtPrice(t.livePrice)} • SL ${fmtPrice(t.slPrice)} ({t.distanceToSlPct}% away)
+                                </p>
+                              </div>
+                              <span className="font-extrabold text-rose-400 tabular-nums shrink-0">
+                                {fmtSigned(t.netRoiPct)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {report.intent === 'ACTIVE_COUNT' && report.activeTradesSample.length > 0 && (
+                      <div>
+                        <h3 className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5 mb-1.5">
+                          <Activity className="w-3.5 h-3.5" />
+                          <span>Top Active Trades ({report.activeTradesSample.length}/{report.liveStats.activeCount})</span>
+                        </h3>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {report.activeTradesSample.slice(0, 8).map((t) => (
+                            <div
+                              key={t.id}
+                              className="bg-[#0B0E14] border border-slate-800 rounded-xl px-2 py-1.5 flex items-center justify-between text-[10px]"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-white truncate">{t.pair.replace('/USDT', '')}</p>
+                                <p className="text-[8.5px] text-slate-400">{t.direction} {t.leverage}x</p>
+                              </div>
+                              <span className={`font-extrabold tabular-nums ${t.netRoiPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {fmtSigned(t.netRoiPct)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 4. Coin Health Check & Raw Data Indicator Explanation */}
+                {showCoinCard && report.coinHealth && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-extrabold text-cyan-300 flex items-center gap-1.5">
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>{report.coinHealth.pair} Health & Indicators</span>
+                      </h2>
+                      <span
+                        className={`text-[9px] font-extrabold px-2 py-0.5 rounded border ${
+                          report.coinHealth.isActive
+                            ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {report.coinHealth.isActive ? 'ACTIVE' : 'NOT ACTIVE'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
+                        <p className="text-slate-500">+10% Wins</p>
+                        <p className="text-sm font-extrabold text-emerald-400">{report.coinHealth.wins}</p>
+                      </div>
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
+                        <p className="text-slate-500">SL Losses</p>
+                        <p className="text-sm font-extrabold text-rose-400">{report.coinHealth.losses}</p>
+                      </div>
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
+                        <p className="text-slate-500">Win Rate</p>
+                        <p className="text-sm font-extrabold text-white">{report.coinHealth.winRatePct.toFixed(0)}%</p>
+                      </div>
+                    </div>
+
+                    {report.coinHealth.latestIndicators && (
+                      <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5 space-y-2 text-[10px]">
+                        <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                          <span className="font-bold text-slate-300">
+                            {report.coinHealth.latestIndicators.direction} {report.coinHealth.latestIndicators.leverage}x ({report.coinHealth.latestIndicators.timeframe})
                           </span>
+                          <span
+                            className={`font-extrabold tabular-nums ${
+                              report.coinHealth.latestIndicators.netRoiPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {fmtSigned(report.coinHealth.latestIndicators.netRoiPct)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div><span className="text-slate-500">ADX:</span> <span className="font-bold text-white">{report.coinHealth.latestIndicators.adx ?? 'N/A'}</span></div>
+                          <div><span className="text-slate-500">RSI:</span> <span className="font-bold text-white">{report.coinHealth.latestIndicators.rsi ?? 'N/A'}</span></div>
+                          <div><span className="text-slate-500">Score:</span> <span className="font-bold text-amber-300">{report.coinHealth.latestIndicators.confluenceScore ?? 'N/A'}</span></div>
+                          <div><span className="text-slate-500">Volume:</span> <span className="font-bold text-white">{report.coinHealth.latestIndicators.volumeText}</span></div>
+                          <div><span className="text-slate-500">VWAP:</span> <span className="font-bold text-cyan-300">{report.coinHealth.latestIndicators.vwapText}</span></div>
+                          <div><span className="text-slate-500">ATR:</span> <span className="font-bold text-white">{report.coinHealth.latestIndicators.atrText}</span></div>
+                          <div><span className="text-slate-500">EMA:</span> <span className="font-bold text-white">{report.coinHealth.latestIndicators.emaText}</span></div>
+                          <div><span className="text-slate-500">MTF:</span> <span className="font-bold text-purple-300">{report.coinHealth.latestIndicators.mtfText}</span></div>
+                        </div>
+                        {report.coinHealth.latestIndicators.vetoReasons.length > 0 && (
+                          <p className="text-amber-300 pt-1 border-t border-slate-800">
+                            Veto: {report.coinHealth.latestIndicators.vetoReasons.join(', ')}
+                          </p>
+                        )}
+                        {report.coinHealth.latestIndicators.reasonBreakdown && (
+                          <p className="text-slate-300 pt-1 border-t border-slate-800 leading-relaxed">
+                            {report.coinHealth.latestIndicators.reasonBreakdown}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 5. Indicator Analysis (ROI_10_PLUS Wins vs SL Losses) */}
+                {showIndicatorAnalysisCard && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-2">
+                    <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5" />
+                      <span>ROI_10_PLUS Wins vs SL Losses (Avg Indicators)</span>
+                    </h2>
+                    <div className="overflow-x-auto rounded-xl border border-slate-800">
+                      <table className="w-full text-left text-[11px] bg-[#0B0E14]">
+                        <thead className="bg-slate-900 text-slate-300 border-b border-slate-800">
+                          <tr>
+                            <th className="px-2.5 py-2 font-bold">Metric</th>
+                            <th className="px-2.5 py-2 font-bold text-emerald-400">Wins ({report.indicatorAnalysis.wins.sampleCount})</th>
+                            <th className="px-2.5 py-2 font-bold text-rose-400">SL Loss ({report.indicatorAnalysis.losses.sampleCount})</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/80">
+                          <tr>
+                            <td className="px-2.5 py-2 text-slate-300 font-semibold">Avg ADX</td>
+                            <td className="px-2.5 py-2 text-emerald-300 font-bold tabular-nums">{report.indicatorAnalysis.wins.avgAdx ?? 'N/A'}</td>
+                            <td className="px-2.5 py-2 text-rose-300 font-bold tabular-nums">{report.indicatorAnalysis.losses.avgAdx ?? 'N/A'}</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-2 text-slate-300 font-semibold">Avg RSI</td>
+                            <td className="px-2.5 py-2 text-emerald-300 font-bold tabular-nums">{report.indicatorAnalysis.wins.avgRsi ?? 'N/A'}</td>
+                            <td className="px-2.5 py-2 text-rose-300 font-bold tabular-nums">{report.indicatorAnalysis.losses.avgRsi ?? 'N/A'}</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-2 text-slate-300 font-semibold">Avg Confluence</td>
+                            <td className="px-2.5 py-2 text-emerald-300 font-bold tabular-nums">{report.indicatorAnalysis.wins.avgConfluence ?? 'N/A'}</td>
+                            <td className="px-2.5 py-2 text-rose-300 font-bold tabular-nums">{report.indicatorAnalysis.losses.avgConfluence ?? 'N/A'}</td>
+                          </tr>
+                          <tr>
+                            <td className="px-2.5 py-2 text-slate-300 font-semibold">Avg Vol Ratio</td>
+                            <td className="px-2.5 py-2 text-emerald-300 font-bold tabular-nums">
+                              {report.indicatorAnalysis.wins.avgVolRatio !== null ? `${report.indicatorAnalysis.wins.avgVolRatio}x` : 'N/A'}
+                            </td>
+                            <td className="px-2.5 py-2 text-rose-300 font-bold tabular-nums">
+                              {report.indicatorAnalysis.losses.avgVolRatio !== null ? `${report.indicatorAnalysis.losses.avgVolRatio}x` : 'N/A'}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* 6. Top Coins Leaderboard */}
+                {showTopCoinsCard && (
+                  <div className="p-3.5 border-b border-slate-800/80 space-y-2">
+                    <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                      <Trophy className="w-3.5 h-3.5" />
+                      <span>Top Performing Coins (+10% Net Wins)</span>
+                    </h2>
+                    {report.topCoins.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">কোনো কয়েনের ডাটা পাওয়া যায়নি।</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {report.topCoins.map((c, idx) => (
+                          <button
+                            key={c.symbol}
+                            type="button"
+                            onClick={() => {
+                              setQueryInput(`${c.pair.replace('/USDT', '')} kemon cholche?`);
+                              void executeAudit(`${c.pair.replace('/USDT', '')} kemon cholche?`, 'ALL');
+                            }}
+                            className="w-full text-left bg-[#0B0E14] hover:bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between text-[11px] cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">
+                                {idx + 1}. {c.pair}
+                              </p>
+                              <p className="text-[9px] text-slate-400">
+                                {c.wins}W / {c.losses}L / {c.active}A • WR {c.winRatePct}%
+                              </p>
+                            </div>
+                            <span className={`font-extrabold tabular-nums ${c.totalNetRoiPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {fmtSigned(c.totalNetRoiPct)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 7. SL Forensic Audit (for SL Audit / Indicator Blame intents) */}
+                {showSlAuditSection && (
+                  report.totalSlLossTrades === 0 ? (
+                    report.emptyMessage ? (
+                      <div className="p-4 text-center space-y-1">
+                        <p className="text-xs font-bold text-amber-200">{report.emptyMessage}</p>
+                      </div>
+                    ) : null
+                  ) : (
+                    <div className="p-3.5 space-y-4">
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>Top Culprit Leaderboard (SUPER TEN)</span>
+                          </h2>
+                          {reportIdx === 0 && activeIndFilter && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveIndFilter(null)}
+                              className="text-[10px] text-cyan-400 hover:text-cyan-300 font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Filter className="w-3 h-3" />
+                              <span>Show All</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {report.leaderboard.length === 0 ? (
+                          <p className="text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-xl p-3">
+                            এই SL ট্রেডগুলোতে কোনো <code className="text-slate-300">indicators_snapshot</code> সেভ করা নেই।
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {report.leaderboard.map((item, idx) => {
+                              const widthPct = Math.max(8, Math.round((item.wrongCalls / maxWrong) * 100));
+                              const isSelected = reportIdx === 0 && activeIndFilter === item.id;
+                              return (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (reportIdx !== 0) return;
+                                    setActiveIndFilter((prev) => (prev === item.id ? null : item.id));
+                                  }}
+                                  className={`w-full text-left rounded-xl px-3 py-2.5 border transition-colors cursor-pointer overflow-hidden ${
+                                    isSelected
+                                      ? 'bg-rose-500/15 border-rose-400/50'
+                                      : 'bg-[#0B0E14] border-slate-800/90 hover:border-slate-700'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] mb-1 min-w-0">
+                                    <span className="font-bold text-white min-w-0 truncate">
+                                      {idx + 1}. {item.name}
+                                    </span>
+                                    <span className="font-extrabold text-rose-400 whitespace-nowrap shrink-0">
+                                      {item.wrongCalls} wrong call{item.wrongCalls === 1 ? '' : 's'}
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400"
+                                      style={{ width: `${widthPct}%` }}
+                                    />
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mt-1 text-[9px] text-slate-400 min-w-0">
+                                    <span className="min-w-0 truncate">{item.samplePairs.join(', ')}</span>
+                                    <span className="whitespace-nowrap shrink-0">
+                                      {item.ratePct}% of SL{item.avgConfidence > 0 ? ` • Avg ${item.avgConfidence}%` : ''}
+                                    </span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
 
-                      {visibleRows.length === 0 ? (
-                        <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-3 text-xs text-slate-400 text-center">
-                          এই ফিল্টারে কোনো indicator রো পাওয়া যায়নি।
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <h2 className="text-xs font-extrabold text-white">
+                            Row-by-Row Forensic Audit ({visibleRows.length})
+                          </h2>
+                          {reportIdx === 0 && activeIndFilter && (
+                            <span className="text-[10px] text-amber-300 font-semibold">
+                              Filter: {SUPER_TEN_META[activeIndFilter]?.label || activeIndFilter}
+                            </span>
+                          )}
                         </div>
-                      ) : viewMode === 'cards' ? (
-                        <div className="space-y-2.5">
-                          {visibleRows.map((row) => (
-                            <article
-                              key={row.rowKey}
-                              className="bg-[#0B0E14] border border-slate-800 rounded-xl p-3 space-y-2 text-[11px]"
-                            >
-                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800/80">
-                                <div className="min-w-0">
-                                  <p className="text-[9px] uppercase text-slate-500 font-semibold">Indicator Name</p>
-                                  <p className="font-extrabold text-amber-300 truncate">{row.indicatorName}</p>
-                                </div>
-                                <div className="text-right shrink-0">
-                                  <p className="text-[9px] uppercase text-slate-500 font-semibold">Pair (USDT)</p>
-                                  <p className="font-extrabold text-cyan-300">
-                                    {row.pair}{' '}
-                                    <span className="text-[9px] text-slate-400 font-semibold">
-                                      ({row.timeframe})
-                                    </span>
-                                  </p>
-                                </div>
-                              </div>
 
-                              <div className="grid grid-cols-2 gap-2">
-                                <div className="bg-[#131722] border border-slate-800/80 rounded-lg p-2">
-                                  <p className="text-[9px] text-slate-400 font-semibold mb-0.5">
-                                    তার Decision (S/L)
-                                  </p>
-                                  <p
-                                    className={`font-bold leading-snug ${
-                                      row.direction === 'LONG' ? 'text-emerald-300' : 'text-purple-300'
-                                    }`}
-                                  >
-                                    {row.decisionText}
-                                  </p>
+                        {visibleRows.length === 0 ? (
+                          <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-3 text-xs text-slate-400 text-center">
+                            এই ফিল্টারে কোনো indicator রো পাওয়া যায়নি।
+                          </div>
+                        ) : viewMode === 'cards' ? (
+                          <div className="space-y-2.5">
+                            {visibleRows.map((row) => (
+                              <article
+                                key={row.rowKey}
+                                className="bg-[#0B0E14] border border-slate-800 rounded-xl p-3 space-y-2 text-[11px]"
+                              >
+                                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800/80">
+                                  <div className="min-w-0">
+                                    <p className="text-[9px] uppercase text-slate-500 font-semibold">Indicator Name</p>
+                                    <p className="font-extrabold text-amber-300 truncate">{row.indicatorName}</p>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <p className="text-[9px] uppercase text-slate-500 font-semibold">Pair (USDT)</p>
+                                    <p className="font-extrabold text-cyan-300">
+                                      {row.pair}{' '}
+                                      <span className="text-[9px] text-slate-400 font-semibold">
+                                        ({row.timeframe})
+                                      </span>
+                                    </p>
+                                  </div>
                                 </div>
-                                <div className="bg-[#131722] border border-rose-500/20 rounded-lg p-2">
-                                  <p className="text-[9px] text-rose-300 font-semibold mb-0.5">
-                                    কিন্তু হয়েছে (S/L)
-                                  </p>
-                                  <p className="font-bold text-rose-400 leading-snug">
-                                    {row.actualOutcomeText}
-                                  </p>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div className="bg-[#131722] border border-slate-800/80 rounded-lg p-2">
+                                    <p className="text-[9px] text-slate-400 font-semibold mb-0.5">তার Decision (S/L)</p>
+                                    <p className={`font-bold leading-snug ${row.direction === 'LONG' ? 'text-emerald-300' : 'text-purple-300'}`}>
+                                      {row.decisionText}
+                                    </p>
+                                  </div>
+                                  <div className="bg-[#131722] border border-rose-500/20 rounded-lg p-2">
+                                    <p className="text-[9px] text-rose-300 font-semibold mb-0.5">কিন্তু হয়েছে (S/L)</p>
+                                    <p className="font-bold text-rose-400 leading-snug">{row.actualOutcomeText}</p>
+                                  </div>
                                 </div>
-                              </div>
-
-                              <div className="space-y-1.5 pt-0.5">
-                                <div className="bg-slate-900/80 border border-slate-800/80 rounded-lg p-2">
-                                  <p className="text-[9px] text-cyan-300 font-semibold mb-0.5">
-                                    সে এই জন্য দিয়েছিল
-                                  </p>
-                                  <p className="text-slate-200 leading-relaxed">{row.reasonGiven}</p>
+                                <div className="space-y-1.5 pt-0.5">
+                                  <div className="bg-slate-900/80 border border-slate-800/80 rounded-lg p-2">
+                                    <p className="text-[9px] text-cyan-300 font-semibold mb-0.5">সে এই জন্য দিয়েছিল</p>
+                                    <p className="text-slate-200 leading-relaxed">{row.reasonGiven}</p>
+                                  </div>
+                                  <div className="bg-rose-950/25 border border-rose-500/25 rounded-lg p-2">
+                                    <p className="text-[9px] text-amber-300 font-semibold mb-0.5">কিন্তু আসলে এটা হয়েছে</p>
+                                    <p className="text-slate-100 leading-relaxed">{row.whatReallyHappened}</p>
+                                  </div>
                                 </div>
-                                <div className="bg-rose-950/25 border border-rose-500/25 rounded-lg p-2">
-                                  <p className="text-[9px] text-amber-300 font-semibold mb-0.5">
-                                    কিন্তু আসলে এটা হয়েছে
-                                  </p>
-                                  <p className="text-slate-100 leading-relaxed">{row.whatReallyHappened}</p>
-                                </div>
-                              </div>
-                            </article>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto rounded-xl border border-slate-800">
-                          <table className="w-full min-w-[780px] text-left text-[11px] bg-[#0B0E14]">
-                            <thead className="bg-slate-900 text-slate-300 border-b border-slate-800">
-                              <tr>
-                                <th className="px-2.5 py-2 font-bold whitespace-nowrap">Indicator Name</th>
-                                <th className="px-2.5 py-2 font-bold whitespace-nowrap">Pair (USDT)</th>
-                                <th className="px-2.5 py-2 font-bold whitespace-nowrap">তার Decision (S/L)</th>
-                                <th className="px-2.5 py-2 font-bold whitespace-nowrap">কিন্তু হয়েছে (S/L)</th>
-                                <th className="px-2.5 py-2 font-bold min-w-[180px]">সে এই জন্য দিয়েছিল</th>
-                                <th className="px-2.5 py-2 font-bold min-w-[200px]">কিন্তু আসলে এটা হয়েছে</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/80">
-                              {visibleRows.map((row) => (
-                                <tr key={row.rowKey} className="align-top hover:bg-slate-900/50">
-                                  <td className="px-2.5 py-2 font-bold text-amber-300 whitespace-nowrap">
-                                    {row.indicatorName}
-                                  </td>
-                                  <td className="px-2.5 py-2 font-bold text-cyan-300 whitespace-nowrap">
-                                    {row.pair}
-                                  </td>
-                                  <td className="px-2.5 py-2 font-semibold text-emerald-300 whitespace-nowrap">
-                                    {row.decisionText}
-                                  </td>
-                                  <td className="px-2.5 py-2 font-semibold text-rose-400 whitespace-nowrap">
-                                    {row.actualOutcomeText}
-                                  </td>
-                                  <td className="px-2.5 py-2 text-slate-200 leading-relaxed">
-                                    {row.reasonGiven}
-                                  </td>
-                                  <td className="px-2.5 py-2 text-slate-100 leading-relaxed">
-                                    {row.whatReallyHappened}
-                                  </td>
+                              </article>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto rounded-xl border border-slate-800">
+                            <table className="w-full min-w-[780px] text-left text-[11px] bg-[#0B0E14]">
+                              <thead className="bg-slate-900 text-slate-300 border-b border-slate-800">
+                                <tr>
+                                  <th className="px-2.5 py-2 font-bold whitespace-nowrap">Indicator Name</th>
+                                  <th className="px-2.5 py-2 font-bold whitespace-nowrap">Pair (USDT)</th>
+                                  <th className="px-2.5 py-2 font-bold whitespace-nowrap">তার Decision (S/L)</th>
+                                  <th className="px-2.5 py-2 font-bold whitespace-nowrap">কিন্তু হয়েছে (S/L)</th>
+                                  <th className="px-2.5 py-2 font-bold min-w-[180px]">সে এই জন্য দিয়েছিল</th>
+                                  <th className="px-2.5 py-2 font-bold min-w-[200px]">কিন্তু আসলে এটা হয়েছে</th>
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/80">
+                                {visibleRows.map((row) => (
+                                  <tr key={row.rowKey} className="align-top hover:bg-slate-900/50">
+                                    <td className="px-2.5 py-2 font-bold text-amber-300 whitespace-nowrap">{row.indicatorName}</td>
+                                    <td className="px-2.5 py-2 font-bold text-cyan-300 whitespace-nowrap">{row.pair}</td>
+                                    <td className="px-2.5 py-2 font-semibold text-emerald-300 whitespace-nowrap">{row.decisionText}</td>
+                                    <td className="px-2.5 py-2 font-semibold text-rose-400 whitespace-nowrap">{row.actualOutcomeText}</td>
+                                    <td className="px-2.5 py-2 text-slate-200 leading-relaxed">{row.reasonGiven}</td>
+                                    <td className="px-2.5 py-2 text-slate-100 leading-relaxed">{row.whatReallyHappened}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )
                 )}
               </section>
             );

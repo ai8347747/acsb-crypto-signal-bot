@@ -26,6 +26,7 @@ import {
   classifyTodayLiveTrade,
   computeTenPercentTargetPrice,
   getBestTpHit,
+  ROUND_TRIP_FEE_RATE,
   DEFAULT_PORTFOLIO_TIMEZONE,
   getDhakaDateKey,
   getTimezoneDateKey,
@@ -355,9 +356,9 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
   };
 }
 
-// Exact individual target / stop-loss ROI % formula:
-// LONG:  ((targetPrice - entryPrice) / entryPrice) * leverage * 100
-// SHORT: ((entryPrice - targetPrice) / entryPrice) * leverage * 100
+// Exact fee-adjusted NET leveraged ROI % formula shared across all tabs:
+// LONG:  (((targetPrice - entryPrice) / entryPrice) - 0.001) * leverage * 100
+// SHORT: (((entryPrice - targetPrice) / entryPrice) - 0.001) * leverage * 100
 export function computeLevelRoiPct(
   direction: 'LONG' | 'SHORT',
   entryPrice: number,
@@ -371,7 +372,8 @@ export function computeLevelRoiPct(
     direction === 'LONG'
       ? (targetPrice - entryPrice) / entryPrice
       : (entryPrice - targetPrice) / entryPrice;
-  return diffPct * leverageNum * 100;
+  const netMove = diffPct - ROUND_TRIP_FEE_RATE;
+  return netMove * leverageNum * 100;
 }
 
 // Format price dynamically based on magnitude
@@ -1165,14 +1167,14 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     const localLock = readLockedOutcomeMap()[row.id];
     const mfeVal = Number(row.mfe_pct || 0);
-    const roiVal = Number(row.roi_pct || 0);
+    const roiVal = Number(raw.net_roi_pct ?? row.roi_pct ?? 0);
     const rawHit10 = Boolean(
       raw.hit_10_pct_roi ||
         raw.summary_bucket === 'ROI_10_PLUS' ||
+        (lifecycleStatus === 'CLOSED' && raw.summary_bucket === 'ROI_10_PLUS') ||
         localLock?.status === 'WIN_10_ROI' ||
-        highestTpHit >= 1 ||
-        mfeVal >= 10 ||
-        roiVal >= 10
+        roiVal >= 10 ||
+        mfeVal >= 10
     );
     const rawHit10At =
       (typeof raw.hit_10_pct_at === 'string' && raw.hit_10_pct_at) ||

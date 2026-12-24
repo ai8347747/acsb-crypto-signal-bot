@@ -361,7 +361,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 className="min-h-[112px] bg-[#0B1B24] hover:bg-[#0F242E] border border-emerald-500/45 hover:border-emerald-400/75 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
               >
                 <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 font-mono">
-                  10%+ ROI
+                  +10% NET PROFIT
                 </div>
                 <div className="text-3xl font-extrabold text-emerald-400 font-mono tabular-nums leading-none my-1.5">
                   {win10TodayCount}
@@ -374,8 +374,8 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                         String(s.statusLabel || s.status || '').toUpperCase().includes('SL HIT')
                     ).length;
                     return slAfter10Count > 0
-                      ? `10% Locked ✅ • ${slAfter10Count} SL after 10%`
-                      : '10% Locked ✅ →';
+                      ? `ROI_10_PLUS ✅ • ${slAfter10Count} SL after 10%`
+                      : 'Net 10% Locked ✅ →';
                   })()}
                 </div>
               </button>

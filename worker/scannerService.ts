@@ -389,6 +389,11 @@ export class AcsbScannerService {
   private lastAdminAlertByKey = new Map<string, number>();
   private initialized = false;
   private lastDiscoveryAt = 0;
+  private telegramQueue: Promise<void> = Promise.resolve();
+  private telegramLastSendAtMs = 0;
+  private telegramRetryAfterUntilMs = 0;
+  private telegramThrottleLoggedAtMs = 0;
+  private readonly minTelegramIntervalMs = 3100;
 
   constructor() {
     const rawSymbols = (process.env.SCAN_SYMBOLS || '').trim();
@@ -414,7 +419,7 @@ export class AcsbScannerService {
       scanIntervalMs: Math.max(15_000, Number(process.env.SCAN_INTERVAL_MS || 60_000)),
       priceMonitorIntervalMs: Math.max(5_000, Number(process.env.PRICE_MONITOR_INTERVAL_MS || 15_000)),
       coinCooldownMs: Math.max(60_000, Number(process.env.COIN_COOLDOWN_HOURS || 3) * 3_600_000),
-      maxActiveSignals: Math.max(1, Math.min(20, Number(process.env.MAX_ACTIVE_SIGNALS || 6))),
+      maxActiveSignals: Math.max(1, Math.min(50, Number(process.env.MAX_ACTIVE_SIGNALS || process.env.MAX_ACTIVE_TRADES || 50))),
       minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 62))),
       minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 1.6))),
       minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 18))),
@@ -557,7 +562,7 @@ export class AcsbScannerService {
       this.config.coinCooldownMs = Math.max(60_000, Math.min(48 * 3_600_000, Number(saved.coinCooldownHours) * 3_600_000));
     }
     if (Number.isFinite(saved.maxActiveSignals)) {
-      this.config.maxActiveSignals = Math.max(1, Math.min(20, Math.round(Number(saved.maxActiveSignals))));
+      this.config.maxActiveSignals = Math.max(1, Math.min(50, Math.round(Number(saved.maxActiveSignals))));
     }
     if (Number.isFinite(saved.minConfluenceScore)) {
       this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(saved.minConfluenceScore))));
@@ -979,11 +984,22 @@ export class AcsbScannerService {
     this.diagnostics.telegramStatus.configured = tokenPresent && chatIdPresent;
   }
 
+  private parseTelegramRetryAfterSec(res: Response, json: any): number {
+    const paramRetry = Number(json?.parameters?.retry_after);
+    if (Number.isFinite(paramRetry) && paramRetry > 0) return Math.ceil(paramRetry);
+    const headerRetry = Number(res.headers.get('retry-after'));
+    if (Number.isFinite(headerRetry) && headerRetry > 0) return Math.ceil(headerRetry);
+    const descMatch = String(json?.description || '').match(/retry after\s+(\d+)/i);
+    if (descMatch) return Math.max(1, Number(descMatch[1]));
+    return 30;
+  }
+
   private async sendTelegram(
     html: string,
     options?: {
       adminOnly?: boolean;
       silent?: boolean;
+      waitForCooldown?: boolean;
       reply_markup?: Record<string, unknown>;
       reply_to_message_id?: number;
       allow_sending_without_reply?: boolean;
@@ -1004,52 +1020,116 @@ export class AcsbScannerService {
       return { ok: false, statusCode: null, messageId: null, error: err };
     }
 
-    try {
-      const payload: Record<string, unknown> = {
-        chat_id: chatId,
-        text: html,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-        disable_notification: true
-      };
-      if (options?.reply_markup) {
-        payload.reply_markup = options.reply_markup;
-      }
-      if (
-        Number.isFinite(Number(options?.reply_to_message_id)) &&
-        Number(options?.reply_to_message_id) > 0
-      ) {
-        payload.reply_to_message_id = Math.floor(Number(options?.reply_to_message_id));
-        payload.allow_sending_without_reply = options?.allow_sending_without_reply !== false;
-      }
-
-      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const json: any = await res.json().catch(() => null);
-      this.diagnostics.telegramStatus.lastStatusCode = res.status;
-
-      if (!res.ok || !json?.ok) {
-        const err = json?.description || `HTTP ${res.status}`;
-        this.diagnostics.telegramStatus.lastError = err;
-        console.warn(`[ScannerService] Telegram dispatch error HTTP ${res.status}: ${err}`);
-        return { ok: false, statusCode: res.status, messageId: null, error: err };
-      }
-
-      const msgId = Number(json?.result?.message_id) || null;
-      this.diagnostics.telegramStatus.lastSuccessAt = now;
-      this.diagnostics.telegramStatus.lastMessageId = msgId;
-      this.diagnostics.telegramStatus.lastError = null;
-      return { ok: true, statusCode: res.status, messageId: msgId, error: null };
-    } catch (err: any) {
-      const msg = err?.message || 'Telegram network error';
-      this.diagnostics.telegramStatus.lastStatusCode = null;
-      this.diagnostics.telegramStatus.lastError = msg;
-      console.warn('[ScannerService] Telegram network error:', msg);
-      return { ok: false, statusCode: null, messageId: null, error: msg };
+    const payload: Record<string, unknown> = {
+      chat_id: chatId,
+      text: html,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      disable_notification: true
+    };
+    if (options?.reply_markup) {
+      payload.reply_markup = options.reply_markup;
     }
+    if (
+      Number.isFinite(Number(options?.reply_to_message_id)) &&
+      Number(options?.reply_to_message_id) > 0
+    ) {
+      payload.reply_to_message_id = Math.floor(Number(options?.reply_to_message_id));
+      payload.allow_sending_without_reply = options?.allow_sending_without_reply !== false;
+    }
+
+    const maxWaitMs = 40_000;
+    const waitForCooldown = options?.waitForCooldown !== false;
+
+    const executeSend = async (): Promise<{
+      ok: boolean;
+      statusCode: number | null;
+      messageId: number | null;
+      error: string | null;
+    }> => {
+      try {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const cooldownLeftMs = this.telegramRetryAfterUntilMs - Date.now();
+          if (cooldownLeftMs > 0) {
+            if (!waitForCooldown || cooldownLeftMs > maxWaitMs || attempt > 0) {
+              const secLeft = Math.ceil(cooldownLeftMs / 1000);
+              if (Date.now() - this.telegramThrottleLoggedAtMs > 15_000) {
+                this.telegramThrottleLoggedAtMs = Date.now();
+                console.log(`[ScannerService] Telegram cooldown active (${secLeft}s left) — deferring dispatch.`);
+              }
+              return {
+                ok: false,
+                statusCode: 429,
+                messageId: null,
+                error: `Rate-limited; retry after ${secLeft}s`
+              };
+            }
+            await sleep(cooldownLeftMs);
+          }
+
+          const gapMs = this.minTelegramIntervalMs - (Date.now() - this.telegramLastSendAtMs);
+          if (gapMs > 0) {
+            await sleep(gapMs);
+          }
+
+          this.telegramLastSendAtMs = Date.now();
+          const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const json: any = await res.json().catch(() => null);
+          this.diagnostics.telegramStatus.lastStatusCode = res.status;
+
+          if (res.status === 429) {
+            const retryAfterSec = this.parseTelegramRetryAfterSec(res, json);
+            const backoffMs = (retryAfterSec + 1) * 1000;
+            this.telegramRetryAfterUntilMs = Math.max(this.telegramRetryAfterUntilMs, Date.now() + backoffMs);
+            const err = json?.description || `Too Many Requests: retry after ${retryAfterSec}`;
+            this.diagnostics.telegramStatus.lastError = err;
+            if (Date.now() - this.telegramThrottleLoggedAtMs > 10_000) {
+              this.telegramThrottleLoggedAtMs = Date.now();
+              console.log(
+                `[ScannerService] Telegram rate-limited (HTTP 429); backing off ${retryAfterSec + 1}s before ${
+                  attempt === 0 && backoffMs <= maxWaitMs ? 'retrying' : 'next dispatch'
+                }.`
+              );
+            }
+            if (attempt === 0 && waitForCooldown && backoffMs <= maxWaitMs) {
+              continue;
+            }
+            return { ok: false, statusCode: 429, messageId: null, error: err };
+          }
+
+          if (!res.ok || !json?.ok) {
+            const err = json?.description || `HTTP ${res.status}`;
+            this.diagnostics.telegramStatus.lastError = err;
+            console.warn(`[ScannerService] Telegram dispatch error HTTP ${res.status}: ${err}`);
+            return { ok: false, statusCode: res.status, messageId: null, error: err };
+          }
+
+          const msgId = Number(json?.result?.message_id) || null;
+          this.diagnostics.telegramStatus.lastSuccessAt = Date.now();
+          this.diagnostics.telegramStatus.lastMessageId = msgId;
+          this.diagnostics.telegramStatus.lastError = null;
+          return { ok: true, statusCode: res.status, messageId: msgId, error: null };
+        }
+        return { ok: false, statusCode: 429, messageId: null, error: 'Telegram rate-limit retries exhausted' };
+      } catch (err: any) {
+        const msg = err?.message || 'Telegram network error';
+        this.diagnostics.telegramStatus.lastStatusCode = null;
+        this.diagnostics.telegramStatus.lastError = msg;
+        console.warn('[ScannerService] Telegram network error:', msg);
+        return { ok: false, statusCode: null, messageId: null, error: msg };
+      }
+    };
+
+    const resultPromise = this.telegramQueue.then(executeSend, executeSend);
+    this.telegramQueue = resultPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return resultPromise;
   }
 
   public async testTelegramConnection(): Promise<{
@@ -1321,7 +1401,7 @@ export class AcsbScannerService {
       `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`
     ].join('\n');
 
-    await this.sendTelegram(html, { adminOnly: false, silent: true });
+    await this.sendTelegram(html, { adminOnly: false, silent: true, waitForCooldown: false });
     this.state.stats.lastHeartbeatAt = now;
   }
 
@@ -1709,7 +1789,7 @@ export class AcsbScannerService {
 
       // Rank qualifying setups highest Confluence Score first and enforce maxActiveSignals at-risk cap
       candidateResults.sort((a, b) => b.confluenceScore - a.confluenceScore);
-      const hardOpenCap = Math.min(20, this.config.maxActiveSignals * 2);
+      const hardOpenCap = Math.max(50, this.config.maxActiveSignals);
 
       for (const setup of candidateResults) {
         const atRiskOpen = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
@@ -1952,7 +2032,7 @@ export class AcsbScannerService {
       this.config.coinCooldownMs = Math.max(60_000, Math.min(48 * 3_600_000, Number(partial.coinCooldownHours) * 3_600_000));
     }
     if (Number.isFinite(partial.maxActiveSignals)) {
-      this.config.maxActiveSignals = Math.max(1, Math.min(20, Math.round(Number(partial.maxActiveSignals))));
+      this.config.maxActiveSignals = Math.max(1, Math.min(50, Math.round(Number(partial.maxActiveSignals))));
     }
     if (Number.isFinite(partial.minConfluenceScore)) {
       this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(partial.minConfluenceScore))));

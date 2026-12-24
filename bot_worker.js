@@ -65,7 +65,7 @@ const MAX_RUNTIME_MS = Math.max(60_000, Number(process.env.MAX_RUNTIME_MS || 5 *
 const EXCHANGE_INFO_CACHE_TTL_MS = 30 * 60 * 1000;
 const SCAN_BATCH_SIZE = Math.max(1, Math.min(8, Number(process.env.SCAN_BATCH_SIZE || 4)));
 const SCAN_BATCH_DELAY_MS = Math.max(100, Number(process.env.SCAN_BATCH_DELAY_MS || 350));
-const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 12));
+const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
 const SIGNAL_COOLDOWN_MINUTES = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60));
 const SIGNAL_COOLDOWN_MS = SIGNAL_COOLDOWN_MINUTES * 60 * 1000;
 
@@ -221,6 +221,23 @@ function computeRoiPct(direction, entryPrice, targetPrice, leverageNum) {
   return Number((move * lev * 100).toFixed(2));
 }
 
+const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
+
+function computeRoundTripFeeRoiPct(leverageNum) {
+  const lev = Number(leverageNum) > 0 ? Number(leverageNum) : 1;
+  return Number((ROUND_TRIP_FEE_RATE * lev * 100).toFixed(2));
+}
+
+function computeNetRoiPct(direction, entryPrice, targetPrice, leverageNum) {
+  const ep = Number(entryPrice);
+  const tp = Number(targetPrice);
+  const lev = Number(leverageNum) > 0 ? Number(leverageNum) : 1;
+  if (!Number.isFinite(ep) || ep <= 0 || !Number.isFinite(tp) || tp <= 0) return 0;
+  const move = direction === 'LONG' ? (tp - ep) / ep : (ep - tp) / ep;
+  const netMove = move - ROUND_TRIP_FEE_RATE;
+  return Number((netMove * lev * 100).toFixed(2));
+}
+
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
   const h = Math.floor(totalSec / 3600);
@@ -287,7 +304,7 @@ function resolveLockedMilestone(trade, { currentRoi = 0, mfePct = 0, highestTpHi
       Number(trade?.mfe_pct || 0) >= 10 ||
       Number(trade?.highestTpHit || 0) >= 1
   );
-  const reached10Now = Number(currentRoi) >= 10 || Number(mfePct) >= 10 || Number(highestTpHit) >= 1;
+  const reached10Now = Number(currentRoi) >= 10 || Number(mfePct) >= 10;
   const hit_10_pct_roi = wasHit10 || reached10Now;
   const existingLockAt = trade?.hit_10_pct_at || raw.hit_10_pct_at || null;
   const hit_10_pct_at = hit_10_pct_roi ? existingLockAt || nowIso : null;
@@ -392,6 +409,8 @@ function buildSignalHistoryRow(tradeDoc) {
       sl_hit_before_10: milestone.sl_hit_before_10,
       sl_after_10: milestone.sl_after_10,
       summary_bucket: milestone.summary_bucket,
+      net_roi_pct: Number(Number(tradeDoc.net_roi_pct ?? tradeDoc.roi_pct ?? 0).toFixed(2)),
+      fee_roi_pct: Number(Number(tradeDoc.fee_roi_pct ?? computeRoundTripFeeRoiPct(tradeDoc.leverageNum ?? tradeDoc.leverage ?? DEFAULT_LEVERAGE)).toFixed(2)),
       riskReward: tradeDoc.riskReward ?? null,
       analysisSentiment: tradeDoc.analysisSentiment ?? (direction === 'LONG' ? 'Bullish' : 'Bearish'),
       reasonBreakdown: tradeDoc.reasonBreakdown ?? null,
@@ -792,6 +811,11 @@ async function fetchLivePrices(symbols) {
 // Telegram Dispatch Helper (standardized ACSB header + dual deep links)
 // ---------------------------------------------------------------------------
 
+let telegramQueue = Promise.resolve();
+let telegramLastSendAtMs = 0;
+let telegramRetryAfterUntilMs = 0;
+const MIN_TELEGRAM_INTERVAL_MS = 3100;
+
 async function sendTelegram(html, options = {}) {
   const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
@@ -812,22 +836,51 @@ async function sendTelegram(html, options = {}) {
     payload.allow_sending_without_reply = true;
   }
 
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.ok) {
-      console.error(`[Telegram] Error HTTP ${res.status}: ${json?.description || res.statusText}`);
-      return { ok: false, skipped: false, messageId: null, error: json?.description || res.statusText };
+  const execute = async () => {
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const cooldownLeftMs = telegramRetryAfterUntilMs - Date.now();
+        if (cooldownLeftMs > 0) {
+          if (cooldownLeftMs > 40000 || attempt > 0) {
+            return { ok: false, skipped: false, messageId: null, error: `Rate-limited; retry after ${Math.ceil(cooldownLeftMs / 1000)}s` };
+          }
+          await sleep(cooldownLeftMs);
+        }
+        const gapMs = MIN_TELEGRAM_INTERVAL_MS - (Date.now() - telegramLastSendAtMs);
+        if (gapMs > 0) await sleep(gapMs);
+
+        telegramLastSendAtMs = Date.now();
+        const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json().catch(() => null);
+        if (res.status === 429) {
+          const retryMatch = String(json?.description || '').match(/retry after\s+(\d+)/i);
+          const retrySec = Number(json?.parameters?.retry_after) || Number(res.headers.get('retry-after')) || (retryMatch ? Number(retryMatch[1]) : 30);
+          const backoffMs = (Math.max(1, Math.ceil(retrySec)) + 1) * 1000;
+          telegramRetryAfterUntilMs = Math.max(telegramRetryAfterUntilMs, Date.now() + backoffMs);
+          console.log(`[Telegram] Rate-limited (HTTP 429); backing off ${Math.ceil(backoffMs / 1000)}s.`);
+          if (attempt === 0 && backoffMs <= 40000) continue;
+          return { ok: false, skipped: false, messageId: null, error: json?.description || `HTTP 429` };
+        }
+        if (!res.ok || !json?.ok) {
+          console.error(`[Telegram] Error HTTP ${res.status}: ${json?.description || res.statusText}`);
+          return { ok: false, skipped: false, messageId: null, error: json?.description || res.statusText };
+        }
+        return { ok: true, skipped: false, messageId: Number(json?.result?.message_id) || null };
+      }
+      return { ok: false, skipped: false, messageId: null, error: 'Rate-limit retries exhausted' };
+    } catch (err) {
+      console.error('[Telegram] Network failure:', err?.message || err);
+      return { ok: false, skipped: false, messageId: null, error: err?.message || String(err) };
     }
-    return { ok: true, skipped: false, messageId: Number(json?.result?.message_id) || null };
-  } catch (err) {
-    console.error('[Telegram] Network failure:', err?.message || err);
-    return { ok: false, skipped: false, messageId: null, error: err?.message || String(err) };
-  }
+  };
+
+  const p = telegramQueue.then(execute, execute);
+  telegramQueue = p.then(() => undefined, () => undefined);
+  return p;
 }
 
 // ---------------------------------------------------------------------------
@@ -922,6 +975,10 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
     const createdMs = Date.parse(trade.created_at || '') || Number(trade.createdAtMs || startedAt);
     const periodText = formatDuration(startedAt - createdMs);
 
+    const feeRoiPct = computeRoundTripFeeRoiPct(lev);
+    const liveNetRoi = computeNetRoiPct(trade.direction, entryPrice, px, lev);
+    let closedByNetRoi10 = false;
+
     // Check Stop Loss first
     const slHit = isLong ? px <= nextSl : px >= nextSl;
     if (slHit && !stoppedOut) {
@@ -929,7 +986,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       archived = true;
       status = 'SL HIT';
       changed = true;
-      const slRoi = computeRoiPct(trade.direction, entryPrice, nextSl, lev);
+      const slRoi = computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
 
       if (!nextFlags.slAlertSent) {
         const msg = buildFollowUpTelegramMessage({
@@ -987,8 +1044,57 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       } catch {
         // Non-fatal outcome update
       }
+    } else if (liveNetRoi >= 10) {
+      // Immediately close as CLOSED with summary_bucket='ROI_10_PLUS' as soon as net ROI >= 10% (do not wait for TP2/TP3)
+      closedByNetRoi10 = true;
+      archived = true;
+      status = 'CLOSED';
+      changed = true;
+      if (highestTpHit < 1) highestTpHit = 1;
+      for (const tp of targets) {
+        if (Number(tp.level) === 1 && !tp.hit) {
+          tp.hit = true;
+          tp.hitAt = startedAt;
+          tp.hitRoiPct = liveNetRoi;
+        }
+      }
+
+      if (!nextFlags.tp1AlertSent) {
+        const msg = buildFollowUpTelegramMessage({
+          signalId: trade.id || trade.doc_id,
+          signalCode: trade.signalCode,
+          eventType: 'TP1',
+          targetLevel: 1,
+          pair: trade.pair || formatPair(sym),
+          timeframe: trade.timeframe || ENTRY_TIMEFRAME,
+          direction: trade.direction,
+          leverageNum: lev,
+          entryPrice,
+          eventPrice: px,
+          stopLossPrice: nextSl,
+          breakevenActive,
+          roiPct: liveNetRoi,
+          periodText,
+          chatId,
+          telegramMessageId: trade.telegramMessageId,
+          tab: 'portfolio'
+        });
+        const res = await sendTelegram(msg.html, {
+          reply_markup: msg.reply_markup,
+          reply_to_message_id: msg.reply_to_message_id
+        });
+        if (res.ok || res.skipped) {
+          nextFlags.tp1AlertSent = true;
+        }
+      }
+
+      try {
+        await bridge.recordOutcome(sym, 'ml_obi_dom', 1);
+      } catch {
+        // Non-fatal outcome update
+      }
     } else {
-      // Check TP1 / TP2 / TP3
+      // Check TP1 / TP2 / TP3 (without prematurely closing before net ROI >= 10% unless final TP)
       for (const tp of targets) {
         if (tp.hit) continue;
         const targetPrice = Number(tp.price || 0);
@@ -996,10 +1102,15 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         const reached = isLong ? px >= targetPrice : px <= targetPrice;
         if (!reached) continue;
 
+        const tpNetRoi = computeNetRoiPct(trade.direction, entryPrice, targetPrice, lev);
+        if (Number(tp.level) === 1 && tpNetRoi < 10) {
+          // Wait until fee-adjusted net ROI actually reaches >= 10%
+          continue;
+        }
+
         tp.hit = true;
         tp.hitAt = startedAt;
-        const roi = computeRoiPct(trade.direction, entryPrice, targetPrice, lev);
-        tp.hitRoiPct = roi;
+        tp.hitRoiPct = tpNetRoi;
         if (Number(tp.level || 1) > highestTpHit) highestTpHit = Number(tp.level || 1);
         status = highestTpHit >= 2 ? 'TP2 HIT' : 'TP1 HIT';
         changed = true;
@@ -1038,7 +1149,7 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
             eventPrice: targetPrice,
             stopLossPrice: nextSl,
             breakevenActive,
-            roiPct: roi,
+            roiPct: tpNetRoi,
             periodText,
             chatId,
             telegramMessageId: trade.telegramMessageId,
@@ -1088,11 +1199,11 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       }
     }
 
-    // Track live ROI / MAE / MFE in memory; upsert to Supabase ONLY if status, TP, SL, ROI, MAE, MFE, or archived changed
+    // Track live fee-adjusted net ROI / MAE / MFE in memory; upsert to Supabase ONLY if changed
     const currentRoi = stoppedOut
-      ? computeRoiPct(trade.direction, entryPrice, nextSl, lev)
-      : computeRoiPct(trade.direction, entryPrice, px, lev);
-    const slCapRoi = computeRoiPct(trade.direction, entryPrice, nextSl, lev);
+      ? computeNetRoiPct(trade.direction, entryPrice, nextSl, lev)
+      : liveNetRoi;
+    const slCapRoi = computeNetRoiPct(trade.direction, entryPrice, nextSl, lev);
     const prevMae = Number.isFinite(Number(trade.mae_pct)) ? Number(trade.mae_pct) : 0;
     const prevMfe = Number.isFinite(Number(trade.mfe_pct)) ? Number(trade.mfe_pct) : 0;
     // On SL hit, freeze MAE (capped at SL ROI) and MFE immediately
@@ -1116,21 +1227,27 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
       slHit: stoppedOut,
       nowIso: nowIsoEval
     });
-    if (milestone.justLocked10) {
+    if (closedByNetRoi10) {
+      console.log(
+        `[Worker] CLOSED AT +10% NET ROI: ${trade.pair || sym} ${trade.direction} (${lev}x, net=${currentRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%) -> status='CLOSED', summary_bucket='ROI_10_PLUS'`
+      );
+    } else if (milestone.justLocked10) {
       changed = true;
-      console.log(`[Worker] 10% ROI LOCKED: ${trade.pair || sym} ${trade.direction} (+${Math.max(currentRoi, nextMfe).toFixed(2)}% ROI) -> summary_bucket='ROI_10_PLUS'`);
+      console.log(`[Worker] 10% ROI LOCKED: ${trade.pair || sym} ${trade.direction} (+${Math.max(currentRoi, nextMfe).toFixed(2)}% net ROI) -> summary_bucket='ROI_10_PLUS'`);
     } else if (stoppedOut && milestone.hit_10_pct_roi) {
       console.log(`[Worker] SL after 10% ROI: ${trade.pair || sym} remains permanently locked in ROI_10_PLUS.`);
     }
 
     if (changed || maeChanged || mfeChanged) {
       const nowIso = nowIsoEval;
-      const lifecycleStatus = normalizeLifecycleStatus(status, {
-        slHit: stoppedOut,
-        highestTpHit,
-        archived,
-        entryHit: true
-      });
+      const lifecycleStatus = closedByNetRoi10
+        ? 'CLOSED'
+        : normalizeLifecycleStatus(status, {
+            slHit: stoppedOut,
+            highestTpHit,
+            archived,
+            entryHit: true
+          });
 
       const updatedDoc = {
         ...trade,
@@ -1146,13 +1263,15 @@ async function runSingleScanCycle(supabase, bridge, runStartedAtMs = Date.now())
         sl_hit: stoppedOut,
         stoppedOut,
         roi_pct: Number(currentRoi.toFixed(2)),
+        net_roi_pct: Number(currentRoi.toFixed(2)),
+        fee_roi_pct: feeRoiPct,
         mae_pct: nextMae,
         mfe_pct: nextMfe,
-        hit_10_pct_roi: milestone.hit_10_pct_roi,
-        hit_10_pct_at: milestone.hit_10_pct_at,
-        sl_hit_before_10: milestone.sl_hit_before_10,
+        hit_10_pct_roi: closedByNetRoi10 ? true : milestone.hit_10_pct_roi,
+        hit_10_pct_at: closedByNetRoi10 ? (milestone.hit_10_pct_at || nowIso) : milestone.hit_10_pct_at,
+        sl_hit_before_10: closedByNetRoi10 ? false : milestone.sl_hit_before_10,
         sl_after_10: milestone.sl_after_10,
-        summary_bucket: milestone.summary_bucket,
+        summary_bucket: closedByNetRoi10 ? 'ROI_10_PLUS' : milestone.summary_bucket,
         frozen: Boolean(stoppedOut || archived),
         status: lifecycleStatus,
         status_label: lifecycleStatus,

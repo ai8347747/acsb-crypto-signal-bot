@@ -74,7 +74,9 @@ const TOP_USDT_PAIRS = [
 const STRICT_SCORE_THRESHOLD = 80;
 const DEFAULT_LEVERAGE = 20;
 const DEFAULT_MARGIN_USD = 50.0;
+const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
 const MAX_CLOSED_HISTORY = 100;
+const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
 const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000; // 60 minutes before re-signaling same symbol+timeframe+direction
 const SIGNAL_COOLDOWN_MS = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60)) * 60 * 1000;
 const TABLE_SIGNALS_HISTORY = 'signals_history';
@@ -122,34 +124,46 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
   const direction = String(sig.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
   const targets = Array.isArray(sig.targets) ? sig.targets : [];
   const createdMs = Number(sig.createdAtMs || nowMs);
+  const isClosed = Boolean(sig.stoppedOut || sig.archived || sig.closedByNetRoi10);
+  const netRoiVal = Number(Number(sig.net_roi_pct ?? sig.roi_pct ?? 0).toFixed(2));
+  const levVal = Number(sig.leverageNum || DEFAULT_LEVERAGE);
+  const feeRoiVal = Number((ROUND_TRIP_FEE_RATE * levVal * 100).toFixed(2));
+  const summaryBucket = sig.summary_bucket || (sig.hit_10_pct_roi ? 'ROI_10_PLUS' : sig.sl_hit_before_10 ? 'LOSS' : 'PENDING');
   const row = {
     id: String(sig.id),
     symbol: String(sig.symbol || '').toUpperCase(),
     timeframe: String(sig.timeframe || '15m'),
     direction,
-    status: sig.stoppedOut ? 'SL HIT' : 'ACTIVE',
+    status: sig.stoppedOut ? 'SL HIT' : isClosed ? 'CLOSED' : 'ACTIVE',
     date_key: getDateKeyDhaka(createdMs),
     entry_price: Number(sig.entryPrice || 0),
     sl_price: Number(sig.stopLossPrice || 0),
     tp1_price: Number(targets[0]?.price || 0) || null,
     tp2_price: Number(targets[1]?.price || 0) || null,
     tp3_price: Number(targets[2]?.price || 0) || null,
-    leverage: Number(sig.leverageNum || DEFAULT_LEVERAGE),
-    roi_pct: 0,
-    mae_pct: 0,
-    mfe_pct: 0,
+    leverage: levVal,
+    roi_pct: netRoiVal,
+    mae_pct: Number(Number(sig.mae_pct ?? 0).toFixed(2)),
+    mfe_pct: Number(Number(sig.mfe_pct ?? 0).toFixed(2)),
     score: Number(Number(sig.score || 0).toFixed(2)),
-    archived: Boolean(sig.stoppedOut),
+    archived: isClosed,
     raw_data: {
       signalCode: sig.signalCode ?? null,
       pair: sig.pair,
       leverageLabel: sig.leverageLabel,
       entryRange: sig.entryRange,
       stopLossFormatted: sig.stopLossFormatted,
-      live_price: sig.entryPrice,
+      live_price: sig.live_price ?? sig.entryPrice,
       targets,
       highestTpHit: Number(sig.highestTpHit || 0),
       sl_hit: Boolean(sig.stoppedOut),
+      frozen: isClosed,
+      net_roi_pct: netRoiVal,
+      fee_roi_pct: Number(Number(sig.fee_roi_pct ?? feeRoiVal).toFixed(2)),
+      hit_10_pct_roi: Boolean(sig.hit_10_pct_roi),
+      hit_10_pct_at: sig.hit_10_pct_at ?? null,
+      sl_hit_before_10: Boolean(sig.sl_hit_before_10),
+      summary_bucket: summaryBucket,
       riskReward: sig.riskReward ?? null,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
@@ -190,6 +204,18 @@ function computeLevelRoiPct(direction, entryPrice, targetPrice, leverageNum) {
       ? (targetPrice - entryPrice) / entryPrice
       : (entryPrice - targetPrice) / entryPrice;
   return diffPct * leverageNum * 100;
+}
+
+function computeNetRoiPct(direction, entryPrice, targetPrice, leverageNum) {
+  if (!entryPrice || !targetPrice || !leverageNum || entryPrice <= 0 || targetPrice <= 0 || leverageNum <= 0) {
+    return 0;
+  }
+  const diffPct =
+    direction === 'LONG'
+      ? (targetPrice - entryPrice) / entryPrice
+      : (entryPrice - targetPrice) / entryPrice;
+  const netMove = diffPct - ROUND_TRIP_FEE_RATE;
+  return Number((netMove * leverageNum * 100).toFixed(2));
 }
 
 function computeSignalRiskMetrics({ avgEntry, stoplossPrice, tp3Price, leverageNum, positionSizeUsd }) {
@@ -849,7 +875,7 @@ async function saveState(state) {
 // Evaluate Active Signals against 1m Klines + Live Prices (TP1-TP8 & SL)
 // ---------------------------------------------------------------------------
 
-async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs) {
+async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs, supabase = null) {
   const stillActive = [];
   const newlyClosed = [];
   let tpHitsCount = 0;
@@ -858,6 +884,8 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
   for (const sig of state.activeSignals) {
     const isLong = sig.direction === 'LONG';
     const livePrice = livePrices[sig.symbol];
+    const lev = Number(sig.leverageNum || DEFAULT_LEVERAGE);
+    const feeRoiPct = Number((ROUND_TRIP_FEE_RATE * lev * 100).toFixed(2));
 
     // Fetch 1m klines strictly from lastCheckedAtMs (or createdAtMs) so intra-interval wicks are never missed
     const startMs = Math.max(sig.createdAtMs, (sig.lastCheckedAtMs || sig.createdAtMs) - 60_000);
@@ -871,6 +899,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
     const postSignalCandles = candles.filter((c) => c.openTime >= sig.createdAtMs);
     let nextHigh = sig.highestPriceSinceSignal || sig.entryPrice;
     let nextLow = sig.lowestPriceSinceSignal || sig.entryPrice;
+    let stateChanged = false;
 
     const evaluateHighLow = async (candleHigh, candleLow, eventTimeMs) => {
       if (Number.isFinite(candleHigh) && candleHigh > 0) {
@@ -880,18 +909,26 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
         nextLow = Math.min(nextLow, candleLow);
       }
 
-      if (sig.stoppedOut) return;
+      if (sig.stoppedOut || sig.closedByNetRoi10) return;
 
       // Check Stop Loss first if price hits stopLossPrice
       const slTriggered = isLong ? candleLow <= sig.stopLossPrice : candleHigh >= sig.stopLossPrice;
       if (slTriggered) {
+        const slRoi = computeNetRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, lev);
         sig.stoppedOut = true;
+        sig.archived = true;
+        sig.frozen = true;
         sig.stoppedOutAtMs = eventTimeMs;
-        sig.status = 'STOPPED OUT';
+        sig.status = 'SL HIT';
+        sig.roi_pct = slRoi;
+        sig.net_roi_pct = slRoi;
+        sig.fee_roi_pct = feeRoiPct;
+        sig.sl_hit_before_10 = !sig.hit_10_pct_roi;
+        sig.summary_bucket = sig.hit_10_pct_roi ? 'ROI_10_PLUS' : 'LOSS';
+        stateChanged = true;
         slHitsCount++;
 
         if (!sig.slAlertSent && !sig.slTelegramSent) {
-          const slRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
           const msg = formatTelegramTpSlHtml({
             sig,
@@ -914,17 +951,69 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
         return;
       }
 
-      // Check TP1..TP8 sequentially
+      // Immediately close as CLOSED with summary_bucket='ROI_10_PLUS' once fee-adjusted net ROI >= 10%
+      const bestPx = isLong ? candleHigh : candleLow;
+      const bestNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, bestPx, lev);
+      if (bestNetRoi >= 10) {
+        const closeIso = new Date(eventTimeMs).toISOString();
+        sig.closedByNetRoi10 = true;
+        sig.archived = true;
+        sig.frozen = true;
+        sig.closedAtMs = eventTimeMs;
+        sig.status = 'CLOSED';
+        sig.live_price = bestPx;
+        sig.roi_pct = bestNetRoi;
+        sig.net_roi_pct = bestNetRoi;
+        sig.fee_roi_pct = feeRoiPct;
+        sig.hit_10_pct_roi = true;
+        sig.hit_10_pct_at = sig.hit_10_pct_at || closeIso;
+        sig.sl_hit_before_10 = false;
+        sig.summary_bucket = 'ROI_10_PLUS';
+        if (sig.highestTpHit < 1) sig.highestTpHit = 1;
+        stateChanged = true;
+        tpHitsCount++;
+        console.log(
+          `[ACSB Worker] CLOSED AT +10% NET ROI: ${sig.pair || sig.symbol} ${sig.direction} (${lev}x, net=${bestNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%) -> summary_bucket='ROI_10_PLUS'`
+        );
+
+        if (!sig.tp1AlertSent) {
+          const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
+          const msg = formatTelegramTpSlHtml({
+            sig,
+            type: 'TP',
+            targetLevel: 1,
+            hitPriceFormatted: formatDynamicPrice(bestPx),
+            roiPct: bestNetRoi,
+            periodText,
+            chatId
+          });
+          const res = await sendTelegramMessage(botToken, chatId, msg.html, {
+            reply_markup: msg.reply_markup,
+            reply_to_message_id: msg.reply_to_message_id
+          });
+          if (res.ok || res.skipped) {
+            sig.tp1AlertSent = true;
+          }
+          await sleep(350);
+        }
+        return;
+      }
+
+      // Check TP1..TP8 sequentially (skip TP1 auto-trigger until net ROI >= 10%)
       for (const tp of sig.targets) {
         if (tp.hit) continue;
         const reached = isLong ? candleHigh >= tp.price : candleLow <= tp.price;
         if (reached) {
+          const tpNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, tp.price, lev);
+          if (tp.level === 1 && tpNetRoi < 10) continue;
+
           tp.hit = true;
           tp.hitAtMs = eventTimeMs;
           if (tp.level > sig.highestTpHit) {
             sig.highestTpHit = tp.level;
           }
           sig.status = `TP${sig.highestTpHit} HIT ✅`;
+          stateChanged = true;
           tpHitsCount++;
 
           let justMovedToBe = false;
@@ -939,7 +1028,6 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
             }
           }
 
-          const exactRoi = computeLevelRoiPct(sig.direction, sig.entryPrice, tp.price, sig.leverageNum);
           const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
           const shouldSendTp = tp.level === 1 ? !sig.tp1AlertSent : tp.level === 2 ? !sig.tp2AlertSent : true;
           if (shouldSendTp) {
@@ -948,7 +1036,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
               type: 'TP',
               targetLevel: tp.level,
               hitPriceFormatted: tp.priceFormatted,
-              roiPct: exactRoi,
+              roiPct: tpNetRoi,
               periodText,
               chatId
             });
@@ -983,19 +1071,30 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs)
 
     for (const c of postSignalCandles) {
       await evaluateHighLow(c.high, c.low, c.closeTime || c.openTime + 60_000);
-      if (sig.stoppedOut || sig.highestTpHit >= 8) break;
+      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.highestTpHit >= 8) break;
     }
 
     // Also evaluate the latest instantaneous live price tick
-    if (!sig.stoppedOut && sig.highestTpHit < 8 && Number.isFinite(livePrice) && livePrice > 0) {
+    if (!sig.stoppedOut && !sig.closedByNetRoi10 && sig.highestTpHit < 8 && Number.isFinite(livePrice) && livePrice > 0) {
       await evaluateHighLow(livePrice, livePrice, nowMs);
     }
 
     sig.highestPriceSinceSignal = nextHigh;
     sig.lowestPriceSinceSignal = nextLow;
+    if (!sig.stoppedOut && !sig.closedByNetRoi10 && Number.isFinite(livePrice) && livePrice > 0) {
+      const liveNet = computeNetRoiPct(sig.direction, sig.entryPrice, livePrice, lev);
+      sig.live_price = livePrice;
+      sig.roi_pct = liveNet;
+      sig.net_roi_pct = liveNet;
+      sig.fee_roi_pct = feeRoiPct;
+    }
     sig.lastCheckedAtMs = nowMs;
 
-    if (sig.stoppedOut || sig.highestTpHit >= 8) {
+    if (stateChanged && supabase) {
+      await upsertSignalToSupabase(supabase, sig, nowMs);
+    }
+
+    if (sig.stoppedOut || sig.closedByNetRoi10 || sig.highestTpHit >= 8) {
       newlyClosed.push(sig);
     } else {
       stillActive.push(sig);
@@ -1027,14 +1126,14 @@ async function runWorker() {
   }
   console.log(`[ACSB Worker] Fetched live Binance prices for ${priceCount}/${TOP_USDT_PAIRS.length} pairs.`);
 
-  // 1. Check all existing active signals for TP1-TP8 or Stop Loss hits
-  const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt);
+  const supabase = initOptionalSupabase();
+  // 1. Check all existing active signals for SL, +10% Net ROI immediate close, or TP hits
+  const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt, supabase);
   console.log(
-    `[ACSB Worker] Active signals monitored: ${state.activeSignals.length} | TP hits: ${monitorStats.tpHitsCount} | SL hits: ${monitorStats.slHitsCount}`
+    `[ACSB Worker] Active signals monitored: ${state.activeSignals.length}/${MAX_ACTIVE_TRADES} | TP/10% hits: ${monitorStats.tpHitsCount} | SL hits: ${monitorStats.slHitsCount} | Closed: ${monitorStats.closedCount}`
   );
 
   // 2. Scan pairs for new high-probability setups (>= 80%)
-  const supabase = initOptionalSupabase();
   const activeSymbols = new Set(state.activeSignals.map((s) => s.symbol));
   const recentlyClosedMap = new Map();
   const signalCooldownMap = new Map();
@@ -1070,7 +1169,7 @@ async function runWorker() {
     btcTrendBias = 10;
   }
 
-  const rejectCounts = { BtcGuard: 0, Vol: 0, Confluence: 0, Dedup: 0, InvalidSig: 0, SaveErr: 0 };
+  const rejectCounts = { BtcGuard: 0, Vol: 0, Confluence: 0, Dedup: 0, Cap: 0, InvalidSig: 0, SaveErr: 0 };
   for (const symbol of TOP_USDT_PAIRS) {
     const livePrice = livePrices[symbol];
     if (!livePrice || livePrice <= 0) continue;
@@ -1107,6 +1206,10 @@ async function runWorker() {
       }
       if (activeSymbols.has(symbol)) {
         rejectCounts.Dedup += 1;
+        continue;
+      }
+      if (state.activeSignals.length >= MAX_ACTIVE_TRADES) {
+        rejectCounts.Cap += 1;
         continue;
       }
 
@@ -1190,7 +1293,7 @@ async function runWorker() {
   );
   const topScoreStr = topCandidates.length > 0 ? `${topCandidates[0].symbol} ${topCandidates[0].score}%` : 'none';
   console.log(
-    `[ACSB Worker] Rejected: Confluence=${rejectCounts.Confluence}, Vol=${rejectCounts.Vol}, BtcGuard=${rejectCounts.BtcGuard}, Dedup=${rejectCounts.Dedup}, InvalidSig=${rejectCounts.InvalidSig}, SaveErr=${rejectCounts.SaveErr} | Best=${topScoreStr}`
+    `[ACSB Worker] Rejected: Confluence=${rejectCounts.Confluence}, Vol=${rejectCounts.Vol}, BtcGuard=${rejectCounts.BtcGuard}, Dedup=${rejectCounts.Dedup}, Cap=${rejectCounts.Cap}, InvalidSig=${rejectCounts.InvalidSig}, SaveErr=${rejectCounts.SaveErr} | Best=${topScoreStr}`
   );
 }
 

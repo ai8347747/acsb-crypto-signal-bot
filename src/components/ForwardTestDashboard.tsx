@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext';
+import { MAX_ACTIVE_TRADES } from '../utils/tradeOutcome';
 import {
   Activity,
   RefreshCw,
@@ -297,7 +298,7 @@ export const ForwardTestDashboard: React.FC = () => {
       setCfgHtfMode(scannerStatus.config.htfAlignmentMode === 'STRICT' ? 'STRICT' : 'SOFT');
       setCfgIntervalSec(Math.round((scannerStatus.config.scanIntervalMs || 60_000) / 1000));
       setCfgCooldownHours(scannerStatus.config.coinCooldownHours ?? 3);
-      setCfgMaxActive(scannerStatus.config.maxActiveSignals ?? 6);
+      setCfgMaxActive(scannerStatus.config.maxActiveSignals ?? MAX_ACTIVE_TRADES);
       setCfgMinScore(scannerStatus.config.minConfluenceScore ?? 62);
       setCfgMinAdx(scannerStatus.config.minAdx ?? 18);
       setCfgVolMult(scannerStatus.config.volumeSpikeMultiplier ?? 1.15);
@@ -413,7 +414,7 @@ export const ForwardTestDashboard: React.FC = () => {
   const closedTrades = performance?.closedTrades || [];
   const verdicts = scannerStatus?.verdicts || [];
   const atRiskCount = stats?.atRiskSignalsCount ?? activeTrades.filter((t) => !t.tp1Hit).length;
-  const maxActiveCfg = scannerStatus?.config?.maxActiveSignals ?? 5;
+  const maxActiveCfg = scannerStatus?.config?.maxActiveSignals ?? MAX_ACTIVE_TRADES;
   const minAdxCfg = scannerStatus?.config?.minAdx ?? 18;
   const minScoreCfg = scannerStatus?.config?.minConfluenceScore ?? 62;
   const minRrCfg = scannerStatus?.config?.minRiskReward ?? 1.6;

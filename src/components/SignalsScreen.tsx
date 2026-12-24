@@ -6,6 +6,7 @@ import {
 import { ScreenType, CryptoSignal } from '../types';
 import { AcsbSignal, formatAcsbSignalExact } from '../data/scannerData';
 import { useSignalSync, formatElapsedPeriod, SyncedSignalItem } from '../context/SignalSyncContext';
+import { MAX_ACTIVE_TRADES } from '../utils/tradeOutcome';
 
 interface SignalsProps {
   signals?: CryptoSignal[];
@@ -176,7 +177,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </h1>
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
-          <p className="text-xs text-[#94A3B8]">Strict ≥85% (1H/4H MTF) • Max 10 Active Setups</p>
+          <p className="text-xs text-[#94A3B8]">Strict ≥85% (1H/4H MTF) • Max {MAX_ACTIVE_TRADES} Active Setups</p>
         </div>
         <button
           onClick={() => setCurrentScreen('portfolio')}
@@ -184,7 +185,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
           title="View all auto-synced signals in Real-Time Portfolio"
         >
           <Radio className="w-3.5 h-3.5 animate-pulse" />
-          <span>{syncedSignals.length} Synced</span>
+          <span>{activeSyncedSignals.length}/{MAX_ACTIVE_TRADES} Active</span>
         </button>
       </div>
 
@@ -310,7 +311,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
               <span>● Source: Supabase signals_history</span>
-              <span className="text-emerald-400">Rule: ≥85% (Max 10 Active)</span>
+              <span className="text-emerald-400">Rule: ≥85% (Max {MAX_ACTIVE_TRADES} Active)</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Institutional Filter:</span>
@@ -605,7 +606,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                       <span className="text-white font-bold">{sig.positionSize}</span>
                     </div>
                     <div className="text-slate-300 flex items-center justify-between">
-                      <span>🎯 Risk / Reward (TP3) :</span>
+                      <span>🎯 Risk / Reward (Net 10% Exit) :</span>
                       <span className="text-emerald-400 font-bold">{sig.riskReward}</span>
                     </div>
                   </div>

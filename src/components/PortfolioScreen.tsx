@@ -1014,7 +1014,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           }`}
         >
           <TrendingUp className="w-3 h-3 shrink-0" />
-          <span>10%+ ROI ({isTodayFilter ? todayWin10Signals.length : roi10Signals.length})</span>
+          <span>+10% Net ({isTodayFilter ? todayWin10Signals.length : roi10Signals.length})</span>
         </button>
         <button
           type="button"
@@ -1206,7 +1206,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       sig.outcome.isTenPercentWin) && (
                       <>
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold font-mono whitespace-nowrap">
-                          10% Locked ✅
+                          +10% NET PROFIT ✅
                         </span>
                         {(sig.slAfter10 ||
                           sig.stoppedOut ||
@@ -1271,14 +1271,20 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                           if (sLabel.includes('SL HIT') || sig.outcome.isStrictLoss || sig.stoppedOut) {
                             return 'Trade Closed (SL)';
                           }
+                          if (
+                            (sLabel === 'CLOSED' || sig.isClosedHistory) &&
+                            (sig.summaryBucket === 'ROI_10_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin)
+                          ) {
+                            return 'Closed (+10% Net)';
+                          }
+                          if (sig.summaryBucket === 'ROI_10_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin) {
+                            return '+10% Net Profit';
+                          }
                           if (sLabel.includes('TP2') || sig.highestTpHit === 2) {
                             return 'TP2 Hit';
                           }
                           if (sLabel.includes('TP1') || sig.highestTpHit === 1) {
                             return 'TP1 Hit';
-                          }
-                          if (sig.outcome.isTenPercentWin) {
-                            return `${sig.outcome.bestTpHit?.label || 'TP'} Hit`;
                           }
                           if (sig.outcome.isBreakevenSmall) {
                             return 'Trade Closed (BE)';
