@@ -2912,7 +2912,7 @@ $${live.fmt(tp3Price)}
     });
   }
 
-  app.listen(Number(PORT), '0.0.0.0', () => {
+  const httpServer = app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`ACSB Signal Bot Server running on port ${PORT}`);
     void seedPermanentLogsFromState().then((res) => {
       console.log(
@@ -2926,7 +2926,26 @@ $${live.fmt(tp3Price)}
     }
   });
 
-  // Graceful shutdown placeholder (Python bridges retired)
+  let shuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    const forceExit = setTimeout(() => process.exit(0), 8_500);
+    forceExit.unref();
+    const finalizeScanner = isEmbeddedScannerEnabled()
+      ? acsbScannerService.shutdown(signal).catch(() => {})
+      : Promise.resolve();
+    void finalizeScanner.finally(() => {
+      httpServer.close(() => {
+        clearTimeout(forceExit);
+        process.exit(0);
+      });
+    });
+  };
+
+  process.on('SIGINT', () => handleShutdown('SIGINT'));
+  process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 }
 
 startServer();

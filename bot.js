@@ -103,7 +103,11 @@ const CONFIGURED_USDT_PAIRS = [
 
 const STRICT_SCORE_THRESHOLD = 85;
 const MIN_CONFLUENCE_CONDITIONS = 4;
-const MAX_ACTIVE_SIGNALS = Math.max(1, Math.min(50, Number(process.env.MAX_ACTIVE_TRADES || process.env.MAX_ACTIVE_SIGNALS || 50)));
+const rawMaxActiveEnv = String(process.env.MAX_ACTIVE_TRADES || process.env.MAX_ACTIVE_SIGNALS || '').trim().toUpperCase();
+const MAX_ACTIVE_SIGNALS =
+  !rawMaxActiveEnv || rawMaxActiveEnv === '0' || rawMaxActiveEnv === 'UNLIMITED'
+    ? 0
+    : Math.max(1, Number(rawMaxActiveEnv) || 0);
 const DEFAULT_LEVERAGE = Math.min(5, Math.max(1, Number(process.env.MAX_LEVERAGE || 5)));
 const DEFAULT_MARGIN_USD = 50.0;
 const MAX_CLOSED_HISTORY = 100;
@@ -1485,15 +1489,16 @@ async function runBot() {
   // 1. Evaluate active signals for TP1-TP8 and Stop Loss hits
   const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, fcmContext, startedAt);
 
-  // Enforce simultaneous cap (8-10 top setups max) and prune legacy <85% un-hit signals
   state.activeSignals = state.activeSignals
     .filter((s) => (s.score || 0) >= STRICT_SCORE_THRESHOLD || (s.highestTpHit || 0) > 0)
     .sort((a, b) => {
       const scoreDiff = (b.score || 0) - (a.score || 0);
       if (scoreDiff !== 0) return scoreDiff;
       return (b.createdAtMs || 0) - (a.createdAtMs || 0);
-    })
-    .slice(0, MAX_ACTIVE_SIGNALS);
+    });
+  if (MAX_ACTIVE_SIGNALS > 0) {
+    state.activeSignals = state.activeSignals.slice(0, MAX_ACTIVE_SIGNALS);
+  }
 
   // 2. Scan configured pairs strictly across 1H and 4H timeframes (zero noisy 1m/5m/15m generation)
   const activeSymbols = new Set(state.activeSignals.map((s) => s.symbol));
@@ -1585,7 +1590,9 @@ async function runBot() {
     return b.volumeRatio - a.volumeRatio;
   });
 
-  const remainingSlots = Math.max(0, MAX_ACTIVE_SIGNALS - state.activeSignals.length);
+  const remainingSlots = MAX_ACTIVE_SIGNALS > 0
+    ? Math.max(0, MAX_ACTIVE_SIGNALS - state.activeSignals.length)
+    : verifiedSetups.length;
   const selectedSetups = verifiedSetups.slice(0, remainingSlots);
 
   for (const analysis of selectedSetups) {
@@ -1656,7 +1663,7 @@ async function runBot() {
 
   if (newSignalsCount === 0) {
     console.log(
-      remainingSlots === 0
+      MAX_ACTIVE_SIGNALS > 0 && remainingSlots === 0
         ? `Active signal cap reached (${state.activeSignals.length}/${MAX_ACTIVE_SIGNALS}) — no new signals added`
         : 'No 85%+ 1H/4H institutional setups found in this scan'
     );

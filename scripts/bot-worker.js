@@ -83,7 +83,12 @@ const DEFAULT_LEVERAGE = 5;
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const STOP_LOSS_NET_ROI_PCT = 5.0;
 const DEFAULT_MARGIN_USD = 50.0;
-const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
+const rawMaxActiveEnv = String(process.env.MAX_ACTIVE_TRADES || '').trim().toUpperCase();
+const MAX_ACTIVE_TRADES =
+  !rawMaxActiveEnv || rawMaxActiveEnv === '0' || rawMaxActiveEnv === 'UNLIMITED'
+    ? 0
+    : Math.max(1, Number(rawMaxActiveEnv) || 0);
+const MAX_ACTIVE_LABEL = MAX_ACTIVE_TRADES > 0 ? String(MAX_ACTIVE_TRADES) : 'Unlimited';
 const MAX_CLOSED_HISTORY = 100;
 const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
 const COOLDOWN_AFTER_CLOSE_MS = 60 * 60 * 1000; // 60 minutes before re-signaling same symbol+timeframe+direction
@@ -1223,7 +1228,7 @@ async function runWorker() {
   // 1. Check all existing active signals for SL, +10% Net ROI immediate close, or TP hits
   const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt, supabase);
   console.log(
-    `[ACSB Worker] Active signals monitored: ${state.activeSignals.length}/${MAX_ACTIVE_TRADES} | TP/10% hits: ${monitorStats.tpHitsCount} | SL hits: ${monitorStats.slHitsCount} | Closed: ${monitorStats.closedCount}`
+    `[ACSB Worker] Active signals monitored: ${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | TP/10% hits: ${monitorStats.tpHitsCount} | SL hits: ${monitorStats.slHitsCount} | Closed: ${monitorStats.closedCount}`
   );
 
   // 2. Scan pairs for new high-probability setups (>= 80%)
@@ -1363,7 +1368,7 @@ async function runWorker() {
         rejectCounts.Dedup += 1;
         continue;
       }
-      if (state.activeSignals.length >= MAX_ACTIVE_TRADES) {
+      if (MAX_ACTIVE_TRADES > 0 && state.activeSignals.length >= MAX_ACTIVE_TRADES) {
         rejectCounts.Cap += 1;
         continue;
       }

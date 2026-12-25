@@ -12,7 +12,7 @@
  *   - Symmetric BTC Dump/Pump Guard comparing a COMPLETED BTC bar's volume vs prior 20 completed bars.
  *   - Strict Risk Core: 5x max leverage, +10.0% Net ROI TP (ROI_10_PLUS), -5.0% Net ROI SL (SL_5_NET),
  *     zero Breakeven SL moves.
- *   - Capacity: MAX_ACTIVE_TRADES = 50 (configurable via env), no SL cooldown or circuit breaker.
+ *   - Capacity: Unlimited simultaneous active trades (default MAX_ACTIVE_TRADES=0), no SL cooldown or circuit breaker.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -84,13 +84,22 @@ const MIN_ATR14_PCT_FOR_5X = 0.15;
 const MAX_ATR14_PCT_FOR_5X = 0.90; // Matches -5% Net SL room (~0.90% spot at 5x) without over-filtering Dual SuperTrend trends
 const MAX_ABS_FUNDING_RATE_PCT = 0.04; // Block crowded perp funding (>= +0.04% LONG / <= -0.04% SHORT)
 
-// Active Capacity & Dedup (env-configurable)
-const MAX_ACTIVE_TRADES = Math.max(1, Number(process.env.MAX_ACTIVE_TRADES || 50));
+// Active Capacity & Dedup (0 / 'UNLIMITED' = Unlimited simultaneous active trades)
+const rawMaxActiveEnv = String(process.env.MAX_ACTIVE_TRADES || '').trim().toUpperCase();
+const MAX_ACTIVE_TRADES =
+  !rawMaxActiveEnv || rawMaxActiveEnv === '0' || rawMaxActiveEnv === 'UNLIMITED'
+    ? 0
+    : Math.max(1, Number(rawMaxActiveEnv) || 0);
+const MAX_ACTIVE_LABEL = MAX_ACTIVE_TRADES > 0 ? String(MAX_ACTIVE_TRADES) : 'Unlimited';
 const SIGNAL_COOLDOWN_MINUTES = Math.max(1, Number(process.env.SIGNAL_COOLDOWN_MINUTES || 60));
 const SIGNAL_COOLDOWN_MS = SIGNAL_COOLDOWN_MINUTES * 60 * 1000;
 
 const LOOP_INTERVAL_MS = 15_000;
 const MAX_RUNTIME_MS = Math.max(60_000, Number(process.env.MAX_RUNTIME_MS || 5 * 60 * 60 * 1000));
+const SHUTDOWN_GAP_MS = Math.max(0, Number(process.env.SHUTDOWN_GAP_MS ?? 15_000));
+const HEARTBEAT_INTERVAL_HOURS = Math.max(0.05, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 5));
+const HEARTBEAT_INTERVAL_MS = Math.max(60_000, Math.round(HEARTBEAT_INTERVAL_HOURS * 3_600_000));
+const RESPECT_NEXT_CRON = String(process.env.RESPECT_NEXT_CRON || '').trim().toLowerCase() === 'true';
 const SCAN_BATCH_SIZE = Math.max(1, Math.min(8, Number(process.env.SCAN_BATCH_SIZE || 4)));
 const SCAN_BATCH_DELAY_MS = Math.max(100, Number(process.env.SCAN_BATCH_DELAY_MS || 300));
 const MAX_CLOSED_HISTORY = 150;
@@ -215,8 +224,64 @@ function getSignalCooldownKey(symbol, timeframe, direction) {
   return `${String(symbol || '').toUpperCase().trim()}_${String(timeframe || '15m').toLowerCase().trim()}_${String(direction || '').toUpperCase().trim()}`;
 }
 
+let shutdownRequested = false;
+let shutdownReason = '';
+const sleepWaiters = new Set();
+
 function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  if (shutdownRequested || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const entry = { timer: null, done: null };
+    const done = () => {
+      if (entry.timer) clearTimeout(entry.timer);
+      sleepWaiters.delete(entry);
+      resolve();
+    };
+    entry.done = done;
+    entry.timer = setTimeout(done, ms);
+    sleepWaiters.add(entry);
+  });
+}
+
+function wakeAllSleeps() {
+  for (const entry of Array.from(sleepWaiters)) {
+    entry.done();
+  }
+}
+
+function formatDurationMs(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function escapeHtmlText(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getNextScheduledCronMs(fromMs) {
+  const d = new Date(fromMs);
+  const year = d.getUTCFullYear();
+  const month = d.getUTCMonth();
+  const day = d.getUTCDate();
+  const hour = d.getUTCHours();
+  const nextSlotHour = Math.floor(hour / 5) * 5 + 5;
+  const candidate = nextSlotHour >= 24
+    ? Date.UTC(year, month, day + 1, 0, 0, 0, 0)
+    : Date.UTC(year, month, day, nextSlotHour, 0, 0, 0);
+  if (candidate - fromMs < 10 * 60_000) {
+    return getNextScheduledCronMs(candidate + 60_000);
+  }
+  return candidate;
 }
 
 // ---------------------------------------------------------------------------
@@ -1080,17 +1145,143 @@ async function sendTelegramMessage(token, chatId, htmlText, options = {}) {
     body.reply_to_message_id = Math.floor(Number(options.reply_to_message_id));
     body.allow_sending_without_reply = true;
   }
-  const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!data.ok) {
-    console.error(`[Telegram] API error: ${data.description || res.statusText}`);
-    return { ok: false, error: data.description || res.statusText };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(3_000, Number(options.timeoutMs || 8_000)));
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      console.error(`[Telegram] API error: ${data.description || res.statusText}`);
+      return { ok: false, error: data.description || res.statusText };
+    }
+    return { ok: true, messageId: data.result?.message_id ?? null };
+  } catch (err) {
+    const msg = err?.name === 'AbortError' ? 'Telegram request timeout' : (err?.message || String(err));
+    console.error(`[Telegram] Request failed: ${msg}`);
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timer);
   }
-  return { ok: true, messageId: data.result?.message_id ?? null };
+}
+
+const workerMetrics = {
+  startedAtMs: Date.now(),
+  totalPairsScanned: 0,
+  totalSignalsGenerated: 0,
+  errorCount: 0,
+  lastHeartbeatAtMs: Date.now(),
+  lastState: null,
+  finalHeartbeatSent: false,
+  finalHeartbeatPromise: null
+};
+
+function computeWorkerForwardStats(state) {
+  const closed = Array.isArray(state?.closedSignals) ? state.closedSignals : [];
+  let wins = 0;
+  let losses = 0;
+  let grossWin = 0;
+  let grossLoss = 0;
+
+  for (const sig of closed) {
+    const isWin =
+      sig?.closedByNetRoi10 === true ||
+      sig?.hit_10_pct_roi === true ||
+      sig?.summary_bucket === 'ROI_10_PLUS';
+    const isLoss =
+      !isWin &&
+      (sig?.closedBySl5Net === true ||
+        sig?.stoppedOut === true ||
+        sig?.sl_hit_before_10 === true ||
+        sig?.summary_bucket === 'SL_5_NET');
+    const netVal = Number(sig?.net_roi_pct ?? sig?.roi_pct);
+    if (isWin) {
+      wins += 1;
+      grossWin += Number.isFinite(netVal) && netVal > 0 ? netVal : 10.0;
+    } else if (isLoss) {
+      losses += 1;
+      grossLoss += Number.isFinite(netVal) && netVal < 0 ? Math.abs(netVal) : 5.0;
+    }
+  }
+
+  const decided = wins + losses;
+  const winRatePct = decided > 0 ? (wins / decided) * 100 : 0;
+  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? grossWin : 0;
+  return { wins, losses, winRatePct, profitFactor };
+}
+
+function buildHeartbeatHtml(state, options = {}) {
+  const now = Date.now();
+  const activeCount = Array.isArray(state?.activeSignals) ? state.activeSignals.length : 0;
+  const perf = computeWorkerForwardStats(state);
+  const intervalHours = Math.max(1, Math.round(HEARTBEAT_INTERVAL_HOURS));
+  const reportTag = options.shutdownReason
+    ? `${intervalHours}H Report · Final Shutdown (${escapeHtmlText(options.shutdownReason)})`
+    : `${intervalHours}H Report`;
+
+  return [
+    `💓 <b>ACSB Classic Scanner Heartbeat (${reportTag})</b>`,
+    `• <b>Uptime:</b> ${formatDurationMs(now - workerMetrics.startedAtMs)}`,
+    `• <b>Pairs Scanned (Total / Universe):</b> ${workerMetrics.totalPairsScanned.toLocaleString()} / ${TOP_USDT_PAIRS.length}`,
+    `• <b>Signals Generated:</b> ${workerMetrics.totalSignalsGenerated}`,
+    `• <b>Active Trades / Cap:</b> ${activeCount} / ${MAX_ACTIVE_LABEL}`,
+    `• <b>Active Cooldowns:</b> 0 pairs`,
+    `• <b>Error Count:</b> ${workerMetrics.errorCount}`,
+    `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`,
+    `• <b>Risk Core:</b> ${DEFAULT_LEVERAGE}x · +10.0% Net TP / -5.0% Net SL`
+  ].join('\n');
+}
+
+async function maybeSendHeartbeat(botToken, chatId, state, options = {}) {
+  const force = Boolean(options.force);
+  const reason = String(options.shutdownReason || '').trim();
+  const now = Date.now();
+
+  if (!force && now - workerMetrics.lastHeartbeatAtMs < HEARTBEAT_INTERVAL_MS) {
+    return false;
+  }
+
+  const effectiveState = state || workerMetrics.lastState || (await loadState().catch(() => null));
+  const html = buildHeartbeatHtml(effectiveState, { shutdownReason: reason });
+  const res = await sendTelegramMessage(botToken, chatId, html, { timeoutMs: 8_000 });
+  if (res.ok) {
+    workerMetrics.lastHeartbeatAtMs = now;
+    if (effectiveState && typeof effectiveState === 'object') {
+      effectiveState.lastHeartbeatAt = new Date(now).toISOString();
+    }
+    console.log(
+      `[Classic Worker] Heartbeat sent (${reason ? `final:${reason}` : `${Math.round(HEARTBEAT_INTERVAL_HOURS)}H`})`
+    );
+  } else {
+    console.warn(`[Classic Worker] Heartbeat skipped/failed: ${res.error || 'no Telegram credentials'}`);
+  }
+  return Boolean(res.ok);
+}
+
+async function sendFinalHeartbeatOnce(botToken, chatId, reason) {
+  if (workerMetrics.finalHeartbeatPromise) {
+    return workerMetrics.finalHeartbeatPromise;
+  }
+  workerMetrics.finalHeartbeatSent = true;
+  workerMetrics.finalHeartbeatPromise = (async () => {
+    try {
+      const latestState = workerMetrics.lastState || (await loadState().catch(() => null));
+      await maybeSendHeartbeat(botToken, chatId, latestState, {
+        force: true,
+        shutdownReason: reason || 'SHUTDOWN'
+      });
+      if (latestState && typeof latestState === 'object') {
+        await saveState(latestState).catch(() => {});
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] Final heartbeat error: ${err?.message || err}`);
+    }
+  })();
+  return workerMetrics.finalHeartbeatPromise;
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,7 +1512,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
   const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt, supabase);
 
   console.log(
-    `[Classic Worker] Active=${state.activeSignals.length}/${MAX_ACTIVE_TRADES} | TP10=${monitorStats.tpHitsCount} SL=${monitorStats.slHitsCount}`
+    `[Classic Worker] Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | TP10=${monitorStats.tpHitsCount} SL=${monitorStats.slHitsCount}`
   );
 
   let scannedCount = 0;
@@ -1364,6 +1555,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
 
     // Scan in small batches
     for (let i = 0; i < TOP_USDT_PAIRS.length; i += SCAN_BATCH_SIZE) {
+      if (shutdownRequested) break;
       const batch = TOP_USDT_PAIRS.slice(i, i + SCAN_BATCH_SIZE);
       const results = await Promise.all(
         batch.map(async (symbol) => {
@@ -1454,12 +1646,12 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
 
-        // Gate 9: Active cap (MAX_ACTIVE_TRADES = 50) & dedup cooldown
+        // Gate 9: Dedup cooldown & optional cap (Unlimited by default when MAX_ACTIVE_TRADES === 0)
         if (activeSymbols.has(symbol)) {
           rejectCounts.Dedup++;
           continue;
         }
-        if (state.activeSignals.length >= MAX_ACTIVE_TRADES) {
+        if (MAX_ACTIVE_TRADES > 0 && state.activeSignals.length >= MAX_ACTIVE_TRADES) {
           rejectCounts.Cap++;
           continue;
         }
@@ -1527,6 +1719,10 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
     }
   }
 
+  workerMetrics.totalPairsScanned += scannedCount;
+  workerMetrics.totalSignalsGenerated += newSignalsCount;
+  workerMetrics.lastState = state;
+
   topCandidates.sort((a, b) => b.score - a.score);
   state.lastRunAt = new Date(startedAt).toISOString();
   state.lastScanSummary = {
@@ -1539,11 +1735,12 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
     slHitsThisRun: monitorStats.slHitsCount,
     topScores: topCandidates.slice(0, 5)
   };
+  await maybeSendHeartbeat(botToken, chatId, state, { force: false });
   await saveState(state);
 
   const best = topCandidates[0] ? `${topCandidates[0].symbol} ${topCandidates[0].direction} ${topCandidates[0].score}%` : 'none';
   console.log(
-    `[Classic Worker] Done in ${Date.now() - startedAt}ms | Scanned=${scannedCount} New=${newSignalsCount} Active=${state.activeSignals.length}/${MAX_ACTIVE_TRADES} | Best=${best} | Rej=${JSON.stringify(rejectCounts)}`
+    `[Classic Worker] Done in ${Date.now() - startedAt}ms | Scanned=${scannedCount} New=${newSignalsCount} Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | Best=${best} | Rej=${JSON.stringify(rejectCounts)}`
   );
 }
 
@@ -1551,28 +1748,91 @@ async function main() {
   const supabase = initSupabase();
   const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
   const chatId = normalizeTelegramChatId(process.env.TELEGRAM_CHAT_ID || '');
+  workerMetrics.startedAtMs = Date.now();
+  workerMetrics.lastHeartbeatAtMs = workerMetrics.startedAtMs;
+
   console.log(
-    `[Classic Worker] Booting CLASSIC_SCANNER | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_TRADES} | Lev=${DEFAULT_LEVERAGE}x`
+    `[Classic Worker] Booting CLASSIC_SCANNER | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
   );
 
+  let forceExitTimer = null;
+  let deadlineTimer = null;
+
+  const requestShutdown = (reason) => {
+    if (shutdownRequested) return;
+    shutdownRequested = true;
+    shutdownReason = reason;
+    console.log(`[Classic Worker] Shutdown requested (${reason}), flushing final heartbeat and exiting cleanly...`);
+    wakeAllSleeps();
+    if (!SINGLE_RUN && (reason === 'SIGINT' || reason === 'SIGTERM')) {
+      forceExitTimer = setTimeout(async () => {
+        await sendFinalHeartbeatOnce(botToken, chatId, reason);
+        process.exit(0);
+      }, 6_000);
+      forceExitTimer.unref();
+    }
+  };
+
+  process.on('SIGINT', () => requestShutdown('SIGINT'));
+  process.on('SIGTERM', () => requestShutdown('SIGTERM'));
+
   if (SINGLE_RUN) {
-    await runSingleScanCycle(supabase, botToken, chatId);
+    try {
+      await runSingleScanCycle(supabase, botToken, chatId);
+      if (shutdownRequested) {
+        await sendFinalHeartbeatOnce(botToken, chatId, shutdownReason || 'SIGINT');
+      }
+    } finally {
+      if (forceExitTimer) clearTimeout(forceExitTimer);
+    }
     return;
   }
 
-  const deadline = Date.now() + MAX_RUNTIME_MS;
-  while (Date.now() < deadline) {
-    try {
-      await runSingleScanCycle(supabase, botToken, chatId);
-    } catch (err) {
-      console.error(`[Classic Worker] Cycle error: ${err?.message || err}`);
+  const rawJobStart = Number(process.env.JOB_STARTED_AT_MS || 0);
+  const anchorStartMs = Number.isFinite(rawJobStart) && rawJobStart > 0 ? rawJobStart : workerMetrics.startedAtMs;
+  const runtimeDeadline = anchorStartMs + Math.max(5_000, MAX_RUNTIME_MS - SHUTDOWN_GAP_MS);
+  const cronDeadline = RESPECT_NEXT_CRON
+    ? Math.max(anchorStartMs + 5_000, getNextScheduledCronMs(anchorStartMs) - SHUTDOWN_GAP_MS)
+    : runtimeDeadline;
+  const deadline = Math.min(runtimeDeadline, cronDeadline);
+  const remainingUntilDeadline = Math.max(1_000, deadline - Date.now());
+
+  console.log(
+    `[Classic Worker] Run window: ${(remainingUntilDeadline / 60_000).toFixed(1)}m until ${new Date(deadline).toISOString()} (${Math.round(SHUTDOWN_GAP_MS / 1000)}s pre-cron gap)`
+  );
+
+  deadlineTimer = setTimeout(() => {
+    requestShutdown('WORKFLOW_END_15S_GAP');
+  }, remainingUntilDeadline);
+  deadlineTimer.unref();
+
+  try {
+    while (!shutdownRequested && Date.now() < deadline) {
+      try {
+        await runSingleScanCycle(supabase, botToken, chatId);
+      } catch (err) {
+        workerMetrics.errorCount += 1;
+        console.error(`[Classic Worker] Cycle error: ${err?.message || err}`);
+      }
+      if (shutdownRequested || Date.now() + LOOP_INTERVAL_MS >= deadline) {
+        if (!shutdownReason) shutdownReason = 'WORKFLOW_END_15S_GAP';
+        break;
+      }
+      await sleep(LOOP_INTERVAL_MS);
     }
-    if (Date.now() + LOOP_INTERVAL_MS >= deadline) break;
-    await sleep(LOOP_INTERVAL_MS);
+
+    await sendFinalHeartbeatOnce(botToken, chatId, shutdownReason || 'WORKFLOW_END_15S_GAP');
+  } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+    if (forceExitTimer) clearTimeout(forceExitTimer);
   }
 }
 
-main().catch((err) => {
-  console.error('[Classic Worker] Fatal:', err);
-  process.exitCode = 1;
-});
+main()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error('[Classic Worker] Fatal:', err);
+    process.exit(1);
+  });

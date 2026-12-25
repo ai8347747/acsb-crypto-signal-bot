@@ -53,6 +53,9 @@ function getScannerSupabase(): SupabaseClient | null {
   return cachedScannerSupabase;
 }
 
+const DEFAULT_TRADE_LEVERAGE = 5;
+const STRATEGY_CONFIG_VERSION = 2;
+const STOP_LOSS_NET_ROI_PCT = 5.0;
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.json');
 const SIGNALS_STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'signals-state.json');
@@ -62,7 +65,7 @@ const MIN_DISCOVERY_VOLUME_USD = 15_000_000;
 const MAX_DISCOVERY_PAIRS = 70;
 const BATCH_CONCURRENCY = 5;
 const BATCH_DELAY_MS = 120;
-const DEFAULT_PYTHON_FASTAPI_URL = 'https://acsb-crypto-signal-bot.onrender.com';
+const MAX_ABS_FUNDING_RATE_PCT = 0.04;
 
 export type ForwardTradeStatus = 'ACTIVE' | 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT';
 
@@ -98,6 +101,7 @@ export interface ForwardTestTrade {
   lowestPrice: number;
   lastPrice: number;
   feePct: number;
+  leverage?: number;
   grossPnlPct: number;
   netPnlPct: number;
   netPnlUsd: number;
@@ -211,7 +215,7 @@ export interface ScanFunnelDiagnostics {
     error: string | null;
   };
   quantEngine: {
-    mode: 'PYTHON_HYBRID_WITH_TS_BACKUP';
+    mode: string;
     pythonUrl: string;
     lastPythonOk: boolean;
     lastPythonError: string | null;
@@ -239,6 +243,7 @@ export interface StrategyPillarPerformanceRow {
 }
 
 export interface PersistedScannerOverrides {
+  configVersion?: number;
   scanSymbolsMode?: 'ALL' | 'CUSTOM';
   customSymbols?: string[];
   entryTimeframe?: EntryTimeframe;
@@ -291,12 +296,16 @@ export function isEmbeddedScannerEnabled(): boolean {
   return parseBoolEnv(process.env.ENABLE_EMBEDDED_SCANNER, true);
 }
 
-function resolvePythonUrl(): string {
-  const raw = (process.env.PYTHON_FASTAPI_URL || '').trim();
-  if (!raw || raw.includes('[') || raw.includes(']') || raw.includes('PYTHON_FASTAPI_URL=')) {
-    return DEFAULT_PYTHON_FASTAPI_URL;
-  }
-  return raw.replace(/\/+$/, '');
+function getEffectiveTradeLeverage(trade: Pick<ForwardTestTrade, 'leverage'>): number {
+  const raw = Number(trade.leverage || DEFAULT_TRADE_LEVERAGE);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(DEFAULT_TRADE_LEVERAGE, raw) : DEFAULT_TRADE_LEVERAGE;
+}
+
+function getTradeRoundTripFeeRoiPct(trade: Pick<ForwardTestTrade, 'feePct' | 'leverage'>, configFeePct = 0.1): number {
+  const lev = getEffectiveTradeLeverage(trade);
+  const rawFee = Number(trade.feePct);
+  if (Number.isFinite(rawFee) && rawFee >= 0.4) return rawFee;
+  return Number((configFeePct * lev).toFixed(4));
 }
 
 function formatPrice(p: number): string {
@@ -340,28 +349,17 @@ function pctMove(direction: SignalDirection, entry: number, exitPrice: number): 
 }
 
 function computeForwardTradeGrossPct(trade: ForwardTestTrade, currentPrice: number): number {
-  let realized = 0;
-  let remainingWeight = 1.0;
-
+  const lev = getEffectiveTradeLeverage(trade);
   if (trade.tp1Hit) {
-    realized += pctMove(trade.direction, trade.entryPrice, trade.tp1) * 0.33;
-    remainingWeight -= 0.33;
+    return Number((pctMove(trade.direction, trade.entryPrice, trade.tp1) * lev).toFixed(4));
   }
-  if (trade.tp2Hit) {
-    realized += pctMove(trade.direction, trade.entryPrice, trade.tp2) * 0.33;
-    remainingWeight -= 0.33;
+  if (trade.slHit) {
+    return Number((pctMove(trade.direction, trade.entryPrice, trade.stopLoss) * lev).toFixed(4));
   }
-  if (trade.tp3Hit) {
-    realized += pctMove(trade.direction, trade.entryPrice, trade.tp3) * 0.34;
-    remainingWeight = 0;
-  } else if (trade.slHit) {
-    realized += pctMove(trade.direction, trade.entryPrice, trade.stopLoss) * remainingWeight;
-    remainingWeight = 0;
-  } else if (remainingWeight > 0 && currentPrice > 0) {
-    realized += pctMove(trade.direction, trade.entryPrice, currentPrice) * remainingWeight;
+  if (currentPrice > 0) {
+    return Number((pctMove(trade.direction, trade.entryPrice, currentPrice) * lev).toFixed(4));
   }
-
-  return Number(realized.toFixed(4));
+  return 0;
 }
 
 export class AcsbScannerService {
@@ -392,6 +390,8 @@ export class AcsbScannerService {
   private telegramRetryAfterUntilMs = 0;
   private telegramThrottleLoggedAtMs = 0;
   private readonly minTelegramIntervalMs = 3100;
+  private shutdownPromise: Promise<void> | null = null;
+  private finalHeartbeatSent = false;
 
   constructor() {
     const rawSymbols = (process.env.SCAN_SYMBOLS || '').trim();
@@ -407,8 +407,8 @@ export class AcsbScannerService {
     const tfRaw = (process.env.ENTRY_TIMEFRAME || '15m').trim();
     const entryTimeframe: EntryTimeframe = tfRaw === '5m' ? '5m' : '15m';
 
-    const htfRaw = (process.env.HTF_ALIGNMENT_MODE || 'SOFT').trim().toUpperCase();
-    const htfAlignmentMode: HtfAlignmentMode = htfRaw === 'STRICT' ? 'STRICT' : 'SOFT';
+    const htfRaw = (process.env.HTF_ALIGNMENT_MODE || 'STRICT').trim().toUpperCase();
+    const htfAlignmentMode: HtfAlignmentMode = htfRaw === 'SOFT' ? 'SOFT' : 'STRICT';
 
     this.config = {
       scanSymbolsMode: isAllMode ? 'ALL' : 'CUSTOM',
@@ -416,14 +416,14 @@ export class AcsbScannerService {
       entryTimeframe,
       scanIntervalMs: Math.max(15_000, Number(process.env.SCAN_INTERVAL_MS || 60_000)),
       priceMonitorIntervalMs: Math.max(5_000, Number(process.env.PRICE_MONITOR_INTERVAL_MS || 15_000)),
-      coinCooldownMs: Math.max(60_000, Number(process.env.COIN_COOLDOWN_HOURS || 3) * 3_600_000),
-      maxActiveSignals: Math.max(1, Math.min(50, Number(process.env.MAX_ACTIVE_SIGNALS || process.env.MAX_ACTIVE_TRADES || 50))),
-      minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 62))),
-      minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 1.6))),
-      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 18))),
-      volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 1.15))),
+      coinCooldownMs: 0, // Zero SL cooldown; 60m same-direction dedup only
+      maxActiveSignals: 0, // 0 = Unlimited simultaneous active trades
+      minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 80))),
+      minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 2.0))),
+      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 25))),
+      volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 1.1))),
       htfAlignmentMode,
-      heartbeatIntervalMs: Math.max(300_000, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 6) * 3_600_000),
+      heartbeatIntervalMs: Math.max(300_000, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 5) * 3_600_000),
       roundTripFeePct: Math.max(0, Math.min(1, Number(process.env.ROUND_TRIP_FEE_PCT || 0.1)))
     };
 
@@ -467,8 +467,8 @@ export class AcsbScannerService {
         error: null
       },
       quantEngine: {
-        mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
-        pythonUrl: resolvePythonUrl(),
+        mode: 'CLASSIC_SCANNER_CORE',
+        pythonUrl: '',
         lastPythonOk: false,
         lastPythonError: null,
         lastLatencyMs: null
@@ -537,7 +537,9 @@ export class AcsbScannerService {
   }
 
   private applyPersistedConfigOverrides(saved?: PersistedScannerOverrides): void {
-    if (!saved) return;
+    if (!saved || (saved.configVersion || 1) < STRATEGY_CONFIG_VERSION) {
+      return;
+    }
     if (saved.scanSymbolsMode === 'ALL' || saved.scanSymbolsMode === 'CUSTOM') {
       this.config.scanSymbolsMode = saved.scanSymbolsMode;
     }
@@ -557,10 +559,11 @@ export class AcsbScannerService {
       this.config.scanIntervalMs = Math.max(15_000, Math.min(3_600_000, Number(saved.scanIntervalMs)));
     }
     if (Number.isFinite(saved.coinCooldownHours)) {
-      this.config.coinCooldownMs = Math.max(60_000, Math.min(48 * 3_600_000, Number(saved.coinCooldownHours) * 3_600_000));
+      this.config.coinCooldownMs = Math.max(0, Math.min(48 * 3_600_000, Number(saved.coinCooldownHours) * 3_600_000));
     }
     if (Number.isFinite(saved.maxActiveSignals)) {
-      this.config.maxActiveSignals = Math.max(1, Math.min(50, Math.round(Number(saved.maxActiveSignals))));
+      const cap = Math.round(Number(saved.maxActiveSignals));
+      this.config.maxActiveSignals = cap <= 0 ? 0 : cap;
     }
     if (Number.isFinite(saved.minConfluenceScore)) {
       this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(saved.minConfluenceScore))));
@@ -659,15 +662,58 @@ export class AcsbScannerService {
     if (loaded) {
       const base = this.createEmptyState();
       this.applyPersistedConfigOverrides(loaded.savedConfig);
-      const loadedStats: Partial<ForwardTestPersistedState['stats']> = loaded.stats || {};
+      const isUpgradingFromLegacy = !loaded.savedConfig || (loaded.savedConfig.configVersion || 1) < STRATEGY_CONFIG_VERSION;
+      const loadedActive: ForwardTestTrade[] = Array.isArray(loaded.activeTrades) ? loaded.activeTrades : [];
+      const stillActiveMigrated: ForwardTestTrade[] = [];
+      const migratedClosed: ForwardTestTrade[] = [];
+      const migrationNow = Date.now();
+      for (const t of loadedActive) {
+        if (t.tp1Hit) {
+          t.closedAt = t.closedAt || t.tp1HitAt || migrationNow;
+          t.updatedAt = migrationNow;
+          t.status = 'TP1_HIT';
+          t.grossPnlPct = computeForwardTradeGrossPct(t, t.tp1);
+          const feeRoi = getTradeRoundTripFeeRoiPct(t, this.config.roundTripFeePct);
+          t.netPnlPct = Number((t.grossPnlPct - feeRoi).toFixed(4));
+          t.netPnlUsd = Number(((PAPER_NOTIONAL_USD * t.netPnlPct) / 100).toFixed(2));
+          migratedClosed.push(t);
+        } else {
+          stillActiveMigrated.push(t);
+        }
+      }
+
+      const loadedStats = (loaded.stats || {}) as Partial<ForwardTestPersistedState['stats']>;
       const isLegacyAllError =
-        loadedStats.lastErrorMessage === 'Failed to fetch live prices from all exchange mirrors';
+        loaded.latestDiagnostics?.rejectedAdx === 0 &&
+        loaded.latestDiagnostics?.totalPairsLoaded === 0 &&
+        Number(loadedStats.errorCount || 0) > 0;
+
       this.state = {
-        activeTrades: Array.isArray(loaded.activeTrades) ? loaded.activeTrades : [],
-        closedTrades: Array.isArray(loaded.closedTrades) ? loaded.closedTrades : [],
-        cooldowns: loaded.cooldowns && typeof loaded.cooldowns === 'object' ? loaded.cooldowns : {},
+        activeTrades: stillActiveMigrated,
+        closedTrades: [
+          ...migratedClosed,
+          ...(Array.isArray(loaded.closedTrades) ? loaded.closedTrades : [])
+        ],
+        cooldowns: isUpgradingFromLegacy
+          ? {}
+          : loaded.cooldowns && typeof loaded.cooldowns === 'object'
+          ? loaded.cooldowns
+          : {},
         latestVerdicts: loaded.latestVerdicts && typeof loaded.latestVerdicts === 'object' ? loaded.latestVerdicts : {},
-        savedConfig: loaded.savedConfig,
+        savedConfig: {
+          configVersion: STRATEGY_CONFIG_VERSION,
+          scanSymbolsMode: this.config.scanSymbolsMode,
+          customSymbols: this.config.scanSymbolsMode === 'CUSTOM' ? this.config.symbols : undefined,
+          entryTimeframe: this.config.entryTimeframe,
+          scanIntervalMs: this.config.scanIntervalMs,
+          coinCooldownHours: Number((this.config.coinCooldownMs / 3_600_000).toFixed(2)),
+          maxActiveSignals: this.config.maxActiveSignals,
+          minConfluenceScore: this.config.minConfluenceScore,
+          minRiskReward: this.config.minRiskReward,
+          minAdx: this.config.minAdx,
+          volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
+          htfAlignmentMode: this.config.htfAlignmentMode
+        },
         latestDiagnostics: loaded.latestDiagnostics,
         stats: {
           ...base.stats,
@@ -683,11 +729,24 @@ export class AcsbScannerService {
         this.diagnostics = {
           ...this.createEmptyDiagnostics(),
           ...loaded.latestDiagnostics,
+          quantEngine: {
+            mode: 'CLASSIC_SCANNER_CORE',
+            pythonUrl: '',
+            lastPythonOk: false,
+            lastPythonError: null,
+            lastLatencyMs: null
+          },
           telegramStatus: {
             ...this.createEmptyDiagnostics().telegramStatus,
             ...(loaded.latestDiagnostics.telegramStatus || {})
           }
         };
+      }
+      if (migratedClosed.length > 0 || isUpgradingFromLegacy) {
+        for (const ct of migratedClosed) {
+          await this.syncTradeOutcomeToSupabase(ct);
+        }
+        await this.saveState();
       }
     }
   }
@@ -738,13 +797,14 @@ export class AcsbScannerService {
         return;
       }
 
+      const lev = getEffectiveTradeLeverage(trade);
       const signalRecord = {
         id: trade.id,
         symbol: trade.symbol,
         pair: trade.pair,
         direction: trade.direction,
-        leverageNum: 5,
-        leverageLabel: 'Cross 5x',
+        leverageNum: lev,
+        leverageLabel: `Cross ${lev}x`,
         entryPrice: trade.entryPrice,
         entryRange: `${formatDynamicFixed(trade.entryLow)} - ${formatDynamicFixed(trade.entryHigh)}`,
         stopLossPrice: trade.stopLoss,
@@ -753,32 +813,16 @@ export class AcsbScannerService {
         targets: [
           {
             level: 1,
-            label: 'TP1',
+            label: 'TP1 (+10% Net)',
             price: trade.tp1,
             priceFormatted: formatDynamicFixed(trade.tp1),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp1) * 5).toFixed(2)),
-            hit: false
-          },
-          {
-            level: 2,
-            label: 'TP2',
-            price: trade.tp2,
-            priceFormatted: formatDynamicFixed(trade.tp2),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp2) * 5).toFixed(2)),
-            hit: false
-          },
-          {
-            level: 3,
-            label: 'TP3',
-            price: trade.tp3,
-            priceFormatted: formatDynamicFixed(trade.tp3),
-            expectedRoiPct: Number((pctMove(trade.direction, trade.entryPrice, trade.tp3) * 5).toFixed(2)),
-            hit: false
+            expectedRoiPct: 10.0,
+            hit: Boolean(trade.tp1Hit)
           }
         ],
-        margin: 100,
-        marginLabel: '$100 Margin',
-        positionSizeLabel: '$500 Notional',
+        margin: 50,
+        marginLabel: '$50 Margin',
+        positionSizeLabel: `$${(50 * lev).toFixed(0)} Notional`,
         riskReward: `1:${trade.rrRatio.toFixed(2)}`,
         score: trade.confluenceScore,
         analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
@@ -789,17 +833,17 @@ export class AcsbScannerService {
         trackingStartedAtMs: trade.openedAt,
         highestPriceSinceSignal: trade.entryPrice,
         lowestPriceSinceSignal: trade.entryPrice,
-        status: 'ACTIVE',
+        status: trade.tp1Hit ? 'CLOSED' : trade.slHit ? 'CLOSED' : 'ACTIVE',
         entryHit: true,
         entryHitAtMs: trade.openedAt,
-        highestTpHit: 0,
-        stoppedOut: false,
+        highestTpHit: trade.tp1Hit ? 1 : 0,
+        stoppedOut: Boolean(trade.slHit),
         anchoredToLive: true,
-        source: 'GITHUB_BOT',
+        source: 'CLASSIC_SCANNER_WORKER',
         telegramMessageId: trade.telegramMessageId ?? null,
         newAlertSent: Boolean(trade.newAlertSent),
         tp1AlertSent: Boolean(trade.tp1AlertSent),
-        tp2AlertSent: Boolean(trade.tp2AlertSent),
+        tp2AlertSent: false,
         slAlertSent: Boolean(trade.slAlertSent),
         entryTelegramSent: Boolean(trade.newAlertSent),
         slTelegramSent: Boolean(trade.slAlertSent)
@@ -813,50 +857,79 @@ export class AcsbScannerService {
       await appendPermanentSignal(signalRecord, 'SCANNER_SIGNAL_GENERATED');
       await appendPermanentTrade({ ...signalRecord, isClosedHistory: false }, 'SCANNER_TRADE_OPENED');
 
-      // Mirror to Supabase public.signals_history so Portfolio Today's Pending matches Telegram
-      const sb = getScannerSupabase();
-      if (sb) {
-        const direction = trade.direction === 'SHORT' ? 'SHORT' : 'LONG';
-        const row = {
-          id: String(trade.id),
-          symbol: String(trade.symbol || '').toUpperCase(),
-          timeframe: String(trade.timeframe || '15m'),
-          direction,
-          status: trade.slHit ? 'SL HIT' : trade.tp2Hit ? 'TP2 HIT' : trade.tp1Hit ? 'TP1 HIT' : 'ACTIVE',
-          date_key: getDateKeyDhaka(trade.openedAt),
-          entry_price: Number(trade.entryPrice || 0),
-          sl_price: Number(trade.stopLoss || 0),
-          tp1_price: Number(trade.tp1 || 0) || null,
-          tp2_price: Number(trade.tp2 || 0) || null,
-          tp3_price: Number(trade.tp3 || 0) || null,
-          leverage: Number(signalRecord.leverageNum || 20),
-          roi_pct: Number(trade.netPnlPct || 0),
-          mae_pct: 0,
-          mfe_pct: 0,
-          score: Number(Number(trade.confluenceScore || 0).toFixed(2)),
-          archived: Boolean(trade.closedAt || trade.slHit),
-          raw_data: {
-            pair: trade.pair,
-            entryRange: `$${trade.entryPrice}`,
-            live_price: trade.lastPrice || trade.entryPrice,
-            targets: signalRecord.targets,
-            highestTpHit: trade.tp3Hit ? 3 : trade.tp2Hit ? 2 : trade.tp1Hit ? 1 : 0,
-            sl_hit: Boolean(trade.slHit),
-            riskReward: signalRecord.riskReward,
-            telegramMessageId: trade.telegramMessageId ?? null,
-            newAlertSent: Boolean(trade.newAlertSent),
-            source: 'CLASSIC_SCANNER_WORKER'
-          },
-          created_at: new Date(trade.openedAt).toISOString(),
-          updated_at: new Date(trade.updatedAt || Date.now()).toISOString()
-        };
-        const { error } = await sb.from(TABLE_SIGNALS_HISTORY).upsert(row, { onConflict: 'id' });
-        if (error) {
-          console.warn(`[ScannerService] Supabase upsert error (${row.id}):`, error.message);
-        }
-      }
+      await this.syncTradeOutcomeToSupabase(trade);
     } catch (err: any) {
       console.warn('[ScannerService] Failed syncing signal to signals-state.json:', err?.message || err);
+    }
+  }
+
+  private async syncTradeOutcomeToSupabase(trade: ForwardTestTrade): Promise<void> {
+    const sb = getScannerSupabase();
+    if (!sb) return;
+    try {
+      const lev = getEffectiveTradeLeverage(trade);
+      const direction = trade.direction === 'SHORT' ? 'SHORT' : 'LONG';
+      const isWin10 = Boolean(trade.tp1Hit);
+      const isLossSl = Boolean(trade.slHit && !isWin10);
+      const isClosed = Boolean(trade.closedAt || isWin10 || isLossSl);
+      const summaryBucket = isWin10 ? 'ROI_10_PLUS' : isLossSl ? 'SL_5_NET' : 'PENDING';
+      const netRoi = Number(Number(trade.netPnlPct || 0).toFixed(2));
+      const row = {
+        id: String(trade.id),
+        symbol: String(trade.symbol || '').toUpperCase(),
+        timeframe: String(trade.timeframe || '15m'),
+        direction,
+        status: isClosed ? 'CLOSED' : 'ACTIVE',
+        date_key: getDateKeyDhaka(trade.openedAt),
+        entry_price: Number(trade.entryPrice || 0),
+        sl_price: Number(trade.stopLoss || 0),
+        tp1_price: Number(trade.tp1 || 0) || null,
+        tp2_price: null,
+        tp3_price: null,
+        leverage: lev,
+        roi_pct: netRoi,
+        mae_pct: 0,
+        mfe_pct: 0,
+        score: Number(Number(trade.confluenceScore || 0).toFixed(2)),
+        archived: isClosed,
+        raw_data: {
+          pair: trade.pair,
+          entryRange: `${formatDynamicFixed(trade.entryLow)} - ${formatDynamicFixed(trade.entryHigh)}`,
+          live_price: trade.lastPrice || trade.entryPrice,
+          targets: [
+            {
+              level: 1,
+              label: 'TP1 (+10% Net)',
+              price: trade.tp1,
+              priceFormatted: formatDynamicFixed(trade.tp1),
+              expectedRoiPct: 10.0,
+              hit: isWin10
+            }
+          ],
+          highestTpHit: isWin10 ? 1 : 0,
+          sl_hit: isLossSl,
+          frozen: isClosed,
+          net_roi_pct: netRoi,
+          fee_roi_pct: getTradeRoundTripFeeRoiPct(trade, this.config.roundTripFeePct),
+          hit_10_pct_roi: isWin10,
+          hit_10_pct_at: isWin10 && trade.tp1HitAt ? new Date(trade.tp1HitAt).toISOString() : null,
+          sl_hit_before_10: isLossSl,
+          summary_bucket: summaryBucket,
+          riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+          reasonBreakdown: trade.reasoning,
+          telegramMessageId: trade.telegramMessageId ?? null,
+          newAlertSent: Boolean(trade.newAlertSent),
+          source: 'CLASSIC_SCANNER_WORKER'
+        },
+        created_at: new Date(trade.openedAt).toISOString(),
+        updated_at: new Date(trade.updatedAt || Date.now()).toISOString()
+      };
+      const { error } = await sb.from(TABLE_SIGNALS_HISTORY).upsert(row, { onConflict: 'id' });
+      if (error) {
+        console.warn(`[ScannerService] Supabase upsert error (${row.id}):`, error.message);
+      }
+    } catch (err: any) {
+      console.warn('[ScannerService] Supabase outcome sync warning:', err?.message || err);
     }
   }
 
@@ -909,64 +982,6 @@ export class AcsbScannerService {
       );
     } catch (err: any) {
       console.warn('[ScannerService] Post-mortem calibration warning:', err?.message || err);
-    }
-  }
-
-  private async evaluatePythonHybridOptional(params: {
-    symbol: string;
-    timeframe: EntryTimeframe;
-    candlesPrimary: QuantCandleBar[];
-    candles1h: QuantCandleBar[];
-    candles4h: QuantCandleBar[];
-    btcPrimary: QuantCandleBar[];
-  }): Promise<void> {
-    const pyUrl = resolvePythonUrl();
-    const started = Date.now();
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4_500);
-    try {
-      const res = await fetch(`${pyUrl}/evaluate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          symbol: params.symbol,
-          timeframe: params.timeframe,
-          candles_primary: params.candlesPrimary.slice(-220),
-          candles_1h: params.candles1h.slice(-160),
-          candles_4h: params.candles4h.slice(-120),
-          btc_candles_primary: params.btcPrimary.slice(-220)
-        }),
-        signal: ctrl.signal
-      });
-      const latency = Date.now() - started;
-      if (res.ok) {
-        this.diagnostics.quantEngine = {
-          mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
-          pythonUrl: pyUrl,
-          lastPythonOk: true,
-          lastPythonError: null,
-          lastLatencyMs: latency
-        };
-      } else {
-        const txt = await res.text().catch(() => '');
-        this.diagnostics.quantEngine = {
-          mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
-          pythonUrl: pyUrl,
-          lastPythonOk: false,
-          lastPythonError: `HTTP ${res.status}${txt ? `: ${txt.slice(0, 120)}` : ''}`,
-          lastLatencyMs: latency
-        };
-      }
-    } catch (err: any) {
-      this.diagnostics.quantEngine = {
-        mode: 'PYTHON_HYBRID_WITH_TS_BACKUP',
-        pythonUrl: pyUrl,
-        lastPythonOk: false,
-        lastPythonError: err?.name === 'AbortError' ? 'Timeout (5s Cold-Start -> TS Backup Active)' : err?.message || 'Unreachable (TS Backup Active)',
-        lastLatencyMs: Date.now() - started
-      };
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -1350,25 +1365,30 @@ export class AcsbScannerService {
     }
   }
 
-  private async maybeSendHeartbeat(force = false): Promise<void> {
+  private async maybeSendHeartbeat(force = false, shutdownReason?: string): Promise<void> {
     const now = Date.now();
     const last = this.state.stats.lastHeartbeatAt || 0;
-    if (!force && last > 0 && now - last < this.config.heartbeatIntervalMs) {
+    const referenceMs = last > 0 ? last : this.startedAtMs;
+    if (!force && now - referenceMs < this.config.heartbeatIntervalMs) {
       return;
     }
 
     const perf = this.getPerformanceSummary();
     const activeCooldownCount = this.pruneAndCountCooldowns(now);
+    const capLabel = this.config.maxActiveSignals > 0 ? String(this.config.maxActiveSignals) : 'Unlimited';
+    const intervalHours = Math.max(1, Math.round(this.config.heartbeatIntervalMs / 3_600_000));
+    const reportTag = shutdownReason ? `${intervalHours}H Report · Final Shutdown (${escapeHtml(shutdownReason)})` : `${intervalHours}H Report`;
 
     const html = [
-      `💓 <b>ACSB 24/7 Scanner Heartbeat (6H Report)</b>`,
+      `💓 <b>ACSB Classic Scanner Heartbeat (${reportTag})</b>`,
       `• <b>Uptime:</b> ${formatDuration(now - this.startedAtMs)}`,
       `• <b>Pairs Scanned (Total / Universe):</b> ${this.state.stats.totalPairsScanned.toLocaleString()} / ${this.config.symbols.length}`,
       `• <b>Signals Generated:</b> ${this.state.stats.totalSignalsGenerated}`,
-      `• <b>Active Trades / Cap:</b> ${this.state.activeTrades.length} / ${this.config.maxActiveSignals}`,
+      `• <b>Active Trades / Cap:</b> ${this.state.activeTrades.length} / ${capLabel}`,
       `• <b>Active Cooldowns:</b> ${activeCooldownCount} pairs`,
       `• <b>Error Count:</b> ${this.state.stats.errorCount}`,
-      `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`
+      `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`,
+      `• <b>Risk Core:</b> 5x · +10.0% Net TP / -5.0% Net SL`
     ].join('\n');
 
     await this.sendTelegram(html, { adminOnly: false, silent: true, waitForCooldown: false });
@@ -1404,7 +1424,26 @@ export class AcsbScannerService {
       trade.updatedAt = now;
 
       const isLong = trade.direction === 'LONG';
+      const feeRoi = getTradeRoundTripFeeRoiPct(trade, this.config.roundTripFeePct);
+      const tp1Triggered = trade.tp1Hit || (isLong ? px >= trade.tp1 : px <= trade.tp1);
       const slTriggered = isLong ? px <= trade.stopLoss : px >= trade.stopLoss;
+
+      // Single Target Mode: Immediate close upon hitting +10.0% Net ROI TP1 (NO BE/TP2/TP3 runner leakage)
+      if (tp1Triggered) {
+        trade.tp1Hit = true;
+        trade.tp1HitAt = trade.tp1HitAt || now;
+        trade.status = 'TP1_HIT';
+        trade.closedAt = now;
+        trade.grossPnlPct = computeForwardTradeGrossPct(trade, trade.tp1);
+        trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
+        trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
+        newlyClosed.push(trade);
+        mutated = true;
+        await this.syncTradeOutcomeToSupabase(trade);
+        await this.emitTelegramTradeUpdate(trade, 'TP1_HIT');
+        void this.triggerPostMortemCalibrationOnClose(trade);
+        continue;
+      }
 
       if (slTriggered && !trade.slHit) {
         trade.slHit = true;
@@ -1412,48 +1451,18 @@ export class AcsbScannerService {
         trade.status = 'SL_HIT';
         trade.closedAt = now;
         trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
-        trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
+        trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
         trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
         newlyClosed.push(trade);
         mutated = true;
+        await this.syncTradeOutcomeToSupabase(trade);
         await this.emitTelegramTradeUpdate(trade, 'SL_HIT');
         void this.triggerPostMortemCalibrationOnClose(trade);
         continue;
       }
 
-      if (!trade.tp1Hit && (isLong ? px >= trade.tp1 : px <= trade.tp1)) {
-        trade.tp1Hit = true;
-        trade.tp1HitAt = now;
-        trade.status = 'TP1_HIT';
-        mutated = true;
-        await this.emitTelegramTradeUpdate(trade, 'TP1_HIT');
-      }
-
-      if (!trade.tp2Hit && (isLong ? px >= trade.tp2 : px <= trade.tp2)) {
-        trade.tp2Hit = true;
-        trade.tp2HitAt = now;
-        trade.status = 'TP2_HIT';
-        mutated = true;
-        await this.emitTelegramTradeUpdate(trade, 'TP2_HIT');
-      }
-
-      if (!trade.tp3Hit && (isLong ? px >= trade.tp3 : px <= trade.tp3)) {
-        trade.tp3Hit = true;
-        trade.tp3HitAt = now;
-        trade.status = 'TP3_HIT';
-        trade.closedAt = now;
-        trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
-        trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
-        trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
-        newlyClosed.push(trade);
-        mutated = true;
-        await this.emitTelegramTradeUpdate(trade, 'TP3_HIT');
-        void this.triggerPostMortemCalibrationOnClose(trade);
-        continue;
-      }
-
       trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
-      trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
+      trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
       trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
       if (Math.abs(px - prevLast) / Math.max(1e-9, prevLast) >= 0.002) {
         mutated = true;
@@ -1563,12 +1572,14 @@ export class AcsbScannerService {
 
       const activeSymbols = new Set(this.state.activeTrades.map((t) => t.symbol));
       const candidateResults: StrategyEvaluationResult[] = [];
-      let topPairForHybridCheck: {
-        symbol: string;
-        candlesPrimary: QuantCandleBar[];
-        candles1h: QuantCandleBar[];
-        candles4h: QuantCandleBar[];
-      } | null = null;
+
+      // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Dump/Pump Guard
+      const [btcPRes, btc1hRes] = await Promise.all([
+        this.exchange.fetchKlinesWithDiagnostics('BTCUSDT', this.config.entryTimeframe, 120),
+        this.exchange.fetchKlinesWithDiagnostics('BTCUSDT', '1h', 120)
+      ]);
+      const btcCandlesPrimary = btcPRes.candles;
+      const btcCandles1h = btc1hRes.candles;
 
       // Chunked concurrency (5 pairs per batch with inter-batch cooldown) to avoid exchange 429s
       for (let idx = 0; idx < universe.length; idx += BATCH_CONCURRENCY) {
@@ -1578,8 +1589,8 @@ export class AcsbScannerService {
             try {
               const [pRes, h1Res, h4Res] = await Promise.all([
                 this.exchange.fetchKlinesWithDiagnostics(symbol, this.config.entryTimeframe, 220),
-                this.exchange.fetchKlinesWithDiagnostics(symbol, '1h', 220),
-                this.exchange.fetchKlinesWithDiagnostics(symbol, '4h', 220)
+                this.exchange.fetchKlinesWithDiagnostics(symbol, '1h', 240),
+                this.exchange.fetchKlinesWithDiagnostics(symbol, '4h', 120)
               ]);
 
               if (pRes.candles.length < 60 || h1Res.candles.length < 60 || h4Res.candles.length < 60) {
@@ -1596,6 +1607,8 @@ export class AcsbScannerService {
                 candlesPrimary: pRes.candles,
                 candles1h: h1Res.candles,
                 candles4h: h4Res.candles,
+                btcCandlesPrimary,
+                btcCandles1h,
                 livePrice: livePrices[symbol],
                 config: {
                   entryTimeframe: this.config.entryTimeframe,
@@ -1603,7 +1616,9 @@ export class AcsbScannerService {
                   minRiskReward: this.config.minRiskReward,
                   minAdx: this.config.minAdx,
                   volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
-                  htfAlignmentMode: this.config.htfAlignmentMode
+                  htfAlignmentMode: this.config.htfAlignmentMode,
+                  leverage: DEFAULT_TRADE_LEVERAGE,
+                  roundTripFeeRate: this.config.roundTripFeePct / 100
                 }
               });
 
@@ -1637,15 +1652,6 @@ export class AcsbScannerService {
           const cooldownRemainingMs = Math.max(0, cooldownExpires - Date.now());
           const alreadyActive = activeSymbols.has(item.symbol);
 
-          if (!topPairForHybridCheck && item.symbol === 'BTCUSDT') {
-            topPairForHybridCheck = {
-              symbol: item.symbol,
-              candlesPrimary: item.candlesPrimary,
-              candles1h: item.candles1h,
-              candles4h: item.candles4h
-            };
-          }
-
           let statusLabel = 'SCANNING';
           if (alreadyActive) {
             statusLabel = 'ACTIVE TRADE';
@@ -1654,13 +1660,13 @@ export class AcsbScannerService {
           } else if (evalResult.passed) {
             statusLabel = `SIGNAL READY (${evalResult.direction})`;
           } else if (evalResult.rejectionStage === 'OPPOSING_INDICATORS') {
-            statusLabel = 'OPPOSING VETO (4+)';
+            statusLabel = 'OPPOSING VETO';
           } else if (evalResult.rejectionStage === 'ADX_LOW') {
             statusLabel = `ADX ${evalResult.adx14.toFixed(1)} < ${this.config.minAdx}`;
           } else if (evalResult.rejectionStage === 'HTF_MISALIGNED') {
             statusLabel = 'HTF MISALIGNED';
           } else if (evalResult.rejectionStage === 'VOLUME_VWAP') {
-            statusLabel = `VOL ${evalResult.volumeRatio.toFixed(2)}x LOW`;
+            statusLabel = `VOL ${evalResult.volumeRatio.toFixed(2)}x`;
           } else {
             statusLabel = `SCORE ${evalResult.confluenceScore}/${this.config.minConfluenceScore}`;
           }
@@ -1693,12 +1699,6 @@ export class AcsbScannerService {
               rejectedCooldown += 1;
             } else {
               candidateResults.push(evalResult);
-              topPairForHybridCheck = {
-                symbol: item.symbol,
-                candlesPrimary: item.candlesPrimary,
-                candles1h: item.candles1h,
-                candles4h: item.candles4h
-              };
             }
           } else {
             if (evalResult.rejectionStage === 'HTF_MISALIGNED') rejectedHtf += 1;
@@ -1730,27 +1730,16 @@ export class AcsbScannerService {
         }
       }
 
-      // Non-blocking Python FastAPI hybrid verification (never drops scan cycle on cold start/timeout)
-      if (topPairForHybridCheck) {
-        await this.evaluatePythonHybridOptional({
-          symbol: topPairForHybridCheck.symbol,
-          timeframe: this.config.entryTimeframe,
-          candlesPrimary: topPairForHybridCheck.candlesPrimary,
-          candles1h: topPairForHybridCheck.candles1h,
-          candles4h: topPairForHybridCheck.candles4h,
-          btcPrimary: topPairForHybridCheck.candlesPrimary
-        });
-      }
-
-      // Rank qualifying setups highest Confluence Score first and enforce maxActiveSignals at-risk cap
+      // Rank qualifying setups highest Confluence Score first (Unlimited active trades by default)
       candidateResults.sort((a, b) => b.confluenceScore - a.confluenceScore);
-      const hardOpenCap = Math.max(50, this.config.maxActiveSignals);
 
       for (const setup of candidateResults) {
-        const atRiskOpen = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
-        if (atRiskOpen >= this.config.maxActiveSignals || this.state.activeTrades.length >= hardOpenCap) {
-          rejectedMaxActiveCap += 1;
-          continue;
+        if (this.config.maxActiveSignals > 0) {
+          const atRiskOpen = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
+          if (atRiskOpen >= this.config.maxActiveSignals) {
+            rejectedMaxActiveCap += 1;
+            continue;
+          }
         }
         if (!setup.direction) continue;
 
@@ -1758,17 +1747,29 @@ export class AcsbScannerService {
         const dirCooldownKey = buildDirCooldownKey(setup.symbol, setup.timeframe, setup.direction);
         const dirCooldownExpires = this.state.cooldowns[dirCooldownKey] || 0;
         const alreadyActiveSameSymbol = this.state.activeTrades.some(
-          (t) => t.symbol === setup.symbol && (t.timeframe === setup.timeframe || !t.closedAt)
+          (t) => t.symbol === setup.symbol && !t.closedAt
         );
         if (alreadyActiveSameSymbol || dirCooldownExpires > now) {
           rejectedCooldown += 1;
           continue;
         }
 
-        const effectiveCooldownMs = Math.max(MIN_DEDUP_COOLDOWN_MS, this.config.coinCooldownMs);
+        // Crowded Binance Futures funding guard (non-fatal if mirror unreachable)
+        const fundingPct = await this.exchange.fetchFundingRatePct(setup.symbol);
+        if (fundingPct !== null) {
+          const crowdedLong = setup.direction === 'LONG' && fundingPct >= MAX_ABS_FUNDING_RATE_PCT;
+          const crowdedShort = setup.direction === 'SHORT' && fundingPct <= -MAX_ABS_FUNDING_RATE_PCT;
+          if (crowdedLong || crowdedShort) {
+            rejectedConfluence += 1;
+            console.log(`[Funding Guard] Skipped ${setup.symbol} ${setup.direction}: funding=${fundingPct}%`);
+            continue;
+          }
+        }
+
+        const dedupWindowMs = Math.max(MIN_DEDUP_COOLDOWN_MS, this.config.coinCooldownMs);
         const sb = getScannerSupabase();
         if (sb) {
-          const cutoffIso = new Date(now - effectiveCooldownMs).toISOString();
+          const cutoffIso = new Date(now - dedupWindowMs).toISOString();
           const { data: recentDup } = await sb
             .from(TABLE_SIGNALS_HISTORY)
             .select('id')
@@ -1779,12 +1780,12 @@ export class AcsbScannerService {
             .limit(1);
           if (Array.isArray(recentDup) && recentDup.length > 0) {
             rejectedCooldown += 1;
-            this.state.cooldowns[dirCooldownKey] = now + effectiveCooldownMs;
+            this.state.cooldowns[dirCooldownKey] = now + dedupWindowMs;
             continue;
           }
         }
 
-        const feePct = this.config.roundTripFeePct;
+        const feeRoiPct = Number((this.config.roundTripFeePct * DEFAULT_TRADE_LEVERAGE).toFixed(4));
         const trade: ForwardTestTrade = {
           id: `ft-${setup.symbol.toLowerCase()}-${now}`,
           symbol: setup.symbol,
@@ -1800,10 +1801,10 @@ export class AcsbScannerService {
           entryHigh: setup.entryHigh,
           stopLoss: setup.stopLoss,
           tp1: setup.tp1,
-          tp2: setup.tp2,
-          tp3: setup.tp3,
+          tp2: setup.tp1,
+          tp3: setup.tp1,
           rrRatio: setup.rrRatio,
-          rrTp3Ratio: setup.rrTp3Ratio,
+          rrTp3Ratio: setup.rrRatio,
           status: 'ACTIVE',
           tp1Hit: false,
           tp1HitAt: null,
@@ -1816,24 +1817,25 @@ export class AcsbScannerService {
           highestPrice: setup.entryPrice,
           lowestPrice: setup.entryPrice,
           lastPrice: setup.entryPrice,
-          feePct,
+          feePct: feeRoiPct,
+          leverage: DEFAULT_TRADE_LEVERAGE,
           grossPnlPct: 0,
-          netPnlPct: Number((-feePct).toFixed(4)),
-          netPnlUsd: Number(((-PAPER_NOTIONAL_USD * feePct) / 100).toFixed(2)),
+          netPnlPct: Number((-feeRoiPct).toFixed(4)),
+          netPnlUsd: Number(((-PAPER_NOTIONAL_USD * feeRoiPct) / 100).toFixed(2)),
           openedAt: now,
           closedAt: null,
           updatedAt: now
         };
 
         this.state.activeTrades.unshift(trade);
-        this.state.cooldowns[setup.symbol] = now + effectiveCooldownMs;
-        this.state.cooldowns[dirCooldownKey] = now + effectiveCooldownMs;
+        activeSymbols.add(setup.symbol);
+        this.state.cooldowns[dirCooldownKey] = now + dedupWindowMs;
         this.state.stats.totalSignalsGenerated += 1;
         emittedCount += 1;
 
         if (this.state.latestVerdicts[setup.symbol]) {
           this.state.latestVerdicts[setup.symbol].statusLabel = 'ACTIVE TRADE';
-          this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = effectiveCooldownMs;
+          this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = dedupWindowMs;
         }
 
         await this.syncEmittedSignalToSignalsState(trade);
@@ -1878,14 +1880,10 @@ export class AcsbScannerService {
         topNearMisses
       };
 
-      const atRiskAfter = this.state.activeTrades.filter((t) => !t.tp1Hit).length;
       const skippedTag = pairsFetchFailed > 0 ? ` Skipped=${pairsFetchFailed}` : '';
-      const capTag =
-        rejectedMaxActiveCap > 0
-          ? ` HoldingCap=${rejectedMaxActiveCap} (AtRisk ${atRiskAfter}/${this.config.maxActiveSignals})`
-          : '';
+      const capLabel = this.config.maxActiveSignals > 0 ? String(this.config.maxActiveSignals) : 'Unlimited';
       console.log(
-        `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length}${capTag} | Emitted=${emittedCount}`
+        `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length} | Active=${this.state.activeTrades.length}/${capLabel} | Emitted=${emittedCount}`
       );
 
       await this.maybeSendHeartbeat(false);
@@ -1944,6 +1942,28 @@ export class AcsbScannerService {
     this.priceTimer = null;
   }
 
+  public async shutdown(reason = 'SIGTERM'): Promise<void> {
+    if (this.shutdownPromise) {
+      return this.shutdownPromise;
+    }
+    this.shutdownPromise = (async () => {
+      this.stop();
+      if (this.activeScanPromise) {
+        await Promise.race([this.activeScanPromise, sleep(3_500)]).catch(() => {});
+      }
+      if (!this.finalHeartbeatSent) {
+        this.finalHeartbeatSent = true;
+        try {
+          await Promise.race([this.maybeSendHeartbeat(true, reason), sleep(6_000)]);
+        } catch (err: any) {
+          console.warn('[ScannerService] Final shutdown heartbeat error:', err?.message || err);
+        }
+      }
+      await Promise.race([this.saveState(), sleep(3_000)]).catch(() => {});
+    })();
+    return this.shutdownPromise;
+  }
+
   public async updateConfigAsync(partial: PersistedScannerOverrides): Promise<ScannerConfigState> {
     await this.ensureInitialized();
     const updated = this.updateConfig(partial);
@@ -1952,6 +1972,7 @@ export class AcsbScannerService {
     }
     this.state.savedConfig = {
       ...(this.state.savedConfig || {}),
+      configVersion: STRATEGY_CONFIG_VERSION,
       scanSymbolsMode: this.config.scanSymbolsMode,
       customSymbols: this.config.scanSymbolsMode === 'CUSTOM' ? this.config.symbols : undefined,
       entryTimeframe: this.config.entryTimeframe,
@@ -1984,10 +2005,11 @@ export class AcsbScannerService {
       this.config.scanIntervalMs = Math.max(15_000, Math.min(3_600_000, Number(partial.scanIntervalMs)));
     }
     if (Number.isFinite(partial.coinCooldownHours)) {
-      this.config.coinCooldownMs = Math.max(60_000, Math.min(48 * 3_600_000, Number(partial.coinCooldownHours) * 3_600_000));
+      this.config.coinCooldownMs = Math.max(0, Math.min(48 * 3_600_000, Number(partial.coinCooldownHours) * 3_600_000));
     }
     if (Number.isFinite(partial.maxActiveSignals)) {
-      this.config.maxActiveSignals = Math.max(1, Math.min(50, Math.round(Number(partial.maxActiveSignals))));
+      const cap = Math.round(Number(partial.maxActiveSignals));
+      this.config.maxActiveSignals = cap <= 0 ? 0 : cap;
     }
     if (Number.isFinite(partial.minConfluenceScore)) {
       this.config.minConfluenceScore = Math.max(40, Math.min(99, Math.round(Number(partial.minConfluenceScore))));
@@ -2058,13 +2080,17 @@ export class AcsbScannerService {
     trade.closedAt = now;
     trade.updatedAt = now;
     trade.grossPnlPct = computeForwardTradeGrossPct(trade, trade.lastPrice || trade.entryPrice);
-    trade.netPnlPct = Number((trade.grossPnlPct - trade.feePct).toFixed(4));
+    const feeRoi = getTradeRoundTripFeeRoiPct(trade, this.config.roundTripFeePct);
+    trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
     trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
     if (trade.status === 'ACTIVE') {
       trade.status = trade.netPnlPct >= 0 ? 'TP1_HIT' : 'SL_HIT';
     }
+    if (trade.status === 'TP1_HIT') trade.tp1Hit = true;
+    else trade.slHit = true;
     // Append-only: never truncate historical closedTrades
     this.state.closedTrades = [trade, ...this.state.closedTrades];
+    await this.syncTradeOutcomeToSupabase(trade);
     await appendPermanentTrade({ ...trade, isClosedHistory: true }, 'SCANNER_TRADE_CLOSED');
     await this.saveState();
     void this.triggerPostMortemCalibrationOnClose(trade);

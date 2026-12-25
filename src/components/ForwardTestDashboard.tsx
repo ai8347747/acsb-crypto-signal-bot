@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAppData } from '../context/AppDataContext';
-import { MAX_ACTIVE_TRADES } from '../utils/tradeOutcome';
+import { MAX_ACTIVE_TRADES, formatActiveCapLabel } from '../utils/tradeOutcome';
 import {
   Activity,
   RefreshCw,
@@ -274,14 +274,14 @@ export const ForwardTestDashboard: React.FC = () => {
   const [cfgUniverseMode, setCfgUniverseMode] = useState<'ALL' | 'CUSTOM'>('ALL');
   const [cfgCustomSymbols, setCfgCustomSymbols] = useState('BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT');
   const [cfgTf, setCfgTf] = useState<'5m' | '15m'>('15m');
-  const [cfgHtfMode, setCfgHtfMode] = useState<'SOFT' | 'STRICT'>('SOFT');
+  const [cfgHtfMode, setCfgHtfMode] = useState<'SOFT' | 'STRICT'>('STRICT');
   const [cfgIntervalSec, setCfgIntervalSec] = useState(60);
-  const [cfgCooldownHours, setCfgCooldownHours] = useState(3);
-  const [cfgMaxActive, setCfgMaxActive] = useState(6);
-  const [cfgMinScore, setCfgMinScore] = useState(62);
-  const [cfgMinAdx, setCfgMinAdx] = useState(18);
-  const [cfgVolMult, setCfgVolMult] = useState(1.15);
-  const [cfgMinRr, setCfgMinRr] = useState(1.6);
+  const [cfgCooldownHours, setCfgCooldownHours] = useState(0);
+  const [cfgMaxActive, setCfgMaxActive] = useState(MAX_ACTIVE_TRADES);
+  const [cfgMinScore, setCfgMinScore] = useState(80);
+  const [cfgMinAdx, setCfgMinAdx] = useState(25);
+  const [cfgVolMult, setCfgVolMult] = useState(1.1);
+  const [cfgMinRr, setCfgMinRr] = useState(2.0);
   const [configHydrated, setConfigHydrated] = useState(false);
 
   useEffect(() => {
@@ -295,14 +295,14 @@ export const ForwardTestDashboard: React.FC = () => {
         setCfgCustomSymbols(scannerStatus.config.symbols.join(','));
       }
       setCfgTf(scannerStatus.config.entryTimeframe || '15m');
-      setCfgHtfMode(scannerStatus.config.htfAlignmentMode === 'STRICT' ? 'STRICT' : 'SOFT');
+      setCfgHtfMode(scannerStatus.config.htfAlignmentMode === 'SOFT' ? 'SOFT' : 'STRICT');
       setCfgIntervalSec(Math.round((scannerStatus.config.scanIntervalMs || 60_000) / 1000));
-      setCfgCooldownHours(scannerStatus.config.coinCooldownHours ?? 3);
+      setCfgCooldownHours(scannerStatus.config.coinCooldownHours ?? 0);
       setCfgMaxActive(scannerStatus.config.maxActiveSignals ?? MAX_ACTIVE_TRADES);
-      setCfgMinScore(scannerStatus.config.minConfluenceScore ?? 62);
-      setCfgMinAdx(scannerStatus.config.minAdx ?? 18);
-      setCfgVolMult(scannerStatus.config.volumeSpikeMultiplier ?? 1.15);
-      setCfgMinRr(scannerStatus.config.minRiskReward ?? 1.6);
+      setCfgMinScore(scannerStatus.config.minConfluenceScore ?? 80);
+      setCfgMinAdx(scannerStatus.config.minAdx ?? 25);
+      setCfgVolMult(scannerStatus.config.volumeSpikeMultiplier ?? 1.1);
+      setCfgMinRr(scannerStatus.config.minRiskReward ?? 2.0);
       setConfigHydrated(true);
     }
   }, [configHydrated, scannerStatus]);
@@ -415,10 +415,10 @@ export const ForwardTestDashboard: React.FC = () => {
   const verdicts = scannerStatus?.verdicts || [];
   const atRiskCount = stats?.atRiskSignalsCount ?? activeTrades.filter((t) => !t.tp1Hit).length;
   const maxActiveCfg = scannerStatus?.config?.maxActiveSignals ?? MAX_ACTIVE_TRADES;
-  const minAdxCfg = scannerStatus?.config?.minAdx ?? 18;
-  const minScoreCfg = scannerStatus?.config?.minConfluenceScore ?? 62;
-  const minRrCfg = scannerStatus?.config?.minRiskReward ?? 1.6;
-  const htfModeCfg = scannerStatus?.config?.htfAlignmentMode || 'SOFT';
+  const minAdxCfg = scannerStatus?.config?.minAdx ?? 25;
+  const minScoreCfg = scannerStatus?.config?.minConfluenceScore ?? 80;
+  const minRrCfg = scannerStatus?.config?.minRiskReward ?? 2.0;
+  const htfModeCfg = scannerStatus?.config?.htfAlignmentMode || 'STRICT';
 
   const totalClosed = performance?.totalClosed ?? 0;
   const winRatePct = performance?.winRatePct ?? 0;
@@ -673,7 +673,7 @@ export const ForwardTestDashboard: React.FC = () => {
                 Cooldown(h)
                 <input
                   type="number"
-                  min={1}
+                  min={0}
                   max={48}
                   value={cfgCooldownHours}
                   onChange={(e) => setCfgCooldownHours(Number(e.target.value))}
@@ -682,11 +682,11 @@ export const ForwardTestDashboard: React.FC = () => {
               </label>
 
               <label className="text-[10px] text-slate-300 block">
-                Max Active
+                Max Active (0 = Unlimited)
                 <input
                   type="number"
-                  min={1}
-                  max={20}
+                  min={0}
+                  max={500}
                   value={cfgMaxActive}
                   onChange={(e) => setCfgMaxActive(Number(e.target.value))}
                   className="mt-1 w-full bg-[#0B0E14] border border-slate-700 rounded-lg px-2 py-1.5 text-xs font-mono text-white"
@@ -804,10 +804,10 @@ export const ForwardTestDashboard: React.FC = () => {
         </div>
 
         {/* Capacity-Full Explanation Banner */}
-        {diagnostics && diagnostics.rejectedMaxActiveCap > 0 && diagnostics.totalSignalsEmitted === 0 && (
+        {diagnostics && maxActiveCfg > 0 && diagnostics.rejectedMaxActiveCap > 0 && diagnostics.totalSignalsEmitted === 0 && (
           <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-3 py-2 text-[11px] text-amber-200">
             <span className="font-bold">{diagnostics.rejectedMaxActiveCap} qualified setups held</span> —{' '}
-            {atRiskCount}/{maxActiveCfg} at-risk slots are open. Hit TP1 automatically moves SL to Break-Even &amp; frees a slot, or raise <span className="font-mono">Max Active</span> in Config.
+            {atRiskCount}/{maxActiveCfg} slots are open. Close open trades at +10.0% Net TP / -5.0% Net SL or set <span className="font-mono">Max Active = 0 (Unlimited)</span> in Config.
           </div>
         )}
 
@@ -830,9 +830,7 @@ export const ForwardTestDashboard: React.FC = () => {
               Top 5 Closest Near-Misses (Threshold: {minScoreCfg})
             </span>
             <span className="text-[10px] font-mono text-slate-500">
-              {diagnostics?.quantEngine?.lastPythonOk
-                ? `Python OK (${diagnostics.quantEngine.lastLatencyMs || 0}ms)`
-                : 'TS 65-Engine Active'}
+              Classic Scanner (+10% Net TP / -5% Net SL)
             </span>
           </div>
 
@@ -913,7 +911,7 @@ export const ForwardTestDashboard: React.FC = () => {
             </p>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-blue-400 font-bold">
-            {atRiskCount}/{maxActiveCfg} At-Risk · {activeTrades.length} Open
+            {activeTrades.length} Open ({formatActiveCapLabel(maxActiveCfg)})
           </span>
         </div>
 

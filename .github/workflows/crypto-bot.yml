@@ -23,6 +23,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Record workflow start timestamp
+        run: echo "JOB_STARTED_AT_MS=$(($(date +%s) * 1000))" >> "$GITHUB_ENV"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -76,7 +79,7 @@ jobs:
             }
           fi
 
-      - name: Run continuous Classic Scanner worker (5h cycle, 15s pause)
+      - name: Run continuous Classic Scanner worker (5h cycle, 15s gap)
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -84,9 +87,12 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
-          MAX_ACTIVE_TRADES: '50'
+          MAX_ACTIVE_TRADES: '0'
           SCAN_TIMEFRAME: '15m'
           MAX_RUNTIME_MS: '18000000'
+          SHUTDOWN_GAP_MS: '15000'
+          HEARTBEAT_INTERVAL_HOURS: '5'
+          RESPECT_NEXT_CRON: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
         run: node bot_worker.js
 
       - name: Commit updated signal state

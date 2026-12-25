@@ -9,7 +9,6 @@ import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext'
 import { useAppData } from '../context/AppDataContext';
 import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
 import { ForwardTestDashboard } from './ForwardTestDashboard';
-import { MAX_ACTIVE_TRADES } from '../utils/tradeOutcome';
 
 interface AnalyticsProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -147,7 +146,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </h1>
           <p className="text-xs text-blue-400 font-medium mt-1">
             {activeView === 'forward_test'
-              ? 'ALL Liquid Perps · 15m (1H/4H MTF) · ADX ≥ 19 · Score ≥ 80 (82 SHORT) · 5x Max'
+              ? 'ALL Liquid Perps · 15m (1H/4H MTF) · ADX ≥ 25 · Score ≥ 80 (82 SHORT) · 5x Max'
               : universeCount !== null
                 ? `Live Binance Universe (${universeCount} USDT pairs) · Top 50 Volume`
                 : 'Connecting to live Binance 24hr ticker feed...'}
@@ -247,7 +246,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
               <span>ACSB High-Accuracy Engine (≥80% • 15m / 1H / 4H)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] leading-tight">
-              Synced 1:1 with live 15m/1H/4H scanner ({syncedSignals.length}/{MAX_ACTIVE_TRADES} active cap).
+              Synced 1:1 with live 15m/1H/4H scanner ({syncedSignals.length} active • Unlimited).
             </p>
           </div>
         </div>

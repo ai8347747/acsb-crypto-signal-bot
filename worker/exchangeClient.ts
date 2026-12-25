@@ -672,4 +672,25 @@ export class ResilientExchangeClient {
     const res = await this.fetchKlinesWithDiagnostics(symbol, interval, limit);
     return res.candles;
   }
+
+  public async fetchFundingRatePct(symbol: string): Promise<number | null> {
+    const cleanSym = symbol.toUpperCase();
+    for (const base of BINANCE_FUTURES_BASES) {
+      try {
+        const res = await this.fetchWithBackoff(
+          `${base}/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`,
+          6_000
+        );
+        if (!res.ok) continue;
+        const json: any = await res.json().catch(() => null);
+        const rate = Number(json?.lastFundingRate);
+        if (Number.isFinite(rate)) {
+          return Number((rate * 100).toFixed(4));
+        }
+      } catch {
+        // Non-fatal; allow scan to proceed if Binance Futures is unreachable
+      }
+    }
+    return null;
+  }
 }

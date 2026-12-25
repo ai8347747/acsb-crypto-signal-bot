@@ -1352,8 +1352,8 @@ function buildLeverageBreakdown(trades: NormalizedDbTrade[]): LeverageBreakdownI
 
 function buildBotHealthInfo(allTrades: NormalizedDbTrade[], lang: AIBotLanguage): BotHealthInfo {
   const activeCount = allTrades.filter((t) => t.isActive).length;
-  const freeSlots = Math.max(0, MAX_ACTIVE_TRADES - activeCount);
-  const filledPct = Number(Math.min(100, (activeCount / MAX_ACTIVE_TRADES) * 100).toFixed(1));
+  const freeSlots = MAX_ACTIVE_TRADES > 0 ? Math.max(0, MAX_ACTIVE_TRADES - activeCount) : 0;
+  const filledPct = MAX_ACTIVE_TRADES > 0 ? Number(Math.min(100, (activeCount / MAX_ACTIVE_TRADES) * 100).toFixed(1)) : 0;
 
   const sortedByCreated = [...allTrades].sort(
     (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
@@ -1708,12 +1708,15 @@ function buildNaturalReply(params: {
       : 'N/A';
 
     if (lang === 'BN') {
-      return `বট হেলথ: ${statusTextBn}। ক্যাপাসিটি: ${botHealth.activeCount}/${botHealth.maxActiveTrades}টি স্লট ব্যবহৃত, ফ্রি আছে ${botHealth.freeSlots}টি। সর্বশেষ সিগন্যাল: ${botHealth.latestSignalPair || '—'} • ${latestStr}।`;
+      const capText = botHealth.maxActiveTrades > 0 ? `${botHealth.activeCount}/${botHealth.maxActiveTrades}টি স্লট ব্যবহৃত, ফ্রি আছে ${botHealth.freeSlots}টি` : `${botHealth.activeCount}টি সক্রিয় (আনলিমিটেড)`;
+      return `বট হেলথ: ${statusTextBn}। ক্যাপাসিটি: ${capText}। সর্বশেষ সিগন্যাল: ${botHealth.latestSignalPair || '—'} • ${latestStr}।`;
     }
     if (lang === 'BANGLISH') {
-      return `Bot health: ${statusTextBg}. Cap: ${botHealth.activeCount}/${botHealth.maxActiveTrades} filled, faka slot ${botHealth.freeSlots}ta. Latest signal: ${botHealth.latestSignalPair || '—'} • ${latestStr}.`;
+      const capText = botHealth.maxActiveTrades > 0 ? `${botHealth.activeCount}/${botHealth.maxActiveTrades} filled, faka slot ${botHealth.freeSlots}ta` : `${botHealth.activeCount} active (Unlimited)`;
+      return `Bot health: ${statusTextBg}. Cap: ${capText}. Latest signal: ${botHealth.latestSignalPair || '—'} • ${latestStr}.`;
     }
-    return `Bot Health: ${statusTextEn}. Capacity: ${botHealth.activeCount}/${botHealth.maxActiveTrades} slots filled (${botHealth.freeSlots} free). Latest saved signal: ${botHealth.latestSignalPair || '—'} at ${latestStr} (Asia/Dhaka).`;
+    const capText = botHealth.maxActiveTrades > 0 ? `${botHealth.activeCount}/${botHealth.maxActiveTrades} slots filled (${botHealth.freeSlots} free)` : `${botHealth.activeCount} active (Unlimited)`;
+    return `Bot Health: ${statusTextEn}. Capacity: ${capText}. Latest saved signal: ${botHealth.latestSignalPair || '—'} at ${latestStr} (Asia/Dhaka).`;
   }
 
   if (parsed.intent === 'TARGET_PROGRESS') {
@@ -1786,12 +1789,15 @@ function buildNaturalReply(params: {
     const extraTp = nearTpTrades.length > 0 ? nearTpTrades.length : 0;
     const extraSl = nearSlTrades.length > 0 ? nearSlTrades.length : 0;
     if (lang === 'BN') {
-      return `এই মুহূর্তে মোট ${stats.activeCount}টি সক্রিয় ট্রেড চলছে (ক্যাপ: ${stats.activeCount}/${stats.maxActiveTrades}, ফ্রি স্লট: ${stats.freeSlots}টি)। +10% এর কাছে: ${extraTp}টি, SL রিস্কে: ${extraSl}টি।${sample ? ` চলমান: ${sample}` : ''}`;
+      const capDesc = stats.maxActiveTrades > 0 ? `ক্যাপ: ${stats.activeCount}/${stats.maxActiveTrades}, ফ্রি স্লট: ${stats.freeSlots}টি` : 'ক্যাপ: আনলিমিটেড';
+      return `এই মুহূর্তে মোট ${stats.activeCount}টি সক্রিয় ট্রেড চলছে (${capDesc})। +10% এর কাছে: ${extraTp}টি, SL রিস্কে: ${extraSl}টি।${sample ? ` চলমান: ${sample}` : ''}`;
     }
     if (lang === 'BANGLISH') {
-      return `Ekhon mot ${stats.activeCount}ta active/open trade cholche (cap: ${stats.activeCount}/${stats.maxActiveTrades}, free slot: ${stats.freeSlots}ta). +10% er kache: ${extraTp}ta, SL risk e: ${extraSl}ta.${sample ? ` Cholman: ${sample}.` : ''}`;
+      const capDesc = stats.maxActiveTrades > 0 ? `cap: ${stats.activeCount}/${stats.maxActiveTrades}, free slot: ${stats.freeSlots}ta` : 'cap: Unlimited';
+      return `Ekhon mot ${stats.activeCount}ta active/open trade cholche (${capDesc}). +10% er kache: ${extraTp}ta, SL risk e: ${extraSl}ta.${sample ? ` Cholman: ${sample}.` : ''}`;
     }
-    return `There are currently ${stats.activeCount} active trades (${stats.activeCount}/${stats.maxActiveTrades} cap, ${stats.freeSlots} free slots). Near +10%: ${extraTp}, Near SL: ${extraSl}.${sample ? ` Open: ${sample}.` : ''}`;
+    const capDesc = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades} cap, ${stats.freeSlots} free slots` : 'Unlimited cap';
+    return `There are currently ${stats.activeCount} active trades (${capDesc}). Near +10%: ${extraTp}, Near SL: ${extraSl}.${sample ? ` Open: ${sample}.` : ''}`;
   }
 
   if (parsed.intent === 'PROFIT_SUMMARY') {
@@ -1883,10 +1889,11 @@ function buildNaturalReply(params: {
   }
 
   if (parsed.intent === 'ALL_SL_AUDIT') {
+    const activeLabel = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades}` : `${stats.activeCount} (Unlimited)`;
     if (stats.lossCount === 0) {
-      if (lang === 'BN') return `${periodLabel}-এ কোনো পিওর SL-hit লস ট্রেড নেই! (মোট ট্রেড: ${stats.total}, +10% নেট প্রফিট: ${stats.win10Count}, অ্যাক্টিভ: ${stats.activeCount}/${stats.maxActiveTrades})`;
-      if (lang === 'BANGLISH') return `${periodLabel}-e kono pure SL-hit loss trade nei! (Mot trade: ${stats.total}, +10% net profit: ${stats.win10Count}, active: ${stats.activeCount}/${stats.maxActiveTrades})`;
-      return `No SL-hit losses before +10% net profit in ${periodLabel}! (Total: ${stats.total}, +10% Net Wins: ${stats.win10Count}, Active: ${stats.activeCount}/${stats.maxActiveTrades})`;
+      if (lang === 'BN') return `${periodLabel}-এ কোনো পিওর SL-hit লস ট্রেড নেই! (মোট ট্রেড: ${stats.total}, +10% নেট প্রফিট: ${stats.win10Count}, অ্যাক্টিভ: ${activeLabel})`;
+      if (lang === 'BANGLISH') return `${periodLabel}-e kono pure SL-hit loss trade nei! (Mot trade: ${stats.total}, +10% net profit: ${stats.win10Count}, active: ${activeLabel})`;
+      return `No SL-hit losses before +10% net profit in ${periodLabel}! (Total: ${stats.total}, +10% Net Wins: ${stats.win10Count}, Active: ${activeLabel})`;
     }
     const culpritPart = topCulprit
       ? lang === 'BN'
@@ -1912,13 +1919,14 @@ function buildNaturalReply(params: {
       ? ` Best leverage: ${bestLev.leverage}x (${bestLev.wins}ta win).`
       : ` Best leverage: ${bestLev.leverage}x (${bestLev.wins} wins).`
     : '';
+  const activeLabel = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades}` : `${stats.activeCount} (Unlimited)`;
   if (lang === 'BN') {
-    return `${periodLabel} রিপোর্ট: ক্লোজড ${stats.closedCount}টি | +10% নেট প্রফিট: ${stats.win10Count}টি | SL লস: ${stats.lossCount}টি | উইন রেট: ${stats.winRatePct.toFixed(1)}% | মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)} | অ্যাক্টিভ: ${stats.activeCount}/${stats.maxActiveTrades}।${levPart}`;
+    return `${periodLabel} রিপোর্ট: ক্লোজড ${stats.closedCount}টি | +10% নেট প্রফিট: ${stats.win10Count}টি | SL লস: ${stats.lossCount}টি | উইন রেট: ${stats.winRatePct.toFixed(1)}% | মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)} | অ্যাক্টিভ: ${activeLabel}।${levPart}`;
   }
   if (lang === 'BANGLISH') {
-    return `${periodLabel} report: closed ${stats.closedCount}ta | +10% net profit: ${stats.win10Count}ta | SL loss: ${stats.lossCount}ta | win rate: ${stats.winRatePct.toFixed(1)}% | total net ROI: ${fmtSigned(stats.totalNetRoiPct)} | active: ${stats.activeCount}/${stats.maxActiveTrades}.${levPart}`;
+    return `${periodLabel} report: closed ${stats.closedCount}ta | +10% net profit: ${stats.win10Count}ta | SL loss: ${stats.lossCount}ta | win rate: ${stats.winRatePct.toFixed(1)}% | total net ROI: ${fmtSigned(stats.totalNetRoiPct)} | active: ${activeLabel}.${levPart}`;
   }
-  return `${periodLabel} report: ${stats.closedCount} closed | +10% Net Wins: ${stats.win10Count} | SL Losses: ${stats.lossCount} | Win Rate: ${stats.winRatePct.toFixed(1)}% | Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)} | Active: ${stats.activeCount}/${stats.maxActiveTrades}.${levPart}`;
+  return `${periodLabel} report: ${stats.closedCount} closed | +10% Net Wins: ${stats.win10Count} | SL Losses: ${stats.lossCount} | Win Rate: ${stats.winRatePct.toFixed(1)}% | Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)} | Active: ${activeLabel}.${levPart}`;
 }
 
 /**
@@ -2069,7 +2077,7 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
     total: filteredPool.length,
     activeCount: allActiveTrades.length,
     maxActiveTrades: MAX_ACTIVE_TRADES,
-    freeSlots: Math.max(0, MAX_ACTIVE_TRADES - allActiveTrades.length),
+    freeSlots: MAX_ACTIVE_TRADES > 0 ? Math.max(0, MAX_ACTIVE_TRADES - allActiveTrades.length) : 0,
     win10Count: win10Trades.length,
     lossCount: slLossTrades.length,
     pendingCount: pendingTrades.length,
@@ -2232,7 +2240,9 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
   lines.push('');
   lines.push(report.replyText);
   lines.push('');
-  lines.push(`Active: ${report.liveStats.activeCount}/${report.liveStats.maxActiveTrades} (Free: ${report.liveStats.freeSlots}) | +10% Net Wins: ${report.liveStats.win10Count} | SL Losses: ${report.liveStats.lossCount} | Win Rate: ${report.liveStats.winRatePct}%`);
+  lines.push(
+    `Active: ${report.liveStats.maxActiveTrades > 0 ? `${report.liveStats.activeCount}/${report.liveStats.maxActiveTrades} (Free: ${report.liveStats.freeSlots})` : `${report.liveStats.activeCount} (Unlimited)`} | +10% Net Wins: ${report.liveStats.win10Count} | SL Losses: ${report.liveStats.lossCount} | Win Rate: ${report.liveStats.winRatePct}%`
+  );
 
   if (report.leverageBreakdown.some((l) => l.total > 0)) {
     lines.push('');
@@ -2270,6 +2280,6 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
   }
 
   lines.push('');
-  lines.push('Note: Strictly read-only Supabase signals_history (fee-adjusted NET ROI, Cap=50).');
+  lines.push('Note: Strictly read-only Supabase signals_history (fee-adjusted NET ROI, Unlimited Active Trades).');
   return lines.join('\n');
 }

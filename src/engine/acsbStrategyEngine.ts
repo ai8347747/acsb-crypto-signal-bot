@@ -25,22 +25,24 @@ export type RejectionStage =
 
 export interface StrategyConfig {
   entryTimeframe: EntryTimeframe;
-  minConfluenceScore: number; // default 62
-  minRiskReward: number; // default 1.6
-  minAdx: number; // default 18
-  volumeSpikeMultiplier: number; // default 1.15
-  htfAlignmentMode: HtfAlignmentMode; // default 'SOFT'
-  leverage?: number; // default 20
+  minConfluenceScore: number; // default 80 (LONG >= 80, SHORT >= 82)
+  minRiskReward: number; // default 2.0 (+10% Net TP / -5% Net SL)
+  minAdx: number; // default 25
+  volumeSpikeMultiplier: number; // default 1.1 (1.1x - 2.2x completed bar)
+  htfAlignmentMode: HtfAlignmentMode; // default 'STRICT'
+  leverage?: number; // default 5 (max 5x)
+  roundTripFeeRate?: number; // default 0.001 (0.10% notional round-trip fee)
 }
 
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   entryTimeframe: '15m',
-  minConfluenceScore: 62,
-  minRiskReward: 1.6,
-  minAdx: 18,
-  volumeSpikeMultiplier: 1.15,
-  htfAlignmentMode: 'SOFT',
-  leverage: 20
+  minConfluenceScore: 80,
+  minRiskReward: 2.0,
+  minAdx: 25,
+  volumeSpikeMultiplier: 1.1,
+  htfAlignmentMode: 'STRICT',
+  leverage: 5,
+  roundTripFeeRate: 0.001
 };
 
 export interface PillarBreakdown {
@@ -101,13 +103,25 @@ export interface StrategyEvaluationResult {
   tp3: number;
   rrRatio: number;
   rrTp3Ratio: number;
+  leverage: number;
   alignedIndicators: string[];
   reasoningSummary: string;
 }
 
+const MAX_NEW_SIGNAL_LEVERAGE = 5;
+const MAX_VOLUME_RATIO = 2.2;
+const MIN_ATR14_PCT_FOR_5X = 0.15;
+const MAX_ATR14_PCT_FOR_5X = 0.90;
+
 // ---------------------------------------------------------------------------
-// Core Math Utilities (Zero-Mock Pure Technical Series)
+// Core Math Utilities (Completed-Candle Classic Scanner Core)
 // ---------------------------------------------------------------------------
+
+function dropUnclosedCandles(candles: OhlcvCandle[], nowMs = Date.now()): OhlcvCandle[] {
+  if (candles.length <= 2) return candles;
+  const closed = candles.filter((c) => !Number.isFinite(c.closeTime) || c.closeTime <= nowMs);
+  return closed.length >= 2 ? closed : candles.slice(0, -1);
+}
 
 function calcEmaSeries(values: number[], period: number): number[] {
   if (values.length === 0) return [];
@@ -241,7 +255,15 @@ function calcSuperTrend(
     upperBand = i === 1 || basicUpper < upperBand || prev.close > upperBand ? basicUpper : upperBand;
     lowerBand = i === 1 || basicLower > lowerBand || prev.close < lowerBand ? basicLower : lowerBand;
 
-    if (superTrend === upperBand) {
+    if (i === 1) {
+      if (c.close >= prev.close) {
+        dir = 'BULLISH';
+        superTrend = lowerBand;
+      } else {
+        dir = 'BEARISH';
+        superTrend = upperBand;
+      }
+    } else if (dir === 'BEARISH') {
       if (c.close > upperBand) {
         dir = 'BULLISH';
         superTrend = lowerBand;
@@ -266,9 +288,9 @@ function calcSuperTrend(
 function calcWilderAdx(
   candles: OhlcvCandle[],
   period = 14
-): { adx: number; plusDi: number; minusDi: number } {
+): { adx: number; prevAdx: number; adxRising: boolean; plusDi: number; minusDi: number } {
   if (candles.length < period * 2 + 2) {
-    return { adx: 0, plusDi: 0, minusDi: 0 };
+    return { adx: 0, prevAdx: 0, adxRising: false, plusDi: 0, minusDi: 0 };
   }
 
   const tr: number[] = [];
@@ -316,15 +338,29 @@ function calcWilderAdx(
 
   if (dxList.length < period) {
     const avgDx = dxList.reduce((a, b) => a + b, 0) / Math.max(1, dxList.length);
-    return { adx: avgDx, plusDi: lastPlusDi, minusDi: lastMinusDi };
+    return {
+      adx: avgDx,
+      prevAdx: avgDx,
+      adxRising: true,
+      plusDi: lastPlusDi,
+      minusDi: lastMinusDi
+    };
   }
 
   let adx = dxList.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  let prevAdx = adx;
   for (let i = period; i < dxList.length; i++) {
+    prevAdx = adx;
     adx = (adx * (period - 1) + dxList[i]) / period;
   }
 
-  return { adx, plusDi: lastPlusDi, minusDi: lastMinusDi };
+  return {
+    adx,
+    prevAdx,
+    adxRising: adx >= prevAdx,
+    plusDi: lastPlusDi,
+    minusDi: lastMinusDi
+  };
 }
 
 function calcSessionVwapWithZ(candles: OhlcvCandle[]): { vwap: number; zScore: number } {
@@ -421,9 +457,14 @@ function evaluateSmcStructure(
   }
 
   const tol = Math.max(atr14 * 1.15, lastPrice * 0.005);
-  const nearSupport = Math.abs(lastPrice - recentSwingLow) <= tol || (prevSwingLow > 0 && Math.abs(lastPrice - prevSwingLow) <= tol);
-  const nearResistance = Math.abs(lastPrice - recentSwingHigh) <= tol || (prevSwingHigh > 0 && Math.abs(lastPrice - prevSwingHigh) <= tol);
-  const nearKeyLevel = direction === 'LONG' ? nearSupport || lastPrice > recentSwingHigh : nearResistance || lastPrice < recentSwingLow;
+  const nearSupport =
+    Math.abs(lastPrice - recentSwingLow) <= tol ||
+    (prevSwingLow > 0 && Math.abs(lastPrice - prevSwingLow) <= tol);
+  const nearResistance =
+    Math.abs(lastPrice - recentSwingHigh) <= tol ||
+    (prevSwingHigh > 0 && Math.abs(lastPrice - prevSwingHigh) <= tol);
+  const nearKeyLevel =
+    direction === 'LONG' ? nearSupport || lastPrice > recentSwingHigh : nearResistance || lastPrice < recentSwingLow;
 
   let structureScore = 0;
   if (direction === 'LONG') {
@@ -447,41 +488,149 @@ function evaluateSmcStructure(
   };
 }
 
-function summarizeHtf(candles: OhlcvCandle[], timeframe: '1H' | '4H'): HtfTimeframeSummary | null {
-  if (candles.length < 60) return null;
+interface TimeframeTrendCore {
+  biasScore: number; // -100 .. +100
+  close: number;
+  ema9: number;
+  ema21: number;
+  ema50: number;
+  ema55: number;
+  ema200: number;
+  rsi: number;
+  atr: number;
+  atrPct: number;
+  volumeSpike: number;
+  superTrend: { direction: 'BULLISH' | 'BEARISH'; line: number };
+  ribbonBull: boolean;
+  ribbonBear: boolean;
+  ema21DistAtr: number;
+}
+
+function analyzeTimeframeTrendCore(candles: OhlcvCandle[]): TimeframeTrendCore | null {
+  if (candles.length < 55) return null;
   const closes = candles.map((c) => c.close);
   const close = closes[closes.length - 1];
   const ema9 = calcEmaSeries(closes, 9)[closes.length - 1];
   const ema21 = calcEmaSeries(closes, 21)[closes.length - 1];
+  const ema50 = calcEmaSeries(closes, 50)[closes.length - 1];
   const ema55 = calcEmaSeries(closes, 55)[closes.length - 1];
   const ema200 = calcEmaSeries(closes, Math.min(200, closes.length))[closes.length - 1];
-  const st = calcSuperTrend(candles, 10, 3.0);
+  const rsi = calcRsiLast(closes, 14);
+  const atrSeries = calcAtrSeries(candles, 14);
+  const atr = atrSeries[atrSeries.length - 1] || close * 0.008;
+  const atrPct = close > 0 ? (atr / close) * 100 : 1.5;
+  const superTrend = calcSuperTrend(candles, 10, 3.0);
 
-  const bullRibbon = close > ema21 && ema9 > ema21 && ema21 > ema55;
-  const bearRibbon = close < ema21 && ema9 < ema21 && ema21 < ema55;
+  const prior20 = candles.length >= 21 ? candles.slice(-21, -1) : candles.slice(-20);
+  const avgVol20 = calcSmaLast(prior20.map((c) => c.volume), 20);
+  const latestVol = candles[candles.length - 1].volume;
+  const volumeSpike = avgVol20 > 0 ? Number((latestVol / avgVol20).toFixed(2)) : 1;
 
+  let biasScore = 0;
+  const ribbonBull = ema9 > ema21 && ema21 > ema50 && close > ema21;
+  const ribbonBear = ema9 < ema21 && ema21 < ema50 && close < ema21;
+
+  if (ribbonBull) biasScore += 40;
+  else if (ribbonBear) biasScore -= 40;
+  else if (ema9 > ema21) biasScore += 16;
+  else if (ema9 < ema21) biasScore -= 16;
+
+  if (superTrend.direction === 'BULLISH') biasScore += 30;
+  else biasScore -= 30;
+
+  if (rsi >= 45 && rsi <= 62) biasScore += 20;
+  else if (rsi >= 38 && rsi <= 55) biasScore -= 10;
+
+  return {
+    biasScore: Math.max(-100, Math.min(100, biasScore)),
+    close,
+    ema9,
+    ema21,
+    ema50,
+    ema55,
+    ema200,
+    rsi,
+    atr,
+    atrPct,
+    volumeSpike,
+    superTrend,
+    ribbonBull,
+    ribbonBear,
+    ema21DistAtr: atr > 0 ? (close - ema21) / atr : 0
+  };
+}
+
+function summarizeHtfFromCore(
+  core: TimeframeTrendCore | null,
+  timeframe: '1H' | '4H'
+): HtfTimeframeSummary | null {
+  if (!core) return null;
   let bias: HtfBias = 'NEUTRAL';
-  if ((bullRibbon && st.direction === 'BULLISH') || (bullRibbon && close > ema200) || (st.direction === 'BULLISH' && close > ema55 && ema9 >= ema21)) {
+  if (core.ema21 > core.ema50 && core.close > core.ema50 && core.biasScore > 0) {
     bias = 'BULLISH';
-  } else if ((bearRibbon && st.direction === 'BEARISH') || (bearRibbon && close < ema200) || (st.direction === 'BEARISH' && close < ema55 && ema9 <= ema21)) {
+  } else if (core.ema21 < core.ema50 && core.close < core.ema50 && core.biasScore < 0) {
     bias = 'BEARISH';
   }
 
   return {
     timeframe,
     bias,
-    close,
-    ema9,
-    ema21,
-    ema55,
-    ema200,
-    superTrendDirection: st.direction,
-    superTrendLine: st.line
+    close: core.close,
+    ema9: core.ema9,
+    ema21: core.ema21,
+    ema55: core.ema55,
+    ema200: core.ema200,
+    superTrendDirection: core.superTrend.direction,
+    superTrendLine: core.superTrend.line
   };
 }
 
+function evaluateBtcCompletedGuard(
+  btcPrimary: OhlcvCandle[] | undefined,
+  btc1h: OhlcvCandle[] | undefined
+): {
+  btcTrendBias: number;
+  vetoLong: boolean;
+  vetoShort: boolean;
+  drop1BarPct: number;
+  drop4BarPct: number;
+  volRatio: number;
+} {
+  let btcTrendBias = 0;
+  let vetoLong = false;
+  let vetoShort = false;
+  let drop1BarPct = 0;
+  let drop4BarPct = 0;
+  let volRatio = 1.0;
+
+  if (Array.isArray(btcPrimary) && btcPrimary.length >= 21) {
+    const curr = btcPrimary[btcPrimary.length - 1];
+    const prev1 = btcPrimary[btcPrimary.length - 2];
+    const prev4 = btcPrimary[btcPrimary.length - 5];
+    drop1BarPct = prev1.close > 0 ? ((curr.close - prev1.close) / prev1.close) * 100 : 0;
+    drop4BarPct = prev4.close > 0 ? ((curr.close - prev4.close) / prev4.close) * 100 : 0;
+
+    const prior20 = btcPrimary.slice(-21, -1);
+    const avgVol20 = prior20.reduce((sum, b) => sum + b.volume, 0) / prior20.length;
+    volRatio = avgVol20 > 0 ? curr.volume / avgVol20 : 1.0;
+
+    vetoLong = (drop1BarPct <= -0.60 || drop4BarPct <= -1.25) && volRatio >= 1.25;
+    vetoShort = (drop1BarPct >= 0.55 || drop4BarPct >= 1.10) && volRatio >= 1.10;
+  }
+
+  if (Array.isArray(btcPrimary) && btcPrimary.length >= 55 && Array.isArray(btc1h) && btc1h.length >= 55) {
+    const cP = analyzeTimeframeTrendCore(btcPrimary);
+    const c1 = analyzeTimeframeTrendCore(btc1h);
+    if (cP && c1) {
+      btcTrendBias = cP.biasScore * 0.4 + c1.biasScore * 0.6;
+    }
+  }
+
+  return { btcTrendBias, vetoLong, vetoShort, drop1BarPct, drop4BarPct, volRatio };
+}
+
 // ---------------------------------------------------------------------------
-// Public Multi-Confluence Strategy Evaluation Entrypoint
+// Public Classic Multi-Confluence Strategy Evaluation (+10% Net ROI Core)
 // ---------------------------------------------------------------------------
 
 export function evaluateMultiConfluenceSignal(params: {
@@ -489,6 +638,9 @@ export function evaluateMultiConfluenceSignal(params: {
   candlesPrimary: OhlcvCandle[];
   candles1h: OhlcvCandle[];
   candles4h: OhlcvCandle[];
+  btcCandlesPrimary?: OhlcvCandle[];
+  btcCandles1h?: OhlcvCandle[];
+  fundingRatePct?: number | null;
   livePrice?: number;
   config?: Partial<StrategyConfig>;
 }): StrategyEvaluationResult {
@@ -497,14 +649,26 @@ export function evaluateMultiConfluenceSignal(params: {
   const pair = symbol.endsWith('USDT') ? `${symbol.slice(0, -4)}/USDT` : symbol;
   const now = Date.now();
 
-  const primary = params.candlesPrimary;
-  const htf1h = summarizeHtf(params.candles1h, '1H');
-  const htf4h = summarizeHtf(params.candles4h, '4H');
+  const primary = dropUnclosedCandles(params.candlesPrimary, now);
+  const bars1h = dropUnclosedCandles(params.candles1h, now);
+  const bars4h = dropUnclosedCandles(params.candles4h, now);
+  const btcPrimary = params.btcCandlesPrimary ? dropUnclosedCandles(params.btcCandlesPrimary, now) : undefined;
+  const btc1h = params.btcCandles1h ? dropUnclosedCandles(params.btcCandles1h, now) : undefined;
+
+  const corePrimary = analyzeTimeframeTrendCore(primary);
+  const core1h = analyzeTimeframeTrendCore(bars1h);
+  const core4h = analyzeTimeframeTrendCore(bars4h);
+
+  const htf1h = summarizeHtfFromCore(core1h, '1H');
+  const htf4h = summarizeHtfFromCore(core4h, '4H');
 
   const lastPrimary = primary[primary.length - 1];
-  const livePrice = Number.isFinite(params.livePrice) && (params.livePrice || 0) > 0 ? Number(params.livePrice) : lastPrimary?.close || 0;
+  const livePrice =
+    Number.isFinite(params.livePrice) && (params.livePrice || 0) > 0
+      ? Number(params.livePrice)
+      : lastPrimary?.close || 0;
 
-  if (!htf1h || !htf4h || primary.length < 60 || livePrice <= 0) {
+  if (!corePrimary || !core1h || !core4h || !htf1h || !htf4h || livePrice <= 0) {
     return {
       symbol,
       pair,
@@ -517,7 +681,7 @@ export function evaluateMultiConfluenceSignal(params: {
       direction: null,
       passed: false,
       rejectionStage: 'DATA_UNAVAILABLE',
-      blockReasons: ['Insufficient 5M/15M/1H/4H candle history'],
+      blockReasons: ['Insufficient completed 5M/15M/1H/4H candle history'],
       missingCriteria: ['Candle History (<60 bars)'],
       confluenceScore: 0,
       pillars: { trendScore: 0, momentumScore: 0, volatilityScore: 0, volumeScore: 0, structureScore: 0 },
@@ -543,386 +707,276 @@ export function evaluateMultiConfluenceSignal(params: {
       tp3: livePrice,
       rrRatio: 0,
       rrTp3Ratio: 0,
+      leverage: MAX_NEW_SIGNAL_LEVERAGE,
       alignedIndicators: [],
       reasoningSummary: 'Insufficient market history'
     };
   }
 
-  // Primary entry timeframe indicators first so SOFT HTF mode can evaluate 15m/5m reversals cleanly
   const closes = primary.map((c) => c.close);
-  const ema9 = calcEmaSeries(closes, 9)[closes.length - 1];
-  const ema21 = calcEmaSeries(closes, 21)[closes.length - 1];
-  const ema55 = calcEmaSeries(closes, 55)[closes.length - 1];
-  const ema200 = calcEmaSeries(closes, Math.min(200, closes.length))[closes.length - 1];
-  const stPrimary = calcSuperTrend(primary, 10, 3.0);
-  const rsi14 = calcRsiLast(closes, 14);
   const macd = calcMacd(closes);
   const adxData = calcWilderAdx(primary, 14);
-  const atrSeries = calcAtrSeries(primary, 14);
-  const atr14 = atrSeries[atrSeries.length - 1] || livePrice * 0.008;
-  const { vwap, zScore: vwapZ } = calcSessionVwapWithZ(primary);
-  const stDistAtr = atr14 > 0 ? Math.abs(livePrice - stPrimary.line) / atr14 : 0;
+  const { vwap } = calcSessionVwapWithZ(primary);
+  const rsi14 = corePrimary.rsi;
+  const atr14 = corePrimary.atr;
+  const atrPct = corePrimary.atrPct;
+  const volumeRatio = corePrimary.volumeSpike;
 
-  // Volume spike confirmation vs 20-period completed average
-  const volCompleted20 = primary.slice(-21, -1).map((c) => c.volume);
-  const avgVol20 = calcSmaLast(volCompleted20, 20);
-  const prevBarVol = primary[primary.length - 2]?.volume || 0;
-  const currBarVol = primary[primary.length - 1]?.volume || 0;
-  const peakRecentVol = Math.max(prevBarVol, currBarVol);
-  const volumeRatio = avgVol20 > 0 ? Number((peakRecentVol / avgVol20).toFixed(2)) : 1;
-
-  // Determine HTF consensus & candidate direction
-  let htfBias: HtfBias = 'NEUTRAL';
-  if (htf1h.bias === 'BULLISH' && htf4h.bias === 'BULLISH') {
-    htfBias = 'BULLISH';
-  } else if (htf1h.bias === 'BEARISH' && htf4h.bias === 'BEARISH') {
-    htfBias = 'BEARISH';
-  }
-
-  // Primary micro-structure lean
-  let primaryBullVotes = 0;
-  if (ema9 > ema21) primaryBullVotes += 1;
-  if (livePrice > ema21) primaryBullVotes += 1;
-  if (stPrimary.direction === 'BULLISH') primaryBullVotes += 1;
-  if (macd.histogram >= 0) primaryBullVotes += 1;
-  if (livePrice >= vwap) primaryBullVotes += 1;
-  const primaryBias: SignalDirection = primaryBullVotes >= 3 ? 'LONG' : 'SHORT';
-
-  let direction: SignalDirection | null = null;
-  let htfBlocked = false;
-  let htfScoreDelta = 0;
-
-  if (cfg.htfAlignmentMode === 'STRICT') {
-    direction = htfBias === 'BULLISH' ? 'LONG' : htfBias === 'BEARISH' ? 'SHORT' : null;
-    if (!direction) {
-      htfBlocked = true;
-    }
-  } else {
-    // SOFT Mode: 1H+4H alignment boosts score; partial neutral/reversal doesn't hard-block strong 15m setups;
-    // only full opposing 1H+4H against primary direction blocks as hard counter-trend.
-    if (htfBias === 'BULLISH') {
-      direction = 'LONG';
-      htfScoreDelta = 6;
-    } else if (htfBias === 'BEARISH') {
-      direction = 'SHORT';
-      htfScoreDelta = 6;
-    } else {
-      direction = primaryBias;
-      const dirBias: HtfBias = direction === 'LONG' ? 'BULLISH' : 'BEARISH';
-      const oppBias: HtfBias = direction === 'LONG' ? 'BEARISH' : 'BULLISH';
-      if (htf1h.bias === oppBias && htf4h.bias === oppBias) {
-        htfBlocked = true;
-        htfScoreDelta = -12;
-      } else if (htf1h.bias === dirBias || htf4h.bias === dirBias) {
-        htfScoreDelta = htf1h.bias === oppBias || htf4h.bias === oppBias ? -4 : 3;
-      } else {
-        htfScoreDelta = 0;
-      }
-    }
-  }
-
-  const evalDirection: SignalDirection = direction || primaryBias;
+  // Multi-timeframe composite bias
+  const compositeBias = corePrimary.biasScore * 0.25 + core1h.biasScore * 0.40 + core4h.biasScore * 0.35;
+  const evalDirection: SignalDirection = compositeBias >= 0 ? 'LONG' : 'SHORT';
   const isLong = evalDirection === 'LONG';
 
-  // SMC BOS / CHoCH & Swing S/R structure
+  let htfBias: HtfBias = 'NEUTRAL';
+  if (htf1h.bias === 'BULLISH' && htf4h.bias !== 'BEARISH') htfBias = 'BULLISH';
+  else if (htf1h.bias === 'BEARISH' && htf4h.bias !== 'BULLISH') htfBias = 'BEARISH';
+
+  // Confluence Score (positive 0..100 for both LONG & SHORT matching bot_worker.js)
+  const sameSignBonus =
+    Math.sign(corePrimary.biasScore) === Math.sign(core1h.biasScore) &&
+    Math.sign(core1h.biasScore) === Math.sign(core4h.biasScore) &&
+    Math.abs(corePrimary.biasScore) >= 15 &&
+    Math.abs(core1h.biasScore) >= 15 &&
+    Math.abs(core4h.biasScore) >= 15
+      ? 14
+      : 0;
+
+  let confluenceConditionsMet = 0;
+  if (Math.abs(compositeBias) >= 25) confluenceConditionsMet += 1;
+  if ((isLong && corePrimary.superTrend.direction === 'BULLISH') || (!isLong && corePrimary.superTrend.direction === 'BEARISH')) {
+    confluenceConditionsMet += 1;
+  }
+  if ((isLong && core1h.superTrend.direction === 'BULLISH') || (!isLong && core1h.superTrend.direction === 'BEARISH')) {
+    confluenceConditionsMet += 1;
+  }
+  if (sameSignBonus > 0 || (isLong && core1h.biasScore > 15) || (!isLong && core1h.biasScore < -15)) {
+    confluenceConditionsMet += 1;
+  }
+  confluenceConditionsMet += 1; // Exact 1:2.00 Net R:R (+10% Net TP / -5% Net SL)
+
+  const opposingWarnings: string[] = [];
+  if (isLong ? corePrimary.biasScore < 0 : corePrimary.biasScore > 0) opposingWarnings.push('15m Bias');
+  if (isLong ? core1h.biasScore < 0 : core1h.biasScore > 0) opposingWarnings.push('1H Bias');
+  if (isLong ? core4h.biasScore < 0 : core4h.biasScore > 0) opposingWarnings.push('4H Bias');
+  if (isLong ? corePrimary.superTrend.direction === 'BEARISH' : corePrimary.superTrend.direction === 'BULLISH') {
+    opposingWarnings.push('15m ST');
+  }
+  if (isLong ? core1h.superTrend.direction === 'BEARISH' : core1h.superTrend.direction === 'BULLISH') {
+    opposingWarnings.push('1H ST');
+  }
+  const opposingBlocked = opposingWarnings.length >= 2;
+
   const smc = evaluateSmcStructure(primary, evalDirection, atr14);
+
+  const rawScore = Math.round(45 + Math.abs(compositeBias) * 0.55 + sameSignBonus);
+  const scoreCeilingGate = !opposingBlocked && confluenceConditionsMet >= 4;
+  const confluenceScore = Math.max(
+    0,
+    Math.min(
+      99,
+      scoreCeilingGate
+        ? Math.max(80, Math.round(rawScore * 1.15))
+        : Math.min(78, rawScore)
+    )
+  );
+
+  // Pillar attribution for Forward-Test UI metrics
+  const emaStackAligned = isLong ? corePrimary.ribbonBull : corePrimary.ribbonBear;
+  const dualSuperTrendAligned =
+    (isLong && corePrimary.superTrend.direction === 'BULLISH' && core1h.superTrend.direction === 'BULLISH') ||
+    (!isLong && corePrimary.superTrend.direction === 'BEARISH' && core1h.superTrend.direction === 'BEARISH');
+  const trendScore = Math.min(25, (emaStackAligned ? 11 : 0) + (dualSuperTrendAligned ? 14 : corePrimary.superTrend.direction === (isLong ? 'BULLISH' : 'BEARISH') ? 7 : 0));
+  const safeRsi = isLong ? rsi14 >= 43 && rsi14 <= 62 : rsi14 >= 38 && rsi14 <= 55;
+  const momentumScore = (safeRsi ? 12 : 4) + (isLong ? (macd.histogram >= macd.prevHistogram ? 8 : 3) : (macd.histogram <= macd.prevHistogram ? 8 : 3));
+  const diAligned = isLong ? adxData.plusDi > adxData.minusDi : adxData.minusDi > adxData.plusDi;
+  const volatilityScore =
+    (adxData.adx >= cfg.minAdx ? 10 : 0) +
+    (adxData.adxRising ? 5 : 0) +
+    (diAligned ? 5 : 0);
+  const vwapAligned = isLong ? livePrice >= vwap : livePrice <= vwap;
+  const volInSweetSpot = volumeRatio >= cfg.volumeSpikeMultiplier && volumeRatio <= MAX_VOLUME_RATIO;
+  const volumeScore = (volInSweetSpot ? 14 : volumeRatio >= 0.8 ? 6 : 0) + (vwapAligned ? 6 : 0);
+  const structureScore = smc.structureScore;
 
   const blockReasons: string[] = [];
   const missingCriteria: string[] = [];
   const alignedIndicators: string[] = [];
 
-  if (htfBlocked) {
-    const reason = `HTF misaligned (1H=${htf1h.bias}, 4H=${htf4h.bias}, mode=${cfg.htfAlignmentMode})`;
-    blockReasons.push(reason);
-    missingCriteria.push(`HTF ${htf1h.bias}/${htf4h.bias}`);
-  } else if (htfBias !== 'NEUTRAL') {
-    alignedIndicators.push(`HTF 1H+4H ${htfBias}`);
+  // -------------------------------------------------------------------------
+  // Hard Institutional Quality Gates (aligned 1:1 with Classic +10% Net Engine)
+  // -------------------------------------------------------------------------
+  const ema200Aligned1h = isLong ? core1h.close > core1h.ema200 : core1h.close < core1h.ema200;
+
+  // Gate 1: Strict 1H + 4H + 1H EMA200 macro filter
+  let htfBlocked = false;
+  if (cfg.htfAlignmentMode === 'STRICT') {
+    const strictLongOk = isLong && htf1h.bias === 'BULLISH' && htf4h.bias !== 'BEARISH' && ema200Aligned1h;
+    const strictShortOk =
+      !isLong &&
+      htf1h.bias === 'BEARISH' &&
+      ema200Aligned1h &&
+      (htf4h.bias === 'BEARISH' || (htf4h.bias !== 'BULLISH' && confluenceScore >= 85));
+    htfBlocked = !(strictLongOk || strictShortOk);
   } else {
-    alignedIndicators.push(`HTF SOFT (1H:${htf1h.bias} 4H:${htf4h.bias})`);
+    const oppBias: HtfBias = isLong ? 'BEARISH' : 'BULLISH';
+    htfBlocked = !ema200Aligned1h || htf1h.bias === oppBias || (htf1h.bias === oppBias && htf4h.bias === oppBias);
   }
 
-  // ADX guard
-  const adxBlocked = adxData.adx < cfg.minAdx;
-  if (adxBlocked) {
-    blockReasons.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}`);
-    missingCriteria.push(`ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}`);
-  }
-
-  // -------------------------------------------------------------------------
-  // 4 Hard Veto Filters (prevent over-extended, weak-volume & conflicting entries)
-  // -------------------------------------------------------------------------
-  // 1) VWAP & ATR Stretch Guard
-  const vwapStretchVeto = Math.abs(vwapZ) > 1.80;
-  if (vwapStretchVeto) {
-    blockReasons.push(`VETOED: VWAP stretch ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ (> ±1.80σ)`);
-    missingCriteria.push(`VWAP ${vwapZ >= 0 ? '+' : ''}${vwapZ.toFixed(2)}σ`);
-  }
-  const stAtrStretchVeto = stDistAtr > 2.8;
-  if (stAtrStretchVeto) {
-    blockReasons.push(`VETOED: SuperTrend stretch ${stDistAtr.toFixed(2)} ATR (> 2.8 ATR)`);
-    missingCriteria.push(`ST ${stDistAtr.toFixed(2)} ATR`);
-  }
-
-  // 2) Minimum Volume Ratio Filter (>= 0.50x)
-  const minVolumeRatioVeto = volumeRatio < 0.50;
-  if (minVolumeRatioVeto) {
-    blockReasons.push(`VETOED: Volume ratio ${volumeRatio.toFixed(2)}x (< 0.50x minimum)`);
-    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < 0.50x`);
-  }
-
-  // 3) Balanced RSI Safe Zone (LONG <= 68, SHORT >= 32)
-  const rsiOverboughtChase = isLong && rsi14 > 68;
-  const rsiOversoldChase = !isLong && rsi14 < 32;
-  if (rsiOverboughtChase) {
-    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} > 68 (LONG safe-zone limit)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} > 68`);
-  }
-  if (rsiOversoldChase) {
-    blockReasons.push(`VETOED: RSI ${rsi14.toFixed(1)} < 32 (SHORT safe-zone limit)`);
-    missingCriteria.push(`RSI ${rsi14.toFixed(0)} < 32`);
-  }
-
-  // 4) EMA Ribbon No-Conflict Guard
-  const emaRibbonBearish = (ema9 < ema21 && ema21 < ema55) || (livePrice < ema21 && ema9 < ema21);
-  const emaRibbonBullish = (ema9 > ema21 && ema21 > ema55) || (livePrice > ema21 && ema9 > ema21);
-  const emaRibbonConflictVeto = (isLong && emaRibbonBearish) || (!isLong && emaRibbonBullish);
-  if (emaRibbonConflictVeto) {
+  if (htfBlocked) {
     blockReasons.push(
-      `VETOED: EMA Ribbon ${isLong ? 'BEARISH' : 'BULLISH'} opposes ${evalDirection}`
+      `HTF/EMA200 misaligned (1H=${htf1h.bias}, 4H=${htf4h.bias}, 1H_EMA200=${ema200Aligned1h ? 'OK' : 'NO'})`
     );
-    missingCriteria.push(`EMA Ribbon ${isLong ? 'BEARISH' : 'BULLISH'}`);
+    missingCriteria.push(`HTF ${htf1h.bias}/${htf4h.bias}`);
+  } else {
+    alignedIndicators.push(`HTF 1H:${htf1h.bias} 4H:${htf4h.bias}`);
   }
 
-  // -------------------------------------------------------------------------
-  // Weighted Confluence Scoring (0 - 100)
-  // Lower weight on EMA Ribbon / RSI / MACD relative to SuperTrend & Volume/VWAP
-  // -------------------------------------------------------------------------
-  // 1) Trend (25): EMA Ribbon (11) + SuperTrend (14)
-  let trendScore = 0;
-  const emaStackFull = isLong
-    ? ema9 > ema21 && ema21 > ema55 && livePrice > ema200
-    : ema9 < ema21 && ema21 < ema55 && livePrice < ema200;
-  const emaStackPartial = isLong
-    ? livePrice > ema21 && ema9 > ema21
-    : livePrice < ema21 && ema9 < ema21;
-
-  if (emaStackFull) {
-    trendScore += 11;
-    alignedIndicators.push('EMA Ribbon (9/21/55/200)');
-  } else if (emaStackPartial) {
-    trendScore += 8;
-    alignedIndicators.push('EMA Ribbon (9/21)');
-  } else if (isLong ? livePrice > ema21 : livePrice < ema21) {
-    trendScore += 4;
+  // Gate 2: Dual SuperTrend (15m + 1H) & EMA Ribbon (9/21/50)
+  const ribbonVeto = !emaStackAligned || !dualSuperTrendAligned;
+  if (ribbonVeto) {
+    blockReasons.push(
+      `Dual SuperTrend (${corePrimary.superTrend.direction}/${core1h.superTrend.direction}) or EMA Ribbon unaligned`
+    );
+    missingCriteria.push(dualSuperTrendAligned ? 'EMA Ribbon 9/21/50' : 'Dual SuperTrend 15m+1H');
+  } else {
+    alignedIndicators.push('Dual SuperTrend (15m+1H)');
+    alignedIndicators.push('EMA Ribbon (9/21/50)');
   }
 
-  const stAligned = isLong ? stPrimary.direction === 'BULLISH' : stPrimary.direction === 'BEARISH';
-  if (stAligned) {
-    trendScore += 14;
-    alignedIndicators.push('SuperTrend (10,3)');
+  // Gate 3: Wilder ADX >= minAdx (25), Rising ADX, & +DI/-DI confirmation
+  const adxBlocked = adxData.adx < cfg.minAdx || !adxData.adxRising || !diAligned;
+  if (adxBlocked) {
+    blockReasons.push(
+      `ADX ${adxData.adx.toFixed(1)} (min ${cfg.minAdx}, rising=${adxData.adxRising ? 'Y' : 'N'}, DI=${diAligned ? 'OK' : 'OPP'})`
+    );
+    missingCriteria.push(adxData.adx < cfg.minAdx ? `ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}` : 'ADX Slope/DI');
+  } else {
+    alignedIndicators.push(`ADX ${adxData.adx.toFixed(1)} Rising (+DI/-DI)`);
   }
 
-  // 2) Momentum (16): RSI safe zone (8) + MACD alignment (8)
-  let momentumScore = 0;
-  const rsiHealthy = isLong ? rsi14 >= 40 && rsi14 <= 62 : rsi14 >= 38 && rsi14 <= 60;
-  const rsiAcceptable = isLong ? rsi14 >= 32 && rsi14 <= 68 : rsi14 >= 32 && rsi14 <= 68;
-  if (rsiHealthy) {
-    momentumScore += 8;
-    alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Optimal`);
-  } else if (rsiAcceptable && !rsiOverboughtChase && !rsiOversoldChase) {
-    momentumScore += 5;
+  // Gate 4: BTC Trend Bias & Dump/Pump Guard (when BTC bars passed)
+  const btcGuard = evaluateBtcCompletedGuard(btcPrimary, btc1h);
+  const btcBlocked =
+    symbol !== 'BTCUSDT' &&
+    Boolean(btcPrimary?.length) &&
+    ((isLong && (btcGuard.btcTrendBias < 0 || btcGuard.vetoLong)) ||
+      (!isLong && (btcGuard.btcTrendBias > 0 || btcGuard.vetoShort)));
+  if (btcBlocked) {
+    blockReasons.push(
+      `BTC Guard blocked ${evalDirection} (bias=${btcGuard.btcTrendBias.toFixed(1)}, 1b=${btcGuard.drop1BarPct.toFixed(2)}%)`
+    );
+    missingCriteria.push('BTC Trend Guard');
   }
 
-  const macdAligned = isLong
-    ? macd.macdLine > macd.signalLine && macd.histogram >= macd.prevHistogram
-    : macd.macdLine < macd.signalLine && macd.histogram <= macd.prevHistogram;
-  const macdCross = isLong ? macd.histogram > 0 : macd.histogram < 0;
-  if (macdAligned && macdCross) {
-    momentumScore += 8;
-    alignedIndicators.push('MACD Momentum');
-  } else if (macdAligned || macdCross) {
-    momentumScore += 5;
+  // Gate 5: Completed-candle volume sweet spot (1.1x .. 2.2x)
+  const volumeBlocked = !volInSweetSpot;
+  if (volumeBlocked) {
+    blockReasons.push(
+      `Volume ${volumeRatio.toFixed(2)}x outside ${cfg.volumeSpikeMultiplier.toFixed(1)}x-${MAX_VOLUME_RATIO}x`
+    );
+    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x`);
+  } else {
+    alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x Sweet Spot`);
   }
 
-  // 3) Volatility & Trend Strength (20): ADX >= minAdx + DI alignment
-  let volatilityScore = 0;
-  const diAligned = isLong ? adxData.plusDi > adxData.minusDi : adxData.minusDi > adxData.plusDi;
-  if (adxData.adx >= cfg.minAdx) {
-    const strengthBonus = adxData.adx >= 32 ? 12 : adxData.adx >= 24 ? 9 : 7;
-    volatilityScore += strengthBonus;
-    if (diAligned) {
-      volatilityScore += 8;
-      alignedIndicators.push(`ADX ${adxData.adx.toFixed(1)} (+DI/-DI)`);
-    } else {
-      volatilityScore += 3;
+  // Gate 6: Safe RSI zone (43-62 LONG / 38-55 SHORT)
+  if (!safeRsi) {
+    blockReasons.push(`RSI ${rsi14.toFixed(1)} outside ${isLong ? '43-62' : '38-55'} safe zone`);
+    missingCriteria.push(`RSI ${rsi14.toFixed(0)}`);
+  } else {
+    alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Safe Zone`);
+  }
+
+  // Gate 7: ATR14 5x SL Cushion (0.15% - 0.90%)
+  const atrBlocked = atrPct < MIN_ATR14_PCT_FOR_5X || atrPct > MAX_ATR14_PCT_FOR_5X;
+  if (atrBlocked) {
+    blockReasons.push(`ATR14 ${atrPct.toFixed(2)}% outside 0.15%-0.90% (5x SL cushion)`);
+    missingCriteria.push(`ATR ${atrPct.toFixed(2)}%`);
+  }
+
+  // Gate 8: Live Futures Funding Crowd Guard (optional when fetched)
+  let fundingBlocked = false;
+  if (typeof params.fundingRatePct === 'number' && Number.isFinite(params.fundingRatePct)) {
+    const crowdedLong = isLong && params.fundingRatePct >= 0.04;
+    const crowdedShort = !isLong && params.fundingRatePct <= -0.04;
+    if (crowdedLong || crowdedShort) {
+      fundingBlocked = true;
+      blockReasons.push(`Crowded funding ${params.fundingRatePct}%`);
+      missingCriteria.push(`Funding ${params.fundingRatePct}%`);
     }
   }
 
-  // 4) Liquidity / Volume / Flow (24): Volume Spike (14) + Session VWAP (10)
-  let volumeScore = 0;
-  if (volumeRatio >= Math.max(1.5, cfg.volumeSpikeMultiplier + 0.35)) {
-    volumeScore += 14;
-    alignedIndicators.push(`Vol Spike ${volumeRatio.toFixed(2)}x`);
-  } else if (volumeRatio >= cfg.volumeSpikeMultiplier) {
-    volumeScore += 10;
-    alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x SMA20`);
-  } else if (volumeRatio >= 0.50) {
-    volumeScore += 6;
-  }
-
-  const vwapAligned = isLong ? livePrice >= vwap : livePrice <= vwap;
-  if (vwapAligned) {
-    volumeScore += 10;
-    alignedIndicators.push(isLong ? 'Above VWAP' : 'Below VWAP');
-  }
-
-  // Volume/VWAP Gate: Require minimum 0.50x volume AND either volume spike >= multiplier OR VWAP alignment
-  const volumeVwapBlocked =
-    minVolumeRatioVeto ||
-    (volumeRatio < cfg.volumeSpikeMultiplier && !(vwapAligned && volumeRatio >= 0.50));
-  if (volumeVwapBlocked && !minVolumeRatioVeto) {
-    blockReasons.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x & VWAP unaligned`);
-    missingCriteria.push(`Vol ${volumeRatio.toFixed(2)}x < ${cfg.volumeSpikeMultiplier}x`);
-  }
-
-  // 5) Market Structure / SMC (15): BOS / CHoCH + Key S/R
-  const structureScore = smc.structureScore;
-  if (smc.smcStructure !== 'RANGE') {
-    alignedIndicators.push(`SMC ${smc.smcStructure.replace('_', ' ')}`);
-  } else if (smc.nearKeyLevel) {
-    alignedIndicators.push('Key S/R Level');
-  }
-
-  const confluenceScore = Math.min(
-    100,
-    Math.max(
-      0,
-      Math.round(trendScore + momentumScore + volatilityScore + volumeScore + structureScore + htfScoreDelta)
-    )
-  );
-
-  const confluenceBlocked = confluenceScore < cfg.minConfluenceScore;
+  // Gate 9: Confluence Score (LONG >= 80, SHORT >= 82)
+  const requiredScore = isLong ? cfg.minConfluenceScore : Math.max(cfg.minConfluenceScore, 82);
+  const confluenceBlocked = confluenceScore < requiredScore || !scoreCeilingGate;
   if (confluenceBlocked) {
-    blockReasons.push(`Score ${confluenceScore} < ${cfg.minConfluenceScore}`);
-    missingCriteria.push(`Score ${confluenceScore}/${cfg.minConfluenceScore}`);
+    blockReasons.push(`Score ${confluenceScore} < ${requiredScore}`);
+    missingCriteria.push(`Score ${confluenceScore}/${requiredScore}`);
+  }
+
+  if (opposingBlocked) {
+    blockReasons.push(`Opposing indicators veto (${opposingWarnings.length}/5: ${opposingWarnings.join(', ')})`);
+    missingCriteria.push(`${opposingWarnings.length} opposing signals`);
   }
 
   // -------------------------------------------------------------------------
-  // Dynamic Entry Zone, ATR/Swing Stop Loss, and TP1 / TP2 / TP3
+  // Exact 5x Leverage Risk Core: Single +10.0% Net TP & -5.0% Net SL (NO TP2/TP3/BE)
   // -------------------------------------------------------------------------
-  const zoneHalf = Math.min(atr14 * 0.25, livePrice * 0.0022);
+  const effectiveLeverage = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(cfg.leverage || 5)));
+  const feeRate = Number.isFinite(cfg.roundTripFeeRate) ? Number(cfg.roundTripFeeRate) : 0.001;
+  const zoneHalf = Math.min(atr14 * 0.25, livePrice * 0.0025);
   const entryLow = livePrice - zoneHalf;
   const entryHigh = livePrice + zoneHalf;
   const entryPrice = livePrice;
 
-  const minSlDist = atr14 * 1.1;
-  const maxSlDist = atr14 * 2.5;
-  const swingSlDist = isLong
-    ? Math.abs(entryPrice - (smc.recentSwingLow - atr14 * 0.35))
-    : Math.abs((smc.recentSwingHigh + atr14 * 0.35) - entryPrice);
-  const rawSlDist = Number.isFinite(swingSlDist) && swingSlDist > 0 ? swingSlDist : atr14 * 1.5;
-  const slDist = Math.max(minSlDist, Math.min(maxSlDist, rawSlDist));
-  const stopLoss = isLong ? Math.max(entryPrice * 0.5, entryPrice - slDist) : entryPrice + slDist;
+  // Strict -5.0% Net ROI SL (at 5x w/ 0.10% fee = 0.50% lev fee -> 4.50% gross -> 0.90% spot)
+  const feeLevFraction = feeRate * effectiveLeverage;
+  const slMove = Math.max(0.001, (0.05 - feeLevFraction) / effectiveLeverage);
+  const stopLoss = isLong ? entryPrice * (1 - slMove) : entryPrice * (1 + slMove);
 
-  // Safety Filter: Reject signal if 4 or more indicators warn against the entry direction
-  const oppHtfBias: HtfBias = isLong ? 'BEARISH' : 'BULLISH';
-  const opposingWarnings: string[] = [];
-  if (htf1h.bias === oppHtfBias) opposingWarnings.push('1H HTF');
-  if (htf4h.bias === oppHtfBias) opposingWarnings.push('4H HTF');
-  if (isLong ? livePrice < ema21 : livePrice > ema21) opposingWarnings.push('EMA21');
-  if (isLong ? stPrimary.direction === 'BEARISH' : stPrimary.direction === 'BULLISH') opposingWarnings.push('SuperTrend');
-  if (isLong ? macd.histogram < 0 : macd.histogram > 0) opposingWarnings.push('MACD');
-  if (isLong ? adxData.minusDi > adxData.plusDi : adxData.plusDi > adxData.minusDi) opposingWarnings.push('ADX DI');
-  if (isLong ? livePrice < vwap : livePrice > vwap) opposingWarnings.push('VWAP');
-  if (isLong ? rsi14 > 70 : rsi14 < 30) opposingWarnings.push('RSI Extreme');
-  if (isLong
-    ? smc.smcStructure === 'BOS_BEAR' || smc.smcStructure === 'CHOCH_BEAR'
-    : smc.smcStructure === 'BOS_BULL' || smc.smcStructure === 'CHOCH_BULL') {
-    opposingWarnings.push('SMC Structure');
-  }
-
-  const opposingIndicatorsBlocked = opposingWarnings.length >= 4;
-  if (opposingIndicatorsBlocked) {
-    blockReasons.push(`Opposing indicators veto (${opposingWarnings.length}/4+: ${opposingWarnings.join(', ')})`);
-    missingCriteria.push(`${opposingWarnings.length} opposing indicators`);
-  }
-
-  // Exact leverage-based +10% ROI TP1 with dynamic leverage cap & SL distance guard
-  const requestedLeverage =
-    Number.isFinite(cfg.leverage) && Number(cfg.leverage) > 0 ? Number(cfg.leverage) : 20;
-  const slDistancePct = entryPrice > 0 ? (Math.abs(entryPrice - stopLoss) / entryPrice) * 100 : 0;
-  const maxSafeLeverage = slDistancePct > 0 ? Math.max(1, Math.floor(80 / slDistancePct)) : requestedLeverage;
-  const slDistanceBlocked =
-    slDistancePct > 10.0 || (slDistancePct > 3.5 && requestedLeverage >= 15);
-  if (slDistanceBlocked) {
-    blockReasons.push(
-      `SL distance ${slDistancePct.toFixed(2)}% too wide for ${requestedLeverage}x (max safe ${maxSafeLeverage}x)`
-    );
-    missingCriteria.push(`SL ${slDistancePct.toFixed(2)}% (max safe ${maxSafeLeverage}x)`);
-  }
-  const effectiveLeverage = Math.max(1, Math.min(requestedLeverage, maxSafeLeverage));
-  const tp1SpotMove = 0.10 / effectiveLeverage;
-  const tp2Mult = Math.max(1.85, cfg.minRiskReward + 0.05);
+  // Strict +10.0% Net ROI TP1 (at 5x w/ 0.10% fee = 0.10/5 + 0.001 = 2.10% spot)
+  const tp1SpotMove = 0.10 / effectiveLeverage + feeRate;
   const tp1 = isLong
     ? entryPrice * (1 + tp1SpotMove)
     : Math.max(entryPrice * 0.05, entryPrice * (1 - tp1SpotMove));
-  const rawTp2 = isLong ? entryPrice + slDist * tp2Mult : Math.max(entryPrice * 0.05, entryPrice - slDist * tp2Mult);
-  const rawTp3 = isLong ? entryPrice + slDist * 3.0 : Math.max(entryPrice * 0.05, entryPrice - slDist * 3.0);
-  const tp2 = isLong
-    ? Math.max(rawTp2, tp1 * 1.005)
-    : Math.max(entryPrice * 0.05, Math.min(rawTp2, tp1 * 0.995));
-  const tp3 = isLong
-    ? Math.max(rawTp3, tp2 * 1.008)
-    : Math.max(entryPrice * 0.05, Math.min(rawTp3, tp2 * 0.992));
 
-  const actualRisk = Math.abs(entryPrice - stopLoss);
-  const rrRatio = actualRisk > 0 ? Number((Math.abs(tp2 - entryPrice) / actualRisk).toFixed(2)) : 0;
-  const rrTp3Ratio = actualRisk > 0 ? Number((Math.abs(tp3 - entryPrice) / actualRisk).toFixed(2)) : 0;
-
+  const rrRatio = 2.0; // Fixed exact 1:2.00 Net R:R (+10.0% Net / -5.0% Net)
   const rrBlocked = rrRatio < cfg.minRiskReward;
   if (rrBlocked) {
     blockReasons.push(`RR 1:${rrRatio.toFixed(2)} < 1:${cfg.minRiskReward.toFixed(1)}`);
-    missingCriteria.push(`RR 1:${rrRatio.toFixed(2)} < 1:${cfg.minRiskReward.toFixed(1)}`);
   }
 
   let rejectionStage: RejectionStage = 'NONE';
-  if (
-    opposingIndicatorsBlocked ||
-    emaRibbonConflictVeto ||
-    vwapStretchVeto ||
-    stAtrStretchVeto
-  ) {
+  if (opposingBlocked || ribbonVeto || btcBlocked || fundingBlocked) {
     rejectionStage = 'OPPOSING_INDICATORS';
   } else if (htfBlocked) {
     rejectionStage = 'HTF_MISALIGNED';
   } else if (adxBlocked) {
     rejectionStage = 'ADX_LOW';
-  } else if (volumeVwapBlocked || minVolumeRatioVeto) {
+  } else if (volumeBlocked) {
     rejectionStage = 'VOLUME_VWAP';
-  } else if (confluenceBlocked || rsiOverboughtChase || rsiOversoldChase) {
+  } else if (confluenceBlocked || !safeRsi || atrBlocked) {
     rejectionStage = 'CONFLUENCE_LOW';
   } else if (rrBlocked) {
     rejectionStage = 'RR_LOW';
   }
 
   const passed =
-    !opposingIndicatorsBlocked &&
-    !emaRibbonConflictVeto &&
-    !vwapStretchVeto &&
-    !stAtrStretchVeto &&
-    !minVolumeRatioVeto &&
-    !slDistanceBlocked &&
+    !opposingBlocked &&
+    !ribbonVeto &&
     !htfBlocked &&
     !adxBlocked &&
-    !volumeVwapBlocked &&
-    !rsiOverboughtChase &&
-    !rsiOversoldChase &&
+    !btcBlocked &&
+    !volumeBlocked &&
+    safeRsi &&
+    !atrBlocked &&
+    !fundingBlocked &&
     !confluenceBlocked &&
     !rrBlocked;
 
   const reasoningSummary = passed
-    ? alignedIndicators.slice(0, 5).join(' · ')
-    : blockReasons.join(' · ') || 'Awaiting multi-confluence alignment';
+    ? alignedIndicators.slice(0, 4).join(' · ')
+    : blockReasons.join(' · ') || 'Awaiting Dual SuperTrend +10% Net setup';
 
   return {
     symbol,
@@ -964,10 +1018,11 @@ export function evaluateMultiConfluenceSignal(params: {
     entryHigh,
     stopLoss,
     tp1,
-    tp2,
-    tp3,
+    tp2: tp1,
+    tp3: tp1,
     rrRatio,
-    rrTp3Ratio,
+    rrTp3Ratio: rrRatio,
+    leverage: effectiveLeverage,
     alignedIndicators,
     reasoningSummary
   };

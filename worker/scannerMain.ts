@@ -46,13 +46,22 @@ function main() {
     console.log(`[ScannerMain] 24/7 Standalone Scanner health server listening on port ${HEALTH_PORT}`);
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
-    console.log(`[ScannerMain] Received ${signal}, shutting down gracefully...`);
-    acsbScannerService.stop();
-    server.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 3_000);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[ScannerMain] Received ${signal}, sending final heartbeat and shutting down cleanly...`);
+    const forceTimer = setTimeout(() => process.exit(0), 8_500);
+    forceTimer.unref();
+    void acsbScannerService
+      .shutdown(signal)
+      .catch(() => {})
+      .finally(() => {
+        server.close(() => {
+          clearTimeout(forceTimer);
+          process.exit(0);
+        });
+      });
   };
 
   process.on('SIGINT', () => shutdown('SIGINT'));

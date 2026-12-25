@@ -61,7 +61,11 @@ export interface TradeOutcomeClassification {
 
 export const TEN_PERCENT_ROI_THRESHOLD = 10.0;
 export const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
-export const MAX_ACTIVE_TRADES = 50;
+export const MAX_ACTIVE_TRADES = 0; // 0 = Unlimited simultaneous active trades
+
+export function formatActiveCapLabel(cap?: number | null): string {
+  return Number.isFinite(cap) && Number(cap) > 0 ? String(Math.round(Number(cap))) : 'Unlimited';
+}
 
 /**
  * Computes fee-adjusted NET leveraged ROI % for a given exit/target price relative to entry price.
@@ -702,9 +706,9 @@ export function evaluateLockedTenPercentOutcome(
     };
   }
 
-  // Live/extreme check: when only one threshold is crossed, lock it deterministically.
-  // If both extremes were hit without chronological timestamp data, treat SL conservatively.
-  if (hitSlByPrice && !hitWin10ByPrice) {
+  // Live/extreme check: only run when a caller explicitly provides a live price override.
+  // When called with livePrice = null (authoritative DB classification), rely strictly on DB locks/flags.
+  if (validLive !== null && hitSlByPrice && !hitWin10ByPrice) {
     const slRoi = -Math.abs(computeOutcomeRoiPct(trade.direction, entry, sl, lev));
     return {
       status: 'LOSS_SL',
@@ -718,8 +722,8 @@ export function evaluateLockedTenPercentOutcome(
       outcome
     };
   }
-  if (hitWin10ByPrice && !hitSlByPrice) {
-    const winPrice = validLive !== null && (isLong ? validLive >= target10Price : validLive <= target10Price)
+  if (validLive !== null && hitWin10ByPrice && !hitSlByPrice) {
+    const winPrice = (isLong ? validLive >= target10Price : validLive <= target10Price)
       ? validLive
       : target10Price;
     const winRoi = Math.max(
@@ -738,7 +742,7 @@ export function evaluateLockedTenPercentOutcome(
       outcome
     };
   }
-  if (hitSlByPrice && hitWin10ByPrice) {
+  if (validLive !== null && hitSlByPrice && hitWin10ByPrice) {
     const slRoi = -Math.abs(computeOutcomeRoiPct(trade.direction, entry, sl, lev));
     return {
       status: 'LOSS_SL',

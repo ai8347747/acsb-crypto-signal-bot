@@ -279,8 +279,8 @@ function writeCachedSignalsSnapshot(active: SyncedSignalItem[], closed: SyncedSi
 function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: SyncedSignalItem): SyncedSignalItem {
   if (!existing) return incoming;
 
-  // Supabase DB status (`incoming`) is the single source of truth.
-  // Never let a stale localStorage WIN_10_ROI override a closed SL_5_NET / LOSS / sl_hit_before_10 record.
+  // Supabase DB status (`incoming`) is the absolute single source of truth across ALL devices/origins.
+  // Never let browser-local cache or stale localStorage flip/override what Supabase currently stores.
   const incomingBucket = String(incoming.summaryBucket || '').toUpperCase();
   const existingBucket = String(existing.summaryBucket || '').toUpperCase();
 
@@ -296,24 +296,14 @@ function mergeSignalRecord(existing: SyncedSignalItem | undefined, incoming: Syn
         incoming.stoppedOut === true ||
         incoming.slHit === true)
   );
-  const existingLossExplicit = Boolean(
-    existing.slHitBefore10 === true ||
-      existingBucket === 'SL_5_NET' ||
-      existingBucket === 'LOSS' ||
-      existing.lockedStatus === 'LOSS_SL' ||
-      existing.stoppedOut === true ||
-      existing.slHit === true
-  );
-  const existingWin10Explicit = Boolean(
-    !existingLossExplicit &&
-      (existing.hit10PctRoi === true ||
-        existingBucket === 'ROI_10_PLUS' ||
-        existing.lockedStatus === 'WIN_10_ROI')
-  );
+  const incomingPendingExplicit = !incomingWin10Explicit && !incomingLossExplicit;
 
-  // Closed LOSS_SL / SL_5_NET / LOSS is permanently sticky and cannot be flipped to WIN_10_ROI
-  const stickyLoss = incomingLossExplicit || (existingLossExplicit && !incomingWin10Explicit);
-  const stickyWin10 = !stickyLoss && (incomingWin10Explicit || existingWin10Explicit);
+  // Closed LOSS_SL / SL_5_NET / LOSS is sticky only when incoming agrees; if Supabase explicitly says PENDING, trust Supabase.
+  const stickyLoss = incomingLossExplicit;
+  const stickyWin10 = !stickyLoss && incomingWin10Explicit;
+  if (incomingPendingExplicit) {
+    void existingBucket;
+  }
   const slAfter10 = Boolean(
     stickyWin10 &&
       (existing.slAfter10 || incoming.slAfter10 || incoming.stoppedOut || incoming.slHit || existing.stoppedOut || existing.slHit)
@@ -1068,27 +1058,18 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           }
         });
 
-        // Never overwrite valid existing state with an empty payload
-        if (liveClosed.length > 0) {
-          const closedIds = new Set(liveClosed.map((s) => s.id));
-          setClosedSignals((prev) => {
-            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
-            liveClosed.forEach((s) => {
-              map.set(s.id, mergeSignalRecord(map.get(s.id), { ...s, isClosedHistory: true }));
-            });
-            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-          });
-          setSyncedSignals((prev) => prev.filter((s) => !closedIds.has(s.id)));
-        }
+        // Authoritative 1:1 replace from Supabase so Preview and Live Published App always match identically
+        const sortedClosed = liveClosed
+          .map((s) => ({ ...s, isClosedHistory: true }))
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        const closedIds = new Set(sortedClosed.map((s) => s.id));
+        const sortedActive = liveActive
+          .filter((s) => !closedIds.has(s.id))
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 
-        if (liveActive.length > 0) {
-          setSyncedSignals((prev) => {
-            const map = new Map<string, SyncedSignalItem>(prev.map((s) => [s.id, s]));
-            liveActive.forEach((s) => {
-              map.set(s.id, mergeSignalRecord(map.get(s.id), s));
-            });
-            return Array.from(map.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-          });
+        if (allRows.length > 0) {
+          setClosedSignals(sortedClosed);
+          setSyncedSignals(sortedActive);
         }
 
         supabaseErrorFlagRef.current = false;
@@ -1227,11 +1208,9 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const loss10Strict: Array<{ sig: SyncedSignalItem; scoreRoi: number }> = [];
 
     allToday.forEach(sig => {
-      const livePrice = getLivePrice(sig.symbol);
-      const { status, liveRoiPct, lockedRoiPct, outcome } = classifyTodayLiveTrade(
-        sig,
-        livePrice > 0 ? livePrice : null
-      );
+      // Classify strictly from Supabase DB status/outcome (no browser-local live tick overrides)
+      // so AI Studio Preview, Live App, Desktop, and Mobile always report identical counts.
+      const { status, liveRoiPct, lockedRoiPct, outcome } = classifyTodayLiveTrade(sig, null);
 
       if (status === 'WIN_10_ROI') {
         const displayScore = lockedRoiPct ?? (outcome.isTenPercentWin ? outcome.displayRoiPct : liveRoiPct ?? 10);
@@ -1736,47 +1715,13 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       let nextLockedRoiPct = sig.lockedRoiPct;
       let lockJustChanged = false;
 
-      // Exact leverage-based 10% ROI check FIRST (immutable once locked)
-      const hitWin10Live =
-        !nextLockedStatus &&
-        target10Price > 0 &&
-        (isLong ? nextHigh >= target10Price : nextLow <= target10Price);
-
-      // Check Stop Loss using tracked low (LONG) or high (SHORT)
-      const slTriggered = isLong ? nextLow <= sig.stopLossPrice : nextHigh >= sig.stopLossPrice;
-
-      if (hitWin10Live && !slTriggered) {
-        nextLockedStatus = 'WIN_10_ROI';
-        nextLockedAtMs = now;
-        nextLockedPrice = target10Price;
-        nextLockedRoiPct = Math.max(
-          10.0,
-          computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
-        );
-        lockJustChanged = true;
-        saveLockedOutcomeEntry(sig.id, {
-          status: 'WIN_10_ROI',
-          lockedAtMs: nextLockedAtMs,
-          lockedPrice: nextLockedPrice,
-          lockedRoiPct: nextLockedRoiPct
-        });
-      }
+      const slTriggered = false;
+      void target10Price;
+      void lockJustChanged;
 
       if (slTriggered) {
         didChange = true;
         const slRoiPct = computeLevelRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, sig.leverageNum);
-        if (!nextLockedStatus) {
-          nextLockedStatus = 'LOSS_SL';
-          nextLockedAtMs = now;
-          nextLockedPrice = sig.stopLossPrice;
-          nextLockedRoiPct = slRoiPct;
-          saveLockedOutcomeEntry(sig.id, {
-            status: 'LOSS_SL',
-            lockedAtMs: nextLockedAtMs,
-            lockedPrice: nextLockedPrice,
-            lockedRoiPct: nextLockedRoiPct
-          });
-        }
         const periodStr = formatElapsedPeriod(sig.createdAtMs, now);
         const alertKey = `${sig.id}-SL`;
 
@@ -1937,53 +1882,16 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return t;
       });
 
-      if (!nextLockedStatus) {
-        const hit10Target = nextTargets.find(t => t.hit && (t.hitRoiPct ?? 0) >= 10.0);
-        if (hit10Target) {
-          nextLockedStatus = 'WIN_10_ROI';
-          nextLockedAtMs = hit10Target.hitAt || now;
-          nextLockedPrice = hit10Target.price;
-          nextLockedRoiPct = hit10Target.hitRoiPct ?? 10.0;
-          lockJustChanged = true;
-          saveLockedOutcomeEntry(sig.id, {
-            status: 'WIN_10_ROI',
-            lockedAtMs: nextLockedAtMs,
-            lockedPrice: nextLockedPrice,
-            lockedRoiPct: nextLockedRoiPct
-          });
-        }
-      }
-
-      if (targetUpdated || extremeChanged || entryUpdated || lockJustChanged) {
+      // Outcome locks are strictly backend-authoritative (Supabase signals_history).
+      // Browser WS only tracks display extremes and entry zone arrival so devices never diverge.
+      if (extremeChanged || entryUpdated) {
         didChange = true;
-        const win10Locked = nextLockedStatus === 'WIN_10_ROI';
-        const nextStatus: SyncedTradeStatus = win10Locked
-          ? ((highestHit > 0 ? `TP${highestHit} HIT ✅` : 'TP1 HIT ✅') as SyncedTradeStatus)
-          : highestHit > 0
-          ? (`TP${highestHit} HIT ✅` as SyncedTradeStatus)
-          : 'MONITORING';
-
         return {
           ...sig,
           highestPriceSinceSignal: nextHigh,
           lowestPriceSinceSignal: nextLow,
-          targets: nextTargets,
-          entryHit: nextEntryHit || win10Locked,
-          entryHitAt: nextEntryHitAt,
-          highestTpHit: win10Locked ? Math.max(1, highestHit) : highestHit,
-          tp1AlertSent: sig.tp1AlertSent || highestHit >= 1 || win10Locked,
-          tp2AlertSent: sig.tp2AlertSent || highestHit >= 2,
-          frozen: win10Locked ? true : sig.frozen,
-          isClosedHistory: win10Locked ? true : sig.isClosedHistory,
-          hit10PctRoi: win10Locked ? true : sig.hit10PctRoi,
-          hit10PctAt: win10Locked ? (sig.hit10PctAt || new Date(nextLockedAtMs || now).toISOString()) : sig.hit10PctAt,
-          summaryBucket: (win10Locked ? 'ROI_10_PLUS' : sig.summaryBucket) as SummaryBucket | undefined,
-          statusLabel: win10Locked ? 'CLOSED' : sig.statusLabel,
-          status: nextStatus,
-          lockedStatus: nextLockedStatus,
-          lockedAtMs: nextLockedAtMs,
-          lockedPrice: nextLockedPrice,
-          lockedRoiPct: nextLockedRoiPct
+          entryHit: nextEntryHit,
+          entryHitAt: nextEntryHitAt
         };
       }
 

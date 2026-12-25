@@ -423,12 +423,14 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                     </button>
                   </div>
 
-                  {/* Core Live Supabase Metrics Row (Fee-adjusted Net ROI & MAX_ACTIVE_TRADES = 50) */}
+                  {/* Core Live Supabase Metrics Row (Fee-adjusted Net ROI & Unlimited Active Trades) */}
                   <div className="grid grid-cols-4 gap-1.5 pt-1">
                     <div className="bg-[#0B0E14] border border-cyan-500/25 rounded-xl px-2 py-1.5">
                       <p className="text-[8.5px] text-cyan-300 uppercase font-semibold">Active</p>
                       <p className="text-xs font-extrabold text-cyan-300 tabular-nums">
-                        {report.liveStats.activeCount}/{report.liveStats.maxActiveTrades}
+                        {report.liveStats.maxActiveTrades > 0
+                          ? `${report.liveStats.activeCount}/${report.liveStats.maxActiveTrades}`
+                          : `${report.liveStats.activeCount} (∞)`}
                       </p>
                     </div>
                     <div className="bg-[#0B0E14] border border-emerald-500/25 rounded-xl px-2 py-1.5">
@@ -488,13 +490,15 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                   </div>
                 )}
 
-                {/* 2. Bot Health & Capacity (Cap = 50) */}
+                {/* 2. Bot Health & Capacity */}
                 {showBotHealthCard && (
                   <div className="p-3.5 border-b border-slate-800/80 space-y-2.5">
                     <div className="flex items-center justify-between">
                       <h2 className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
                         <Gauge className="w-3.5 h-3.5" />
-                        <span>Bot Health & Capacity (Cap = {report.botHealth.maxActiveTrades})</span>
+                        <span>
+                          Bot Health &amp; Capacity ({report.botHealth.maxActiveTrades > 0 ? `Cap = ${report.botHealth.maxActiveTrades}` : 'Unlimited'})
+                        </span>
                       </h2>
                       <span
                         className={`text-[9px] font-extrabold px-2 py-0.5 rounded border ${
@@ -508,13 +512,23 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                     </div>
                     <div className="space-y-1">
                       <div className="flex justify-between text-[10px] font-semibold text-slate-300">
-                        <span>Filled: {report.botHealth.activeCount}/{report.botHealth.maxActiveTrades} ({report.botHealth.filledPct}%)</span>
-                        <span className="text-cyan-300">Free: {report.botHealth.freeSlots} slots</span>
+                        <span>
+                          {report.botHealth.maxActiveTrades > 0
+                            ? `Filled: ${report.botHealth.activeCount}/${report.botHealth.maxActiveTrades} (${report.botHealth.filledPct}%)`
+                            : `Active: ${report.botHealth.activeCount} trades`}
+                        </span>
+                        <span className="text-cyan-300">
+                          {report.botHealth.maxActiveTrades > 0
+                            ? `Free: ${report.botHealth.freeSlots} slots`
+                            : 'Cap: Unlimited'}
+                        </span>
                       </div>
                       <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400"
-                          style={{ width: `${Math.max(2, report.botHealth.filledPct)}%` }}
+                          style={{
+                            width: `${report.botHealth.maxActiveTrades > 0 ? Math.max(2, report.botHealth.filledPct) : report.botHealth.activeCount > 0 ? 100 : 12}%`
+                          }}
                         />
                       </div>
                     </div>
