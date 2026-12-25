@@ -347,7 +347,43 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isProduction = process.env.NODE_ENV === 'production';
 const PORT = process.env.PORT || 3000;
 
-const BINANCE_HOSTS = ['https://api.binance.com', 'https://data-api.binance.vision', 'https://api1.binance.com'];
+const BINANCE_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com', 'https://api1.binance.com'];
+
+function intervalToBybitServer(interval: string): string {
+  const map: Record<string, string> = {
+    '1m': '1',
+    '3m': '3',
+    '5m': '5',
+    '15m': '15',
+    '30m': '30',
+    '1h': '60',
+    '2h': '120',
+    '4h': '240',
+    '6h': '360',
+    '12h': '720',
+    '1d': 'D',
+    '1w': 'W'
+  };
+  return map[String(interval || '').toLowerCase()] || '60';
+}
+
+function intervalToMsServer(interval: string): number {
+  const map: Record<string, number> = {
+    '1m': 60_000,
+    '3m': 180_000,
+    '5m': 300_000,
+    '15m': 900_000,
+    '30m': 1_800_000,
+    '1h': 3_600_000,
+    '2h': 7_200_000,
+    '4h': 14_400_000,
+    '6h': 21_600_000,
+    '12h': 43_200_000,
+    '1d': 86_400_000,
+    '1w': 604_800_000
+  };
+  return map[String(interval || '').toLowerCase()] || 3_600_000;
+}
 
 async function fetchJsonWithTimeout(url: string, timeoutMs = 8000, headers?: Record<string, string>) {
   const controller = new AbortController();
@@ -363,14 +399,25 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000, headers?: Rec
   }
 }
 
-async function fetchBinanceKlinesServer(symbol: string, interval: string, limit: number) {
+interface ServerKlineBar {
+  openTime: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  closeTime: number;
+  takerBuyBaseVol: number;
+}
+
+async function fetchBinanceKlinesServer(symbol: string, interval: string, limit: number): Promise<ServerKlineBar[]> {
   const now = Date.now();
   for (const host of BINANCE_HOSTS) {
     const data = await fetchJsonWithTimeout(
       `${host}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
     );
     if (Array.isArray(data) && data.length > 0) {
-      const mapped = data.map((k: any[]) => ({
+      const mapped: ServerKlineBar[] = data.map((k: any[]) => ({
         openTime: Number(k[0]),
         open: parseFloat(k[1]),
         high: parseFloat(k[2]),
@@ -378,12 +425,44 @@ async function fetchBinanceKlinesServer(symbol: string, interval: string, limit:
         close: parseFloat(k[4]),
         volume: parseFloat(k[5]),
         closeTime: Number(k[6]),
-        takerBuyBaseVol: parseFloat(k[9])
+        takerBuyBaseVol: parseFloat(k[9] || '0')
       }));
       // Drop any still-forming unclosed candle before running indicators
       const closed = mapped.filter((bar) => Number.isFinite(bar.closeTime) ? bar.closeTime <= now : true);
       return closed.length > 0 ? closed : mapped.slice(0, -1);
     }
+  }
+
+  // Fallback: Bybit public Futures API (/v5/market/kline) when Binance returns 451 or is unavailable
+  const tfMs = intervalToMsServer(interval);
+  const bybitInterval = intervalToBybitServer(interval);
+  const safeLimit = Math.min(1000, Math.max(1, limit));
+  const bybitJson = await fetchJsonWithTimeout(
+    `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(symbol)}&interval=${bybitInterval}&limit=${safeLimit}`
+  );
+  const bybitList = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+  if (bybitList.length > 0) {
+    const mapped: ServerKlineBar[] = bybitList
+      .map((k: any[]): ServerKlineBar => {
+        const openTime = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[5]);
+        return {
+          openTime,
+          open,
+          high: parseFloat(k[2]),
+          low: parseFloat(k[3]),
+          close,
+          volume,
+          closeTime: openTime + tfMs - 1,
+          takerBuyBaseVol: close >= open ? volume * 0.52 : volume * 0.48
+        };
+      })
+      .filter((bar: ServerKlineBar) => Number.isFinite(bar.openTime) && Number.isFinite(bar.close) && bar.close > 0)
+      .sort((a: ServerKlineBar, b: ServerKlineBar) => a.openTime - b.openTime);
+    const closed = mapped.filter((bar) => bar.closeTime <= now);
+    return closed.length > 0 ? closed : mapped.slice(0, -1);
   }
   return [];
 }
@@ -703,7 +782,7 @@ async function startServer() {
     return [];
   }
 
-  // Binance Futures public price proxy endpoint (strictly fapi.binance.com with timeout)
+  // Live price proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
   app.get('/api/binance/prices', async (req, res) => {
     try {
       const symbolsParam = typeof req.query.symbols === 'string' ? req.query.symbols : '';
@@ -719,97 +798,196 @@ async function startServer() {
         }
       }
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      let fapiData: any = null;
-      try {
-        const r = await fetch('https://fapi.binance.com/fapi/v1/ticker/price', { signal: ctrl.signal });
-        if (r.ok) {
-          fapiData = await r.json();
-        }
-      } catch {
-        fapiData = null;
-      } finally {
-        clearTimeout(timer);
-      }
-
-      if (!Array.isArray(fapiData) || fapiData.length === 0) {
-        return res.status(502).json({ error: 'Binance Futures API timeout or unavailable' });
-      }
-
       const requestedSet = requestedSymbols.length > 0 ? new Set(requestedSymbols) : null;
-      const result = fapiData
-        .filter((row: any) => row?.symbol && row?.price && (!requestedSet || requestedSet.has(String(row.symbol).toUpperCase())))
-        .map((row: any) => ({ symbol: String(row.symbol).toUpperCase(), price: String(row.price) }));
+      const mergedMap = new Map<string, string>();
 
+      // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
+      for (const host of BINANCE_HOSTS) {
+        const spotData = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 5000);
+        if (Array.isArray(spotData) && spotData.length > 0) {
+          for (const row of spotData) {
+            const sym = String(row?.symbol || '').toUpperCase();
+            if (sym && row?.price && (!requestedSet || requestedSet.has(sym))) {
+              mergedMap.set(sym, String(row.price));
+            }
+          }
+          break;
+        }
+      }
+
+      // 2. Fallback / supplement: Binance Futures if any requested symbols are missing
+      if (mergedMap.size === 0 || (requestedSet && mergedMap.size < requestedSet.size)) {
+        const fapiData = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4500);
+        if (Array.isArray(fapiData) && fapiData.length > 0) {
+          for (const row of fapiData) {
+            const sym = String(row?.symbol || '').toUpperCase();
+            if (sym && row?.price && !mergedMap.has(sym) && (!requestedSet || requestedSet.has(sym))) {
+              mergedMap.set(sym, String(row.price));
+            }
+          }
+        }
+      }
+
+      // 3. Fallback / supplement: Bybit Linear Futures
+      if (mergedMap.size === 0 || (requestedSet && mergedMap.size < requestedSet.size)) {
+        const bybitJson = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 5000);
+        const rows = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+        for (const row of rows) {
+          const sym = String(row?.symbol || '').toUpperCase();
+          if (sym && row?.lastPrice && !mergedMap.has(sym) && (!requestedSet || requestedSet.has(sym))) {
+            mergedMap.set(sym, String(row.lastPrice));
+          }
+        }
+      }
+
+      if (mergedMap.size === 0) {
+        return res.status(502).json({ error: 'All Binance and Bybit price feeds timed out or returned HTTP 451' });
+      }
+
+      const result = Array.from(mergedMap.entries()).map(([symbol, price]) => ({ symbol, price }));
       res.json(result);
     } catch {
-      res.status(502).json({ error: 'Binance Futures API timeout or unavailable' });
+      res.status(502).json({ error: 'Market prices API timeout or unavailable' });
     }
   });
 
-  // Binance Futures 24hr ticker proxy endpoint (strictly fapi.binance.com with timeout)
+  // 24hr ticker proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
   app.get('/api/binance/ticker24hr', async (req, res) => {
     try {
       const symbolParam = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
+
+      // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
+      for (const host of BINANCE_HOSTS) {
+        const spotUrl = symbolParam
+          ? `${host}/api/v3/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
+          : `${host}/api/v3/ticker/24hr`;
+        const data = await fetchJsonWithTimeout(spotUrl, 5000);
+        if (data && (Array.isArray(data) ? data.length > 0 : Boolean(data.symbol))) {
+          return res.json(data);
+        }
+      }
+
+      // 2. Fallback: Binance Futures
       const fapiUrl = symbolParam
         ? `https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
         : 'https://fapi.binance.com/fapi/v1/ticker/24hr';
-
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const r = await fetch(fapiUrl, { signal: ctrl.signal });
-        if (!r.ok) {
-          return res.status(502).json({ error: `Binance Futures 24hr HTTP ${r.status}` });
-        }
-        const data = await r.json();
-        return res.json(data);
-      } finally {
-        clearTimeout(timer);
+      const fapiData = await fetchJsonWithTimeout(fapiUrl, 4500);
+      if (fapiData && (Array.isArray(fapiData) ? fapiData.length > 0 : Boolean(fapiData.symbol))) {
+        return res.json(fapiData);
       }
+
+      // 3. Fallback: Bybit Linear Futures normalized to Binance 24hr schema
+      const bybitUrl = symbolParam
+        ? `https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(symbolParam)}`
+        : 'https://api.bybit.com/v5/market/tickers?category=linear';
+      const bybitJson = await fetchJsonWithTimeout(bybitUrl, 5000);
+      const list = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+      if (list.length > 0) {
+        const normalized = list.map((row: any) => ({
+          symbol: String(row.symbol || '').toUpperCase(),
+          lastPrice: String(row.lastPrice || '0'),
+          priceChangePercent: String((Number(row.price24hPcnt || 0) * 100).toFixed(2)),
+          highPrice: String(row.highPrice24h || row.lastPrice || '0'),
+          lowPrice: String(row.lowPrice24h || row.lastPrice || '0'),
+          quoteVolume: String(row.turnover24h || '0')
+        }));
+        return res.json(symbolParam ? normalized[0] : normalized);
+      }
+
+      return res.status(502).json({ error: 'All 24hr ticker feeds unavailable' });
     } catch {
-      res.status(502).json({ error: 'Binance Futures 24hr API timeout or unavailable' });
+      res.status(502).json({ error: 'Market 24hr ticker API timeout or unavailable' });
     }
   });
 
-  // Binance Futures klines proxy endpoint (strictly fapi.binance.com with timeout)
+  // Public klines proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
   app.get('/api/binance/klines', async (req, res) => {
     try {
       const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
       const intervalRaw = typeof req.query.interval === 'string' ? req.query.interval.trim() : '1m';
-      const allowedIntervals = new Set(['1m', '5m', '15m', '1h', '4h', '1d']);
+      const allowedIntervals = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d']);
       const interval = allowedIntervals.has(intervalRaw) ? intervalRaw : '1m';
       const startTime = typeof req.query.startTime === 'string' ? parseInt(req.query.startTime, 10) : 0;
       const limitRaw = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 500;
       const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 1000) : 500;
 
       if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
-        return res.status(400).json({ error: 'Invalid Binance Futures symbol' });
+        return res.status(400).json({ error: 'Invalid trading symbol' });
       }
 
-      const url = new URL('https://fapi.binance.com/fapi/v1/klines');
-      url.searchParams.set('symbol', symbol);
-      url.searchParams.set('interval', interval);
-      if (Number.isFinite(startTime) && startTime > 0) {
-        url.searchParams.set('startTime', String(startTime));
-      }
-      url.searchParams.set('limit', String(limit));
+      const buildQs = () => {
+        const qs = new URLSearchParams({ symbol, interval, limit: String(limit) });
+        if (Number.isFinite(startTime) && startTime > 0) qs.set('startTime', String(startTime));
+        return qs.toString();
+      };
+      const queryStr = buildQs();
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      try {
-        const response = await fetch(url.toString(), { signal: ctrl.signal });
-        if (!response.ok) {
-          return res.status(502).json({ error: `Binance Futures klines HTTP ${response.status}` });
+      // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
+      for (const host of BINANCE_HOSTS) {
+        const data = await fetchJsonWithTimeout(`${host}/api/v3/klines?${queryStr}`, 5000);
+        if (Array.isArray(data) && data.length > 0) {
+          return res.json(data);
         }
-        const data = await response.json();
-        return res.json(data);
-      } finally {
-        clearTimeout(timer);
       }
+
+      // 2. Fallback: Binance Futures
+      const fapiData = await fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/klines?${queryStr}`, 5000);
+      if (Array.isArray(fapiData) && fapiData.length > 0) {
+        return res.json(fapiData);
+      }
+
+      // 3. Fallback: Bybit Public Futures API (/v5/market/kline) formatted as Binance kline arrays
+      const tfMs = intervalToMsServer(interval);
+      const bybitParams = new URLSearchParams({
+        category: 'linear',
+        symbol,
+        interval: intervalToBybitServer(interval),
+        limit: String(limit)
+      });
+      if (Number.isFinite(startTime) && startTime > 0) {
+        bybitParams.set('start', String(startTime));
+        if (Date.now() - startTime > limit * tfMs) {
+          bybitParams.set('end', String(startTime + limit * tfMs));
+        }
+      }
+      const bybitJson = await fetchJsonWithTimeout(
+        `https://api.bybit.com/v5/market/kline?${bybitParams.toString()}`,
+        6000
+      );
+      const bybitList = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+      if (bybitList.length > 0) {
+        const tuples = bybitList
+          .map((k: any[]) => {
+            const openTime = Number(k[0]);
+            const open = parseFloat(k[1]);
+            const close = parseFloat(k[4]);
+            const vol = parseFloat(k[5]);
+            const buyVol = Number.isFinite(vol) ? (close >= open ? vol * 0.52 : vol * 0.48) : 0;
+            return [
+              openTime,
+              String(k[1]),
+              String(k[2]),
+              String(k[3]),
+              String(k[4]),
+              String(k[5]),
+              openTime + tfMs - 1,
+              String(k[6] || '0'),
+              0,
+              String(buyVol),
+              '0',
+              '0'
+            ];
+          })
+          .filter((row: any[]) => Number.isFinite(row[0]) && (!Number.isFinite(startTime) || startTime <= 0 || row[0] >= startTime))
+          .sort((a: any[], b: any[]) => a[0] - b[0]);
+        if (tuples.length > 0) {
+          return res.json(tuples);
+        }
+      }
+
+      return res.status(502).json({ error: 'All kline feeds failed or returned HTTP 451' });
     } catch (err: any) {
-      res.status(502).json({ error: 'Binance Futures klines API timeout or unavailable', message: err.message });
+      res.status(502).json({ error: 'Klines API timeout or unavailable', message: err.message });
     }
   });
 
@@ -866,33 +1044,45 @@ async function startServer() {
         isSignalWithinDayBounds(sig as TimestampedTradeLike, bounds.startOfDayMs, bounds.endOfDayMs)
       );
 
-      // Fetch fresh live prices in one batched request (Binance Futures -> Spot fallback)
+      // Fetch fresh live prices in one batched request (data-api.binance.vision -> Binance Futures -> Bybit Linear fallback)
       const priceMap = new Map<string, number>();
       let priceSource = 'none';
       if (todaySignals.length > 0) {
-        const fapiPrices = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4000);
-        if (Array.isArray(fapiPrices) && fapiPrices.length > 0) {
-          for (const row of fapiPrices) {
-            const p = parseFloat(row?.price);
-            if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
-              priceMap.set(row.symbol.toUpperCase(), p);
+        for (const host of BINANCE_HOSTS) {
+          const spotPrices = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 4000);
+          if (Array.isArray(spotPrices) && spotPrices.length > 0) {
+            for (const row of spotPrices) {
+              const p = parseFloat(row?.price);
+              if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
+                priceMap.set(row.symbol.toUpperCase(), p);
+              }
+            }
+            priceSource = 'binance_vision';
+            break;
+          }
+        }
+        const bybitPrices = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 4000);
+        const bybitRows = Array.isArray(bybitPrices?.result?.list) ? bybitPrices.result.list : [];
+        if (bybitRows.length > 0) {
+          for (const row of bybitRows) {
+            const sym = typeof row?.symbol === 'string' ? row.symbol.toUpperCase() : '';
+            const p = parseFloat(row?.lastPrice);
+            if (sym && !priceMap.has(sym) && Number.isFinite(p) && p > 0) {
+              priceMap.set(sym, p);
             }
           }
-          priceSource = 'binance_futures';
+          if (priceSource === 'none') priceSource = 'bybit_linear';
         }
         if (priceMap.size === 0) {
-          for (const host of BINANCE_HOSTS) {
-            const spotPrices = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 4000);
-            if (Array.isArray(spotPrices) && spotPrices.length > 0) {
-              for (const row of spotPrices) {
-                const p = parseFloat(row?.price);
-                if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
-                  priceMap.set(row.symbol.toUpperCase(), p);
-                }
+          const fapiPrices = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4000);
+          if (Array.isArray(fapiPrices) && fapiPrices.length > 0) {
+            for (const row of fapiPrices) {
+              const p = parseFloat(row?.price);
+              if (typeof row?.symbol === 'string' && Number.isFinite(p) && p > 0) {
+                priceMap.set(row.symbol.toUpperCase(), p);
               }
-              priceSource = 'binance_spot';
-              break;
             }
+            priceSource = 'binance_futures';
           }
         }
       }

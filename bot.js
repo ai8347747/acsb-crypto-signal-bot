@@ -39,13 +39,14 @@ try {
   // Environment variables in GitHub Actions are provided directly via secrets/env
 }
 
-// Binance public REST endpoints with mirror fallbacks (prevents HTTP 451 on CI runners)
+// Binance public REST endpoints (data-api.binance.vision avoids HTTP 451 on US runners) with mirror & Bybit Futures fallbacks
 const BINANCE_BASES = [
+  'https://data-api.binance.vision',
   'https://api.binance.com',
-  'https://api1.binance.com',
-  'https://data-api.binance.vision'
+  'https://api1.binance.com'
 ];
-let preferredBinanceBase = null;
+let preferredBinanceBase = 'https://data-api.binance.vision';
+const geoBlockedBinanceBases = new Set();
 
 // Configured Top USDT pairs matching the frontend Dynamic Market Scanner
 const CONFIGURED_USDT_PAIRS = [
@@ -304,13 +305,52 @@ function sleep(ms) {
 }
 
 // ---------------------------------------------------------------------------
-// Binance Public REST Data Fetching (Node.js fetch)
+// Binance & Bybit Futures Public REST Data Fetching (Node.js fetch)
 // ---------------------------------------------------------------------------
 
+function intervalToBybit(interval) {
+  const map = {
+    '1m': '1',
+    '3m': '3',
+    '5m': '5',
+    '15m': '15',
+    '30m': '30',
+    '1h': '60',
+    '2h': '120',
+    '4h': '240',
+    '6h': '360',
+    '12h': '720',
+    '1d': 'D',
+    '1w': 'W'
+  };
+  return map[String(interval || '').toLowerCase()] || '60';
+}
+
+function intervalToMs(interval) {
+  const map = {
+    '1m': 60_000,
+    '3m': 180_000,
+    '5m': 300_000,
+    '15m': 900_000,
+    '30m': 1_800_000,
+    '1h': 3_600_000,
+    '2h': 7_200_000,
+    '4h': 14_400_000,
+    '6h': 21_600_000,
+    '12h': 43_200_000,
+    '1d': 86_400_000,
+    '1w': 604_800_000
+  };
+  return map[String(interval || '').toLowerCase()] || 3_600_000;
+}
+
 async function fetchBinanceJson(endpointPath) {
-  const orderedBases = preferredBinanceBase
-    ? [preferredBinanceBase, ...BINANCE_BASES.filter((b) => b !== preferredBinanceBase)]
-    : BINANCE_BASES;
+  const available = BINANCE_BASES.filter((b) => !geoBlockedBinanceBases.has(b));
+  const pool = available.length > 0 ? available : BINANCE_BASES;
+  const orderedBases =
+    preferredBinanceBase && pool.includes(preferredBinanceBase)
+      ? [preferredBinanceBase, ...pool.filter((b) => b !== preferredBinanceBase)]
+      : pool;
 
   let lastError = null;
   for (const base of orderedBases) {
@@ -320,8 +360,9 @@ async function fetchBinanceJson(endpointPath) {
       const res = await fetch(`${base}${endpointPath}`, { signal: controller.signal });
       clearTimeout(timeout);
       if (!res.ok) {
-        if (res.status === 451 && base === preferredBinanceBase) {
-          preferredBinanceBase = null;
+        if (res.status === 451) {
+          geoBlockedBinanceBases.add(base);
+          if (base === preferredBinanceBase) preferredBinanceBase = null;
         }
         lastError = new Error(`${base}${endpointPath} -> HTTP ${res.status}`);
         continue;
@@ -336,6 +377,65 @@ async function fetchBinanceJson(endpointPath) {
     }
   }
   throw lastError || new Error(`Failed to fetch ${endpointPath}`);
+}
+
+async function fetchBybitKlines(symbol, interval, { limit = 100, startTime } = {}) {
+  const tfMs = intervalToMs(interval);
+  const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 100));
+  const params = new URLSearchParams({
+    category: 'linear',
+    symbol: String(symbol || '').toUpperCase(),
+    interval: intervalToBybit(interval),
+    limit: String(safeLimit)
+  });
+  if (Number.isFinite(startTime) && startTime > 0) {
+    const startMs = Math.floor(startTime);
+    params.set('start', String(startMs));
+    if (Date.now() - startMs > safeLimit * tfMs) {
+      params.set('end', String(startMs + safeLimit * tfMs));
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const url = `https://api.bybit.com/v5/market/kline?${params.toString()}`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Bybit ${url} -> HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    const list = Array.isArray(json?.result?.list) ? json.result.list : [];
+    if (list.length === 0) return [];
+    const mapped = list
+      .map((k) => {
+        const openTime = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const high = parseFloat(k[2]);
+        const low = parseFloat(k[3]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[5]);
+        return {
+          openTime,
+          open,
+          high,
+          low,
+          close,
+          volume,
+          closeTime: openTime + tfMs - 1,
+          takerBuyBaseVol: close >= open ? volume * 0.52 : volume * 0.48
+        };
+      })
+      .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+      .sort((a, b) => a.openTime - b.openTime);
+
+    if (Number.isFinite(startTime) && startTime > 0) {
+      return mapped.filter((b) => b.openTime >= Math.floor(startTime));
+    }
+    return mapped;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function fetchLivePricesMap(symbols) {
@@ -355,7 +455,27 @@ async function fetchLivePricesMap(symbols) {
       }
     }
   } catch {
-    // Fall back to OKX / CoinGecko public APIs below
+    // Fall back to Bybit / OKX / CoinGecko public APIs below
+  }
+
+  const missingAfterBinance = symbols.filter((s) => !(priceMap[s] > 0));
+  if (missingAfterBinance.length > 0) {
+    try {
+      const bybitRes = await fetch('https://api.bybit.com/v5/market/tickers?category=linear');
+      if (bybitRes.ok) {
+        const bybitJson = await bybitRes.json();
+        const rows = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+        for (const row of rows) {
+          const sym = String(row?.symbol || '').toUpperCase();
+          const p = parseFloat(row?.lastPrice);
+          if (wanted.has(sym) && !(priceMap[sym] > 0) && Number.isFinite(p) && p > 0) {
+            priceMap[sym] = p;
+          }
+        }
+      }
+    } catch {
+      // Try OKX next
+    }
   }
 
   if (Object.keys(priceMap).length === 0) {
@@ -416,18 +536,38 @@ async function fetchKlines(symbol, interval, { limit = 100, startTime, includeOp
   if (Number.isFinite(startTime) && startTime > 0) {
     params.set('startTime', String(Math.floor(startTime)));
   }
-  const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`);
-  if (!Array.isArray(raw)) return [];
-  const parsed = raw.map((k) => ({
-    openTime: Number(k[0]),
-    open: parseFloat(k[1]),
-    high: parseFloat(k[2]),
-    low: parseFloat(k[3]),
-    close: parseFloat(k[4]),
-    volume: parseFloat(k[5]),
-    closeTime: Number(k[6]),
-    takerBuyBaseVol: parseFloat(k[9])
-  }));
+
+  let parsed = [];
+  let binanceErr = null;
+  try {
+    const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`);
+    if (Array.isArray(raw)) {
+      parsed = raw
+        .map((k) => ({
+          openTime: Number(k[0]),
+          open: parseFloat(k[1]),
+          high: parseFloat(k[2]),
+          low: parseFloat(k[3]),
+          close: parseFloat(k[4]),
+          volume: parseFloat(k[5]),
+          closeTime: Number(k[6]),
+          takerBuyBaseVol: parseFloat(k[9])
+        }))
+        .filter((b) => Number.isFinite(b.close) && b.close > 0);
+    }
+  } catch (err) {
+    binanceErr = err;
+  }
+
+  if (parsed.length === 0) {
+    try {
+      parsed = await fetchBybitKlines(symbol, interval, { limit, startTime });
+    } catch (bybitErr) {
+      if (binanceErr) throw binanceErr;
+      throw bybitErr;
+    }
+  }
+
   if (includeOpen || parsed.length <= 1) return parsed;
   const nowMs = Date.now();
   const closed = parsed.filter((b) => !Number.isFinite(b.closeTime) || b.closeTime <= nowMs);

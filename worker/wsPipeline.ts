@@ -19,9 +19,9 @@ export const TOP_50_FUTURES_PAIRS: string[] = [
 const TIMEFRAMES: WorkerTimeframe[] = ['1m', '5m', '15m', '1h', '4h'];
 const MAX_BUFFER_CANDLES = 500;
 const BINANCE_REST_HOSTS = [
+  'https://data-api.binance.vision',
   'https://fapi.binance.com',
-  'https://api.binance.com',
-  'https://data-api.binance.vision'
+  'https://api.binance.com'
 ];
 
 export interface AggTradeTick {
@@ -226,6 +226,42 @@ export class FuturesWebSocketPipeline {
       } catch {
         // Try next mirror
       }
+    }
+    // Fallback: Bybit public Futures API (/v5/market/kline)
+    try {
+      const bybitInterval = tf === '1m' ? '1' : tf === '5m' ? '5' : tf === '15m' ? '15' : tf === '1h' ? '60' : '240';
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(
+        `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(symbol)}&interval=${bybitInterval}&limit=${Math.min(1000, limit)}`,
+        { signal: ctrl.signal }
+      );
+      clearTimeout(t);
+      if (res.ok) {
+        const json = (await res.json()) as { result?: { list?: unknown[][] } };
+        const list = Array.isArray(json?.result?.list) ? json.result.list : [];
+        if (list.length > 0) {
+          return list
+            .map((row: any[]) => {
+              const open = parseFloat(row[1]);
+              const close = parseFloat(row[4]);
+              const volume = parseFloat(row[5]);
+              return {
+                openTime: Number(row[0]),
+                open,
+                high: parseFloat(row[2]),
+                low: parseFloat(row[3]),
+                close,
+                volume,
+                takerBuyBaseVol: close >= open ? volume * 0.52 : volume * 0.48
+              };
+            })
+            .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+            .sort((a, b) => a.openTime - b.openTime);
+        }
+      }
+    } catch {
+      // Non-fatal fallback
     }
     return [];
   }

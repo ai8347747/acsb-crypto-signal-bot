@@ -1388,26 +1388,49 @@ export const SignalSyncProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const loadKlinesForSignal = async (sig: SyncedSignalItem) => {
       klinesCheckedRef.current.add(sig.id);
       try {
+        const visionUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(sig.symbol)}&interval=1m&startTime=${sig.trackingStartedAtMs}&limit=1000`;
         const directUrl = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(sig.symbol)}&interval=1m&startTime=${sig.trackingStartedAtMs}&limit=1000`;
-        const mirrorUrl = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(sig.symbol)}&interval=1m&startTime=${sig.trackingStartedAtMs}&limit=1000`;
         let rawKlines: unknown = null;
 
         for (const url of [
-          directUrl,
-          mirrorUrl,
-          `/api/binance/klines?symbol=${encodeURIComponent(sig.symbol)}&startTime=${sig.trackingStartedAtMs}&limit=1000`
+          visionUrl,
+          `/api/binance/klines?symbol=${encodeURIComponent(sig.symbol)}&startTime=${sig.trackingStartedAtMs}&limit=1000`,
+          directUrl
         ]) {
           try {
             const res = await fetch(url);
             if (res.ok) {
               const json = await res.json();
-              if (Array.isArray(json)) {
+              if (Array.isArray(json) && json.length > 0) {
                 rawKlines = json;
                 break;
               }
             }
           } catch {
             // Try next endpoint
+          }
+        }
+
+        if (!Array.isArray(rawKlines) || rawKlines.length === 0) {
+          try {
+            const bybitRes = await fetch(
+              `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(sig.symbol)}&interval=1&start=${Math.floor(sig.trackingStartedAtMs)}&limit=1000`
+            );
+            if (bybitRes.ok) {
+              const bybitJson = await bybitRes.json();
+              const list = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+              if (list.length > 0) {
+                rawKlines = [...list]
+                  .reverse()
+                  .map((k: string[]): [number, string, string, string, string, string, number] => {
+                    const openTime = Number(k[0]);
+                    return [openTime, String(k[1]), String(k[2]), String(k[3]), String(k[4]), String(k[5]), openTime + 59_999];
+                  })
+                  .sort((a, b) => a[0] - b[0]);
+              }
+            }
+          } catch {
+            // Non-fatal Bybit fallback failure
           }
         }
 

@@ -315,8 +315,15 @@ export async function fetchSpotPerpBasis(symbol: string): Promise<SpotPerpBasisS
   if (hit) return hit;
 
   const [spotRes, perpRes] = await Promise.all([
-    fetchJsonSafe<{ price?: string }>(`https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
-    fetchJsonSafe<{ price?: string }>(`${FAPI_BASE}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`)
+    fetchJsonSafe<{ price?: string }>(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe<{ price?: string }>(`${FAPI_BASE}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`).then(async (r) => {
+      if (r?.price) return r;
+      const bybit = await fetchJsonSafe<{ result?: { list?: Array<{ lastPrice?: string }> } }>(
+        `https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(sym)}`
+      );
+      const p = bybit?.result?.list?.[0]?.lastPrice;
+      return p ? { price: p } : null;
+    })
   ]);
 
   const spotPrice = spotRes?.price ? parseFloat(spotRes.price) : NaN;
