@@ -1061,32 +1061,20 @@ export const ForwardTestDashboard: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-1.5 text-[10px] font-mono tabular-nums pt-1.5 border-t border-slate-800/70">
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono tabular-nums pt-1.5 border-t border-slate-800/70">
                     <div>
                       <span className="text-slate-500 block">Entry</span>
                       <span className="text-slate-200">${fmtPrice(t.entryPrice)}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">SL</span>
+                      <span className="text-slate-500 block">SL (-5% Net)</span>
                       <span className="text-rose-400">${fmtPrice(t.stopLoss)}</span>
                     </div>
                     <div>
                       <span className={t.tp1Hit ? 'text-emerald-400 block font-bold' : 'text-slate-500 block'}>
-                        TP1{t.tp1Hit ? ' ✓' : ''}
+                        TP (+10% Net){t.tp1Hit ? ' ✓' : ''}
                       </span>
-                      <span className="text-slate-200">${fmtPrice(t.tp1)}</span>
-                    </div>
-                    <div>
-                      <span className={t.tp2Hit ? 'text-emerald-400 block font-bold' : 'text-slate-500 block'}>
-                        TP2{t.tp2Hit ? ' ✓' : ''}
-                      </span>
-                      <span className="text-slate-200">${fmtPrice(t.tp2)}</span>
-                    </div>
-                    <div>
-                      <span className={t.tp3Hit ? 'text-emerald-400 block font-bold' : 'text-slate-500 block'}>
-                        TP3{t.tp3Hit ? ' ✓' : ''}
-                      </span>
-                      <span className="text-slate-200">${fmtPrice(t.tp3)}</span>
+                      <span className="text-emerald-300">${fmtPrice(t.tp1)}</span>
                     </div>
                   </div>
                 </div>

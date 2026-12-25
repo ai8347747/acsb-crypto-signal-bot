@@ -63,29 +63,19 @@ export function computeSignalRiskMetrics(params: {
 }
 
 export function formatAcsbSignalExact(sig: AcsbSignal): string {
-  return `AMTOLA CRYPTO SIGNALS BOT(ACSB)
+  const tp1 = sig.scalpingTargets[0];
+  return `AMTOLA CRYPTO SIGNALS BOT (ACSB) — Classic Scanner
 🪙 Coin : ${sig.coin}
-𝓓𝓲𝓻𝓮𝓬𝓽𝓲𝓸𝓷 : ${sig.direction}
+Direction : ${sig.direction}
 Leverage : ${sig.leverage}
 ★ Entry : ${sig.entryRange} ★
 
-🔥Stoploss : ${sig.stopLoss} ${sig.stopLossDetail}🔥
-
-ミ★ SCALPING ★彡
-Target 1 - ${sig.scalpingTargets[0]?.price} (${sig.scalpingTargets[0]?.roi})
-Target 2 - ${sig.scalpingTargets[1]?.price} (${sig.scalpingTargets[1]?.roi})
-Target 3 - ${sig.scalpingTargets[2]?.price} (${sig.scalpingTargets[2]?.roi})
-ミ★ DAY TRADING ★彡
-Target 4 - ${sig.dayTradingTargets[0]?.price} (${sig.dayTradingTargets[0]?.roi})
-Target 5 - ${sig.dayTradingTargets[1]?.price} (${sig.dayTradingTargets[1]?.roi})
-Target 6 - ${sig.dayTradingTargets[2]?.price} (${sig.dayTradingTargets[2]?.roi})
-ミ★ SWING TRADING ★彡
-Target 7 - ${sig.swingTradingTargets[0]?.price} (${sig.swingTradingTargets[0]?.roi})
-Target 8 - ${sig.swingTradingTargets[1]?.price} (${sig.swingTradingTargets[1]?.roi})
+🎯 Target (+10.0% Net ROI) : ${tp1?.price || 'N/A'} (${tp1?.roi || '+10.0% Net'})
+🛡 Stop Loss (-5.0% Net ROI) : ${sig.stopLoss} ${sig.stopLossDetail}
 
 💼 Margin : ${sig.margin}
 📊 Position Size : ${sig.positionSize}
-🎯 Risk / Reward (TP3) : ${sig.riskReward}`;
+🎯 Risk / Reward : ${sig.riskReward}`;
 }
 
 export const TOP_50_SCANNED_COINS: ScannedCoin[] = [

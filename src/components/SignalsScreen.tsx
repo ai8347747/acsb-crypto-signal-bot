@@ -39,10 +39,6 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
   } = useSignalSync();
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
-  // State toggle:
-  // State A: No coins >= 85% (Empty state with radar/scanner animation)
-  // State B: Coins >= 85% meet threshold (Formatted signal cards, automatically synced to Portfolio)
-  const [simulationMode, setSimulationMode] = useState<'ACTIVE' | 'STANDBY'>('ACTIVE');
   const [filter, setFilter] = useState<'All' | 'LONG' | 'SHORT'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -61,7 +57,6 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     const match = syncedSignals.find(s => s.id === focusedSignalId);
     if (!match) return;
 
-    setSimulationMode('ACTIVE');
     setFilter('All');
     setSearchQuery('');
     setHighlightedId(match.id);
@@ -93,8 +88,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  // In STANDBY mode, display State A radar; in ACTIVE mode, display all shared synced signals
-  const activeSyncedSignals: SyncedSignalItem[] = simulationMode === 'STANDBY' ? [] : syncedSignals;
+  const activeSyncedSignals: SyncedSignalItem[] = syncedSignals;
 
   const filteredSignals = activeSyncedSignals.filter(sig => {
     const matchesFilter = filter === 'All' || sig.direction === filter;
@@ -105,7 +99,6 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
   });
 
   const handleSyncGitHub = async () => {
-    setSimulationMode('ACTIVE');
     const count = await syncFromGitHub(false);
     setSyncToast(`Synced ${count} signal${count === 1 ? '' : 's'} from Supabase signals_history!`);
     setTimeout(() => setSyncToast(null), 4000);
@@ -249,42 +242,14 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
         )}
       </div>
 
-      {/* State Switcher for Previewing State A (Empty Radar) vs State B (Generated Signals) */}
-      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl p-2.5 mb-3.5 backdrop-blur-md shadow-xl z-10 relative">
-        <div className="flex items-center justify-between mb-1.5 text-[10px] text-[#94A3B8]">
-          <span className="font-semibold text-slate-300">Scanner Threshold Controller</span>
-          <span className="text-emerald-400 font-mono font-bold">Rule: ≥80% (82% SHORT) • 15m + 1H/4H MTF</span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            onClick={() => setSimulationMode('ACTIVE')}
-            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              simulationMode === 'ACTIVE'
-                ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow-lg shadow-emerald-500/20'
-                : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
-            }`}
-          >
-            <Zap className="w-3.5 h-3.5 text-emerald-300" />
-            <span>State B: Verified (≥80%)</span>
-          </button>
-
-          <button
-            onClick={() => setSimulationMode('STANDBY')}
-            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              simulationMode === 'STANDBY'
-                ? 'bg-gradient-to-r from-amber-600 to-orange-500 text-white shadow-lg shadow-amber-500/20'
-                : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
-            }`}
-          >
-            <Radar className="w-3.5 h-3.5 text-amber-300 animate-spin" />
-            <span>State A: Radar (&lt;80%)</span>
-          </button>
-        </div>
+      {/* Live Rule Summary Banner */}
+      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl px-3 py-2 mb-3.5 flex items-center justify-between text-[10px] backdrop-blur-md">
+        <span className="font-semibold text-slate-300">Classic Scanner • Single Target</span>
+        <span className="text-emerald-400 font-mono font-bold">5x • +10.0% Net TP / -5.0% SL</span>
       </div>
 
-      {/* STATE A: EMPTY STATE WITH RADAR/SCANNER ANIMATION */}
-      {simulationMode === 'STANDBY' || activeSyncedSignals.length === 0 ? (
+      {/* EMPTY STATE WITH RADAR/SCANNER ANIMATION (Only when 0 real active signals exist) */}
+      {activeSyncedSignals.length === 0 ? (
         <div className="bg-[#131722]/90 border border-slate-800 rounded-3xl p-6 text-center shadow-2xl relative overflow-hidden backdrop-blur-md my-4">
           <div className="relative w-44 h-44 mx-auto mb-6 flex items-center justify-center">
             <div className="absolute inset-0 rounded-full border border-emerald-500/20 animate-ping opacity-25" />
@@ -300,7 +265,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
           </div>
 
           <h2 className="text-base font-extrabold text-white mb-2 leading-snug">
-            {isSyncingGitHub && simulationMode === 'ACTIVE'
+            {isSyncingGitHub
               ? 'Loading Active Signals from Supabase...'
               : 'No High-Confidence Signals Currently.'}
           </h2>
@@ -513,87 +478,36 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                     </span>
                   </div>
 
-                  {/* Take Profit Target Sections (Scalping, Day Trading, Swing Trading) */}
-                  <div className="space-y-2 mb-3 bg-[#0B0E14]/80 p-3 rounded-2xl border border-slate-800 font-mono text-[11px]">
-                    {/* SCALPING */}
-                    <div>
-                      <div className="text-amber-400 font-extrabold text-center text-xs tracking-wider mb-1">
-                        ミ★ SCALPING ★彡
-                      </div>
-                      <div className="space-y-1">
-                        {sig.scalpingTargets.map((tp) => {
-                          const syncedTarget = syncedSig.targets.find(t => t.level === tp.targetNum);
-                          const isHit = Boolean(syncedTarget?.hit);
-                          return (
-                            <div
-                              key={tp.targetNum}
-                              className={`flex items-center justify-between px-2 py-0.5 rounded ${
-                                isHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
-                              }`}
-                            >
-                              <span className={isHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
-                                Target {tp.targetNum} - {tp.price} {isHit ? '✅' : ''}
-                              </span>
-                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* DAY TRADING */}
-                    <div className="pt-1.5 border-t border-slate-800/80">
-                      <div className="text-blue-400 font-extrabold text-center text-xs tracking-wider mb-1">
-                        ミ★ DAY TRADING ★彡
-                      </div>
-                      <div className="space-y-1">
-                        {sig.dayTradingTargets.map((tp) => {
-                          const syncedTarget = syncedSig.targets.find(t => t.level === tp.targetNum);
-                          const isHit = Boolean(syncedTarget?.hit);
-                          return (
-                            <div
-                              key={tp.targetNum}
-                              className={`flex items-center justify-between px-2 py-0.5 rounded ${
-                                isHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
-                              }`}
-                            >
-                              <span className={isHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
-                                Target {tp.targetNum} - {tp.price} {isHit ? '✅' : ''}
-                              </span>
-                              <span className="text-emerald-400 font-bold">({tp.roi})</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* SWING TRADING */}
-                    {sig.swingTradingTargets.length > 0 && (
-                      <div className="pt-1.5 border-t border-slate-800/80">
-                        <div className="text-purple-400 font-extrabold text-center text-xs tracking-wider mb-1">
-                          ミ★ SWING TRADING ★彡
+                  {/* Single Target (+10.0% Net ROI after trading fees) */}
+                  {(() => {
+                    const tp1 = sig.scalpingTargets[0];
+                    const syncedTarget = syncedSig.targets.find((t) => t.level === 1);
+                    const isHit = Boolean(syncedTarget?.hit || syncedSig.hit10PctRoi || syncedSig.highestTpHit >= 1);
+                    return (
+                      <div
+                        className={`mb-3 rounded-2xl border p-3 font-mono ${
+                          isHit
+                            ? 'bg-emerald-500/15 border-emerald-500/40'
+                            : 'bg-[#0B0E14]/85 border-emerald-500/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px] mb-1">
+                          <span className="font-bold uppercase tracking-wider text-emerald-400">
+                            Target (+10.0% Net ROI)
+                          </span>
+                          <span className="text-slate-400">After 0.10% fee</span>
                         </div>
-                        <div className="space-y-1">
-                          {sig.swingTradingTargets.map((tp) => {
-                            const extraHit = Boolean(syncedSig.extraTargets.find(et => et.targetNum === tp.targetNum)?.hit);
-                            return (
-                              <div
-                                key={tp.targetNum}
-                                className={`flex items-center justify-between px-2 py-0.5 rounded ${
-                                  extraHit ? 'bg-emerald-500/15 border border-emerald-500/30' : 'bg-slate-900/50'
-                                }`}
-                              >
-                                <span className={extraHit ? 'text-emerald-300 font-bold' : 'text-slate-300'}>
-                                  Target {tp.targetNum} - {tp.price} {extraHit ? '✅' : ''}
-                                </span>
-                                <span className="text-emerald-400 font-bold">({tp.roi})</span>
-                              </div>
-                            );
-                          })}
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-black text-white">
+                            {tp1?.price || 'N/A'} {isHit ? '✅ HIT' : ''}
+                          </span>
+                          <span className="font-black text-emerald-400">
+                            {tp1?.roi || '+10.0% Net ROI'}
+                          </span>
                         </div>
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
 
                   {/* Risk & Margin Info */}
                   <div className="space-y-1 mb-4 bg-[#0B0E14] p-3 rounded-2xl border border-slate-800 font-mono text-[11px]">

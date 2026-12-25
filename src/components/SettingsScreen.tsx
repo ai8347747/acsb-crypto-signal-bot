@@ -232,7 +232,7 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
             {[
               { key: 'newSignal' as const, label: 'New Signal Generated (BUY / SELL)' },
               { key: 'entryHit' as const, label: 'Entry Point Hit' },
-              { key: 'tpHit' as const, label: 'Take Profit Hit (TP1 - TP5)' },
+              { key: 'tpHit' as const, label: 'Target Hit (+10.0% Net ROI)' },
               { key: 'slHit' as const, label: 'Stop Loss (SL) Hit' },
               { key: 'whaleAlerts' as const, label: 'Whale & High-Volatility Scanner Alerts' },
               { key: 'priceSummary' as const, label: 'Price Alerts & Daily Market Summary' }

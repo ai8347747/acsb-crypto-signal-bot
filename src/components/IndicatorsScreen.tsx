@@ -1018,10 +1018,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                           SL {formatDynamicPrice(risk.sl_price)}
                         </span>
                         <span className="text-emerald-300">
-                          TP1 {formatDynamicPrice(risk.tp1_price)}
-                        </span>
-                        <span className="text-cyan-300">
-                          TP2 {formatDynamicPrice(risk.tp2_price)}
+                          TP (+10% Net) {formatDynamicPrice(risk.tp1_price)}
                         </span>
                       </div>
                     )}

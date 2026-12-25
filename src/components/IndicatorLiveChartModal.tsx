@@ -700,15 +700,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
           lineWidth: 1,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: 'TP1'
-        }),
-        candleSeries.createPriceLine({
-          price: tradeLevels.tp2,
-          color: '#2DD4BF',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'TP2'
+          title: 'TP (+10%)'
         }),
         candleSeries.createPriceLine({
           price: tradeLevels.sl,
@@ -716,7 +708,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: 'SL'
+          title: 'SL (-5%)'
         })
       );
     }
@@ -1214,7 +1206,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
 
           {/* Retired Python SuperTenEngine panel removed (Classic Scanner only) */}
 
-          {/* EP / TP1 / TP2 / SL Levels */}
+          {/* EP / TP (+10% Net) / SL (-5% Net) Levels */}
           {tradeLevels && (
             <div className="bg-[#0F1821] border border-slate-800/90 rounded-2xl p-3.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400 mb-2">
@@ -1229,7 +1221,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
                   {tradeLevels.direction}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1.5 text-center font-mono tabular-nums">
+              <div className="grid grid-cols-3 gap-1.5 text-center font-mono tabular-nums">
                 <div className="bg-[#091017] border border-sky-500/30 rounded-xl p-2">
                   <div className="text-[9px] text-sky-400 font-bold">EP</div>
                   <div className="text-[11px] font-bold text-white mt-0.5 truncate">
@@ -1237,19 +1229,13 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
                   </div>
                 </div>
                 <div className="bg-[#091017] border border-emerald-500/30 rounded-xl p-2">
-                  <div className="text-[9px] text-emerald-400 font-bold">TP1</div>
+                  <div className="text-[9px] text-emerald-400 font-bold">TP (+10%)</div>
                   <div className="text-[11px] font-bold text-emerald-300 mt-0.5 truncate">
                     ${formatDynamicPrice(tradeLevels.tp1)}
                   </div>
                 </div>
-                <div className="bg-[#091017] border border-teal-500/30 rounded-xl p-2">
-                  <div className="text-[9px] text-teal-400 font-bold">TP2</div>
-                  <div className="text-[11px] font-bold text-teal-300 mt-0.5 truncate">
-                    ${formatDynamicPrice(tradeLevels.tp2)}
-                  </div>
-                </div>
                 <div className="bg-[#091017] border border-rose-500/30 rounded-xl p-2">
-                  <div className="text-[9px] text-rose-400 font-bold">SL</div>
+                  <div className="text-[9px] text-rose-400 font-bold">SL (-5%)</div>
                   <div className="text-[11px] font-bold text-rose-300 mt-0.5 truncate">
                     ${formatDynamicPrice(tradeLevels.sl)}
                   </div>

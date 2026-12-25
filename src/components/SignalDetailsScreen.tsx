@@ -278,7 +278,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
   }
 
   const handleCopy = async () => {
-    const text = `ACSB Signal Details: ${activeSignal.type} ${activeSignal.pair}\nEntry: ${activeSignal.entryZone}\nTP1: ${activeSignal.tp1}\nTP2: ${activeSignal.tp2}\nTP3: ${activeSignal.tp3}\nSL: ${activeSignal.stopLoss}\nSignal Score: ${activeSignal.confidenceScore}% | Live Confluence: ${metrics.passedCount}/5 (${metrics.confluenceScore}%)`;
+    const text = `ACSB Signal Details: ${activeSignal.type} ${activeSignal.pair}\nEntry: ${activeSignal.entryZone}\nTarget (+10% Net): ${activeSignal.tp1}\nSL (-5% Net): ${activeSignal.stopLoss}\nSignal Score: ${activeSignal.confidenceScore}% | Live Confluence: ${metrics.passedCount}/5 (${metrics.confluenceScore}%)`;
     try {
       await navigator.clipboard.writeText(text);
     } catch {

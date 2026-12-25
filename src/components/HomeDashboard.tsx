@@ -227,7 +227,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
         </div>
       </div>
 
-      {/* Live Remote Python Quant Engine Connection Status */}
+      {/* Live Classic Scanner Engine Connection Status */}
       <div className="mb-5">
         <PythonEngineStatusBadge
           livePingMs={apiPingMs}

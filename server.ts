@@ -593,42 +593,21 @@ async function startServer() {
       })
     : null;
 
-  // Keep data/signals-state.json continuously refreshed with live Binance 1h/4h klines
+  // On-demand Classic Scanner worker trigger (manual endpoint only; 24/7 schedule runs via GitHub Actions)
   let botRunning = false;
   async function runLiveScannerBot() {
     if (botRunning) return { ok: false, message: 'Scan already in progress' };
     botRunning = true;
     try {
-      await execFileAsync('node', ['bot.js'], { cwd: __dirname, timeout: 120_000 });
+      await execFileAsync('node', ['bot_worker.js', '--single-run'], { cwd: __dirname, timeout: 120_000 });
       return { ok: true };
     } catch (err: any) {
-      console.warn('[Server] Background bot.js scan warning:', err?.message || err);
+      console.warn('[Server] On-demand bot_worker.js scan warning:', err?.message || err);
       return { ok: false, message: err?.message || 'Scan failed' };
     } finally {
       botRunning = false;
     }
   }
-
-  // Trigger initial live scan if state file is missing or older than 5 minutes, then refresh every 5 minutes
-  try {
-    const statePath = path.resolve(__dirname, 'data', 'signals-state.json');
-    let shouldRunNow = true;
-    if (fs.existsSync(statePath)) {
-      const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-      const lastRunMs = parsed?.lastRunAt ? Date.parse(parsed.lastRunAt) : 0;
-      if (Number.isFinite(lastRunMs) && Date.now() - lastRunMs < 5 * 60 * 1000) {
-        shouldRunNow = false;
-      }
-    }
-    if (shouldRunNow) {
-      void runLiveScannerBot();
-    }
-  } catch {
-    void runLiveScannerBot();
-  }
-  setInterval(() => {
-    void runLiveScannerBot();
-  }, 5 * 60 * 1000);
 
   // Digital Asset Links for Android TWA full-screen verification
   app.get('/.well-known/assetlinks.json', (req, res) => {
@@ -644,12 +623,11 @@ async function startServer() {
   });
 
   // API Routes
-  app.get('/api/health', async (_req, res) => {
-    const pythonStatus = await checkPythonEngineHealth(false);
+  app.get('/api/health', (_req, res) => {
     res.json({
       status: 'active',
-      engine: 'Amtola Crypto Signal Bot (ACSB) v5.0',
-      pythonEngine: pythonStatus
+      engine: 'Amtola Crypto Signal Bot (ACSB) — Classic Scanner',
+      uptimeSec: Math.round(process.uptime())
     });
   });
 
@@ -2792,8 +2770,8 @@ $${live.fmt(tp3Price)}
   // -------------------------------------------------------------------------
   // 24/7 Continuous Scanner & Forward-Test Performance API Routes
   // -------------------------------------------------------------------------
-  app.get('/api/healthz', async (_req, res) => {
-    const status = await acsbScannerService.getStatusSnapshotAsync();
+  app.get('/api/healthz', (_req, res) => {
+    const status = acsbScannerService.getStatusSnapshot();
     res.json({
       ok: true,
       scannerRunning: status.running,

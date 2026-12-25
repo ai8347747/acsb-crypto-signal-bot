@@ -72,37 +72,28 @@ function computeProgressBarPct(
   tp2: number,
   currentPrice: number
 ): number {
-  if (!currentPrice || !ep || !sl || !tp1 || !tp2) return 25;
-  // Piecewise segments mapped to visual anchor positions:
-  // SL = 0%, EP = 25%, TP1 = 62.5%, TP2 = 100%
+  if (!currentPrice || !ep || !sl || !tp1) return 33;
+  // Single-target visual anchors: SL = 0%, EP = 33%, TP (+10% Net) = 100%
   if (direction === 'LONG') {
     if (currentPrice <= sl) return 0;
     if (currentPrice <= ep) {
       const span = Math.max(1e-9, ep - sl);
-      return ((currentPrice - sl) / span) * 25;
+      return ((currentPrice - sl) / span) * 33;
     }
     if (currentPrice <= tp1) {
       const span = Math.max(1e-9, tp1 - ep);
-      return 25 + ((currentPrice - ep) / span) * 37.5;
-    }
-    if (currentPrice <= tp2) {
-      const span = Math.max(1e-9, tp2 - tp1);
-      return 62.5 + ((currentPrice - tp1) / span) * 37.5;
+      return 33 + ((currentPrice - ep) / span) * 67;
     }
     return 100;
   } else {
     if (currentPrice >= sl) return 0;
     if (currentPrice >= ep) {
       const span = Math.max(1e-9, sl - ep);
-      return ((sl - currentPrice) / span) * 25;
+      return ((sl - currentPrice) / span) * 33;
     }
     if (currentPrice >= tp1) {
       const span = Math.max(1e-9, ep - tp1);
-      return 25 + ((ep - currentPrice) / span) * 37.5;
-    }
-    if (currentPrice >= tp2) {
-      const span = Math.max(1e-9, tp1 - tp2);
-      return 62.5 + ((tp1 - currentPrice) / span) * 37.5;
+      return 33 + ((ep - currentPrice) / span) * 67;
     }
     return 100;
   }
@@ -1099,20 +1090,11 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                           if (sig.summaryBucket === 'ROI_10_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin) {
                             return '+10% Net Profit';
                           }
-                          if (sLabel.includes('TP2') || sig.highestTpHit === 2) {
-                            return 'TP2 Hit';
-                          }
-                          if (sLabel.includes('TP1') || sig.highestTpHit === 1) {
-                            return 'TP1 Hit';
-                          }
-                          if (sig.outcome.isBreakevenSmall) {
-                            return 'Trade Closed (BE)';
-                          }
                           if (sLabel === 'CLOSED' || sig.isClosedHistory) {
                             return 'Trade Closed';
                           }
                           if (sig.highestTpHit >= 1 || sig.targets.some((t) => Boolean(t.hit))) {
-                            return `Active • TP${sig.highestTpHit} Hit`;
+                            return '+10% Target Hit';
                           }
                           if (sLabel === 'ACTIVE' || sig.entryHit || !sig.outcome.isPending) {
                             return 'Active Trade';
@@ -1199,7 +1181,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                     </div>
                   </div>
 
-                  {/* Real-Time Horizontal Price Progress Bar: SL -> EP -> TP1 -> TP2 */}
+                  {/* Real-Time Horizontal Price Progress Bar: SL (-5% Net) -> EP -> TP (+10% Net) */}
                   <div className="mt-3 pt-2.5 border-t border-slate-800/80">
                     <div className="flex items-center justify-between text-[9px] font-mono tabular-nums mb-1.5">
                       <span className="text-rose-400">
@@ -1208,11 +1190,8 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       <span className="text-cyan-300 font-bold">
                         EP ${formatDynamicPrice(sig.entryPrice)}
                       </span>
-                      <span className="text-emerald-300">
-                        TP1 ${formatDynamicPrice(sig.tp1Price)}
-                      </span>
                       <span className="text-emerald-400 font-bold">
-                        TP2 ${formatDynamicPrice(sig.tp2Price)}
+                        TP (+10%) ${formatDynamicPrice(sig.tp1Price)}
                       </span>
                     </div>
 
@@ -1220,26 +1199,22 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                       {/* SL -> EP Danger Zone */}
                       <div
                         className="absolute inset-y-0 left-0 rounded-l-full bg-rose-500/25"
-                        style={{ width: '25%' }}
+                        style={{ width: '33%' }}
                       />
-                      {/* EP -> TP2 Profit Zone */}
+                      {/* EP -> TP (+10% Net) Profit Zone */}
                       <div
-                        className="absolute inset-y-0 left-[25%] rounded-r-full bg-gradient-to-r from-cyan-500/40 via-emerald-500/60 to-emerald-400/80"
-                        style={{ width: `${Math.max(0, sig.progressPct - 25)}%` }}
+                        className="absolute inset-y-0 left-[33%] rounded-r-full bg-gradient-to-r from-cyan-500/40 via-emerald-500/60 to-emerald-400/80"
+                        style={{ width: `${Math.max(0, sig.progressPct - 33)}%` }}
                       />
-                      {/* Anchor ticks for EP (25%), TP1 (62.5%) */}
+                      {/* Anchor tick for EP (33%) */}
                       <span
                         className="absolute top-1/2 -translate-y-1/2 w-0.5 h-3.5 bg-cyan-400"
-                        style={{ left: '25%' }}
-                      />
-                      <span
-                        className="absolute top-1/2 -translate-y-1/2 w-0.5 h-3 bg-emerald-400/70"
-                        style={{ left: '62.5%' }}
+                        style={{ left: '33%' }}
                       />
                       {/* Live Price Needle */}
                       <span
                         className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full border-2 border-[#080E14] shadow ${
-                          sig.progressPct < 25 ? 'bg-rose-400' : 'bg-cyan-300'
+                          sig.progressPct < 33 ? 'bg-rose-400' : 'bg-emerald-300'
                         }`}
                         style={{ left: `${Math.max(2, Math.min(98, sig.progressPct))}%` }}
                       />
@@ -1259,40 +1234,42 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                   </div>
                 </div>
 
-                {/* Multi-Level Target Tracking Grid: TP1 to TP5 + SL */}
-                <div className="grid grid-cols-3 gap-1.5 bg-[#080E14]/90 p-2 rounded-2xl border border-slate-800/80 mb-3 text-center font-mono tabular-nums text-[10px]">
-                  {sig.targets.map((tp) => {
-                    const targetRoiPct = computeLevelRoiPct(
+                {/* Single-Target Risk Grid: Target (+10% Net) vs Stop Loss (-5% Net) */}
+                <div className="grid grid-cols-2 gap-2 bg-[#080E14]/90 p-2 rounded-2xl border border-slate-800/80 mb-3 text-center font-mono tabular-nums text-[10px]">
+                  {(() => {
+                    const tp1 = sig.targets[0];
+                    const tpHit = Boolean(tp1?.hit || sig.hit10PctRoi || sig.outcome.isTenPercentWin);
+                    const tpPrice = tp1?.price || sig.tp1Price;
+                    const tpRoiPct = computeLevelRoiPct(
                       sig.direction,
                       sig.entryPrice,
-                      tp.price,
+                      tpPrice,
                       sig.leverageNum
                     );
                     return (
                       <div
-                        key={tp.level}
-                        className={`rounded-xl py-1.5 px-1 border ${
-                          tp.hit
+                        className={`rounded-xl py-2 px-2 border ${
+                          tpHit
                             ? 'bg-emerald-500/15 border-emerald-500/40'
                             : 'bg-slate-900/40 border-slate-800/60'
                         }`}
                       >
                         <div className="text-[#94A3B8] text-[9px]">
-                          {tp.label} {tp.hit ? '✅' : ''}
+                          Target (+10% Net) {tpHit ? '✅' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${
-                            tp.hit ? 'text-emerald-400' : 'text-emerald-400/80'
+                            tpHit ? 'text-emerald-400' : 'text-emerald-400/80'
                           }`}
                         >
-                          ${tp.priceFormatted}
+                          ${formatDynamicPrice(tpPrice)}
                         </div>
-                        <div className={`text-[9px] font-bold ${tp.hit ? 'text-emerald-300' : 'text-slate-400'}`}>
-                          +{targetRoiPct.toFixed(1)}%
+                        <div className={`text-[9px] font-bold ${tpHit ? 'text-emerald-300' : 'text-slate-400'}`}>
+                          +{tpRoiPct.toFixed(1)}% Gross
                         </div>
                       </div>
                     );
-                  })}
+                  })()}
 
                   {(() => {
                     const slRoiPct = computeLevelRoiPct(
@@ -1304,7 +1281,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                     const isRunnerStopAfterWin = sig.outcome.isTenPercentWin && sig.outcome.hadRunnerStopOut;
                     return (
                       <div
-                        className={`rounded-xl py-1.5 px-1 border ${
+                        className={`rounded-xl py-2 px-2 border ${
                           sig.outcome.isStrictLoss
                             ? 'bg-rose-500/20 border-rose-500/50'
                             : isRunnerStopAfterWin
@@ -1313,7 +1290,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         }`}
                       >
                         <div className="text-[#94A3B8] text-[9px]">
-                          Stop Loss {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
+                          Stop Loss (-5% Net) {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${
@@ -1327,7 +1304,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                             isRunnerStopAfterWin ? 'text-slate-400' : 'text-rose-400/80'
                           }`}
                         >
-                          {slRoiPct.toFixed(1)}%
+                          {slRoiPct.toFixed(1)}% Gross
                         </div>
                       </div>
                     );
