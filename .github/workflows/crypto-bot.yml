@@ -47,8 +47,34 @@ jobs:
           echo "HAS_TELEGRAM_BOT_TOKEN=$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo true || echo false)"
           echo "HAS_TELEGRAM_CHAT_ID=$([ -n "$TELEGRAM_CHAT_ID" ] && echo true || echo false)"
           echo "APP_BASE_URL=$APP_BASE_URL"
+          if [ -z "$SUPABASE_URL" ] || { [ -z "$SUPABASE_SERVICE_ROLE_KEY" ] && [ -z "$SUPABASE_ANON_KEY" ]; }; then
+            echo "::warning::Supabase credentials are missing; signals will not persist to signals_history."
+          fi
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::Telegram credentials are missing; alerts will be skipped."
+          fi
           node --check bot_worker.js
           node --check scripts/bot-worker.js
+          node --check bot.js
+          node --check permanentLog.js
+          node --check telegramDeepLinks.js
+          node --input-type=module -e "
+            import { buildNewSignalTelegramMessage, buildFollowUpTelegramMessage } from './telegramDeepLinks.js';
+            const n = buildNewSignalTelegramMessage({ signalId: 'CHECK-1', pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, stopLossPrice: 99.1, targets: [{ level: 1, price: 102.1, expectedRoiPct: 10 }], score: 85, riskReward: '1:2.00 (Net)' });
+            const w = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'TP1', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 102.1, roiPct: 10 });
+            const l = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'SL', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 99.1, roiPct: -5 });
+            if (!n.html.includes('+10.0% Net ROI') || !w.html.includes('+10% NET ROI HIT') || !l.html.includes('SL HIT')) {
+              throw new Error('Telegram formatter smoke check failed');
+            }
+            console.log('Preflight formatter smoke check: OK');
+          "
+          echo "Checking bot_worker.js for undeclared targetLevel reference..."
+          if grep -nE '^[[:space:]]*targetLevel,' bot_worker.js | grep -q .; then
+            grep -nE 'const targetLevel|function formatTelegramTpSlHtml\(\{[^}]*targetLevel' bot_worker.js | grep -q . || {
+              echo "::error::bot_worker.js references targetLevel without declaring it!"
+              exit 1
+            }
+          fi
 
       - name: Run continuous Classic Scanner worker (5h cycle, 15s pause)
         env:
@@ -70,6 +96,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ ! -f data/signals-state.json ]; then
             echo "data/signals-state.json not found — skipping commit (Supabase signals_history is source of truth)"
+            exit 0
+          fi
+          if git check-ignore -q data/signals-state.json; then
+            echo "data/signals-state.json is ignored — skipping commit"
             exit 0
           fi
           git add data/signals-state.json

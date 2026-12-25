@@ -1277,9 +1277,7 @@ export class AcsbScannerService {
       stopLossFormatted: `$${formatPrice(trade.stopLoss)}`,
       stopLossPrice: trade.stopLoss,
       targets: [
-        { level: 1, price: trade.tp1, priceFormatted: formatPrice(trade.tp1), expectedRoiPct: movePct(trade.tp1) },
-        { level: 2, price: trade.tp2, priceFormatted: formatPrice(trade.tp2), expectedRoiPct: movePct(trade.tp2) },
-        { level: 3, price: trade.tp3, priceFormatted: formatPrice(trade.tp3), expectedRoiPct: movePct(trade.tp3) }
+        { level: 1, price: trade.tp1, priceFormatted: formatPrice(trade.tp1), expectedRoiPct: movePct(trade.tp1) }
       ],
       score: trade.confluenceScore,
       riskReward: `1:${trade.rrRatio.toFixed(2)}`,
@@ -1305,29 +1303,15 @@ export class AcsbScannerService {
     trade: ForwardTestTrade,
     event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT'
   ): Promise<void> {
+    if (event === 'TP2_HIT' || event === 'TP3_HIT') return;
     if (event === 'TP1_HIT' && trade.tp1AlertSent) return;
-    if (event === 'TP2_HIT' && trade.tp2AlertSent) return;
     if (event === 'SL_HIT' && trade.slAlertSent) return;
 
     const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
     const levNum = 5;
-    const eventType =
-      event === 'SL_HIT'
-        ? 'SL'
-        : event === 'TP2_HIT'
-        ? 'TP2'
-        : event === 'TP3_HIT'
-        ? 'TP3'
-        : 'TP1';
-    const targetLevel = event === 'TP3_HIT' ? 3 : event === 'TP2_HIT' ? 2 : 1;
-    const eventPrice =
-      event === 'TP3_HIT'
-        ? trade.tp3
-        : event === 'TP2_HIT'
-        ? trade.tp2
-        : event === 'TP1_HIT'
-        ? trade.tp1
-        : trade.stopLoss;
+    const eventType = event === 'SL_HIT' ? 'SL' : 'TP1';
+    const targetLevel = 1;
+    const eventPrice = event === 'TP1_HIT' ? trade.tp1 : trade.stopLoss;
     const roiPct =
       ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
         Math.max(1e-9, trade.entryPrice)) *
@@ -1349,7 +1333,7 @@ export class AcsbScannerService {
       periodText: formatDuration((trade.closedAt || Date.now()) - trade.openedAt),
       chatId,
       telegramMessageId: trade.telegramMessageId,
-      tab: event === 'SL_HIT' || event === 'TP3_HIT' ? 'portfolio' : 'signals'
+      tab: event === 'SL_HIT' ? 'portfolio' : 'signals'
     });
 
     const res = await this.sendTelegram(msg.html, {
@@ -1362,7 +1346,6 @@ export class AcsbScannerService {
 
     if (res.ok) {
       if (event === 'TP1_HIT') trade.tp1AlertSent = true;
-      if (event === 'TP2_HIT') trade.tp2AlertSent = true;
       if (event === 'SL_HIT') trade.slAlertSent = true;
     }
   }

@@ -74,10 +74,11 @@ const TOP_USDT_PAIRS = [
 const STRICT_SCORE_THRESHOLD = 80;
 const MIN_SCORE_LONG = 80;
 const MIN_SCORE_SHORT = 82;
-const MIN_ADX_TREND = 19;
-const MIN_VOLUME_RATIO = 1.0;
+const MIN_ADX_TREND = 25;
+const MIN_VOLUME_RATIO = 1.1;
+const MAX_VOLUME_RATIO = 2.2;
 const MIN_ATR14_PCT_FOR_5X = 0.15;
-const MAX_ATR14_PCT_FOR_5X = 1.35;
+const MAX_ATR14_PCT_FOR_5X = 0.90;
 const DEFAULT_LEVERAGE = 5;
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const STOP_LOSS_NET_ROI_PCT = 5.0;
@@ -198,7 +199,7 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       riskReward: sig.riskReward ?? null,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
-      source: 'CLASSIC_SCANNER_WORKER'
+      source: sig.source || 'CLASSIC_SCANNER_WORKER'
     },
     created_at: new Date(createdMs).toISOString(),
     updated_at: new Date(nowMs).toISOString()
@@ -650,7 +651,30 @@ function analyzeSingleTimeframe(candles) {
   }
 
   const clamped = Math.max(-100, Math.min(100, bias));
-  return { bias: clamped, rsi, atrPct, volumeSpike, takerBuyRatio, reasons };
+  const ema21DistAtr = atr > 0 ? (lastClose - e21) / atr : 0;
+  const ribbonBull = e9 > e21 && e21 > e50 && lastClose > e21;
+  const ribbonBear = e9 < e21 && e21 < e50 && lastClose < e21;
+  const stSlice = candles.slice(-80);
+  let superTrendDir = 0;
+  if (stSlice.length >= 12) {
+    const trs = [stSlice[0].high - stSlice[0].low];
+    for (let i = 1; i < stSlice.length; i++) {
+      trs.push(Math.max(stSlice[i].high - stSlice[i].low, Math.abs(stSlice[i].high - stSlice[i - 1].close), Math.abs(stSlice[i].low - stSlice[i - 1].close)));
+    }
+    let aSt = trs.slice(0, 10).reduce((a, b) => a + b, 0) / 10;
+    let upper = 0, lower = 0, tr = 1;
+    for (let i = 10; i < stSlice.length; i++) {
+      aSt = (aSt * 9 + trs[i]) / 10;
+      const hl2 = (stSlice[i].high + stSlice[i].low) / 2;
+      const bu = hl2 + 3 * aSt, bl = hl2 - 3 * aSt;
+      upper = i === 10 || bu < upper || stSlice[i - 1].close > upper ? bu : upper;
+      lower = i === 10 || bl > lower || stSlice[i - 1].close < lower ? bl : lower;
+      if (stSlice[i].close > upper) tr = 1;
+      else if (stSlice[i].close < lower) tr = -1;
+    }
+    superTrendDir = tr;
+  }
+  return { bias: clamped, rsi, atrPct, volumeSpike, takerBuyRatio, ema21DistAtr, ribbonBull, ribbonBear, superTrendDir, reasons };
 }
 
 function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
@@ -706,10 +730,17 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   const closes1h = Array.isArray(k1h) ? k1h.map((c) => c.close) : [];
   const e21_1h = closes1h.length >= 21 ? calcEmaSeries(closes1h, 21).at(-1) : 0;
   const e50_1h = closes1h.length >= 50 ? calcEmaSeries(closes1h, 50).at(-1) : 0;
+  const e200_1h = closes1h.length >= 200 ? calcEmaSeries(closes1h, 200).at(-1) : e50_1h;
   const last1h = closes1h.length > 0 ? closes1h[closes1h.length - 1] : 0;
   const htf1hBullish = closes1h.length >= 50 && e21_1h > e50_1h && last1h > e50_1h && tf1h.bias > 0;
   const htf1hBearish = closes1h.length >= 50 && e21_1h < e50_1h && last1h < e50_1h && tf1h.bias < 0;
   const htf1hTrend = htf1hBullish ? 'BULLISH' : htf1hBearish ? 'BEARISH' : 'MIXED';
+  const ema200Aligned1h = isLongDir ? last1h > e200_1h : last1h < e200_1h;
+  const ribbonAligned15m = isLongDir ? Boolean(tf15m.ribbonBull) : Boolean(tf15m.ribbonBear);
+  const signedEma21DistAtr15m = isLongDir ? Number(tf15m.ema21DistAtr || 0) : -Number(tf15m.ema21DistAtr || 0);
+  const dualSuperTrendAligned =
+    (isLongDir && tf15m.superTrendDir === 1 && tf1h.superTrendDir === 1) ||
+    (!isLongDir && tf15m.superTrendDir === -1 && tf1h.superTrendDir === -1);
 
   const closes4h = Array.isArray(k4h) ? k4h.map((c) => c.close) : [];
   const e21_4h = closes4h.length >= 21 ? calcEmaSeries(closes4h, 21).at(-1) : 0;
@@ -727,12 +758,12 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
       : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore))
   );
 
-  const volumeRatio = (tf15m.volumeSpike + tf1h.volumeSpike) / 2;
-  const combinedReasons = Array.from(new Set([...tf4h.reasons, ...tf1h.reasons, ...tf15m.reasons])).slice(0, 3);
+  const volumeRatio = tf15m.volumeSpike;
+  const combinedReasons = Array.from(new Set([...tf15m.reasons, ...tf1h.reasons])).slice(0, 3);
   if (opposingBlocked) {
     combinedReasons.unshift(`Opposing Indicators Veto (${opposingWarnings.length}/3+)`);
-  } else if (isVerifiedInstitutional) {
-    combinedReasons.unshift(`Institutional Confluence (${confluenceConditionsMet}/5 Met)`);
+  } else if (dualSuperTrendAligned) {
+    combinedReasons.unshift('Dual SuperTrend (15m+1H) + +10% Net Target');
   }
 
   return {
@@ -747,13 +778,17 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
     minusDi15m: adxInfo15m.minusDi,
     rsi15m: tf15m.rsi,
     atr15mPct: tf15m.atrPct,
+    ema21DistAtr15m: signedEma21DistAtr15m,
+    ribbonAligned15m,
+    ema200Aligned1h,
+    dualSuperTrendAligned,
     htf1hTrend,
     htf4hTrend,
     avgAtrPct,
     volumeRatio,
     confluenceConditionsMet,
     isVerifiedInstitutional,
-    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || 'Institutional SMC + Order Flow Confluence',
+    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || 'Classic 10% Net Trend Core',
     timeframe: '15m'
   };
 }
@@ -779,43 +814,29 @@ function createSignalFromAnalysis(analysis, nowMs) {
   const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
 
-  // Exact leverage-based +10.0% NET ROI for TP1 (including round-trip fee); keep TP2..TP8 progression relative to strategy
+  // Single target ONLY: exact +10.0% Net ROI after 0.10% round-trip fee (NO TP2/TP3/BE)
   const tp1SpotMove = (0.10 / safeLeverageNum) + ROUND_TRIP_FEE_RATE;
-  const targetMoves = [tp1SpotMove, 0.015, 0.025, 0.04, 0.064, 0.085, 0.12, 0.16];
-  const targets = targetMoves.map((move, idx) => {
-    const rawPrice = isLong ? avgEntry * (1 + move) : avgEntry * (1 - move);
-    const price = Math.max(avgEntry * 0.05, rawPrice);
-    const roiPct = computeLevelRoiPct(direction, avgEntry, price, safeLeverageNum);
-    return {
-      level: idx + 1,
-      label: `TP${idx + 1}`,
-      price,
-      priceFormatted: formatDynamicPrice(price),
-      expectedRoiPct: roiPct,
+  const tp1Price = Math.max(avgEntry * 0.05, isLong ? avgEntry * (1 + tp1SpotMove) : avgEntry * (1 - tp1SpotMove));
+  const targets = [
+    {
+      level: 1,
+      label: 'TP1 (+10% Net)',
+      price: tp1Price,
+      priceFormatted: formatDynamicPrice(tp1Price),
+      expectedRoiPct: 10.0,
       hit: false,
       hitAtMs: null
-    };
-  });
-  for (let i = 1; i < targets.length; i++) {
-    const prev = targets[i - 1].price;
-    const cur = targets[i].price;
-    const ordered = isLong ? cur <= prev : cur >= prev;
-    if (ordered) {
-      const nextPrice = Math.max(avgEntry * 0.05, isLong ? prev * 1.005 : prev * 0.995);
-      targets[i].price = nextPrice;
-      targets[i].priceFormatted = formatDynamicPrice(nextPrice);
-      targets[i].expectedRoiPct = computeLevelRoiPct(direction, avgEntry, nextPrice, safeLeverageNum);
     }
-  }
+  ];
 
-  const tp3Price = targets[2].price;
   const riskMetrics = computeSignalRiskMetrics({
     avgEntry,
     stoplossPrice: stopLossPrice,
-    tp3Price,
+    tp3Price: targets[0].price,
     leverageNum: safeLeverageNum,
     positionSizeUsd: safePositionSizeUsd
   });
+  riskMetrics.riskRewardLabel = '1:2.00 (Net)';
 
   const riskUsd = ((safePositionSizeUsd * riskMetrics.slPercentNum) / 100).toFixed(2);
 
@@ -841,15 +862,20 @@ function createSignalFromAnalysis(analysis, nowMs) {
     analysisSentiment,
     reasonBreakdown,
     indicatorSnapshot: {
+      engine: 'CLASSIC_SCANNER',
       adx15m: analysis.adx15m,
       plusDi15m: analysis.plusDi15m,
       minusDi15m: analysis.minusDi15m,
       rsi15m: analysis.rsi15m,
       atr15mPct: analysis.atr15mPct,
+      ema21DistAtr15m: Number((analysis.ema21DistAtr15m ?? 0).toFixed(2)),
+      ribbonAligned15m: Boolean(analysis.ribbonAligned15m),
+      ema200Aligned1h: Boolean(analysis.ema200Aligned1h),
       volumeRatio: analysis.volumeRatio,
       htf1hTrend: analysis.htf1hTrend,
       htf4hTrend: analysis.htf4hTrend
     },
+    source: 'CLASSIC_SCANNER_WORKER',
     timeframe,
     exchange: 'Binance / Bybit / OKX',
     createdAtMs: nowMs,
@@ -898,8 +924,9 @@ function formatTelegramNewSignalHtml(sig) {
   });
 }
 
-function formatTelegramTpSlHtml({ sig, type, targetLevel, hitPriceFormatted, roiPct, periodText, chatId }) {
-  const eventType = type === 'SL' ? 'SL' : targetLevel === 2 ? 'TP2' : targetLevel === 1 ? 'TP1' : 'TP';
+function formatTelegramTpSlHtml({ sig, type, hitPriceFormatted, roiPct, periodText, chatId }) {
+  const eventType = type === 'SL' ? 'SL' : 'TP1';
+  const targetLevel = 1;
   return buildFollowUpTelegramMessage({
     signalId: sig.id,
     signalCode: sig.signalCode,
@@ -1133,56 +1160,15 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         return;
       }
 
-      // Check TP1..TP8 sequentially (skip TP1 auto-trigger until net ROI >= 10%)
-      for (const tp of sig.targets) {
-        if (tp.hit) continue;
-        const reached = isLong ? candleHigh >= tp.price : candleLow <= tp.price;
-        if (reached) {
-          const tpNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, tp.price, lev);
-          if (tp.level === 1 && tpNetRoi < 10) continue;
-
-          tp.hit = true;
-          tp.hitAtMs = eventTimeMs;
-          if (tp.level > sig.highestTpHit) {
-            sig.highestTpHit = tp.level;
-          }
-          sig.status = `TP${sig.highestTpHit} HIT ✅`;
-          stateChanged = true;
-          tpHitsCount++;
-
-          const periodText = formatElapsedPeriod(sig.createdAtMs, eventTimeMs);
-          const shouldSendTp = tp.level === 1 ? !sig.tp1AlertSent : tp.level === 2 ? !sig.tp2AlertSent : true;
-          if (shouldSendTp) {
-            const msg = formatTelegramTpSlHtml({
-              sig,
-              type: 'TP',
-              targetLevel: tp.level,
-              hitPriceFormatted: tp.priceFormatted,
-              roiPct: tpNetRoi,
-              periodText,
-              chatId
-            });
-            const res = await sendTelegramMessage(botToken, chatId, msg.html, {
-              reply_markup: msg.reply_markup,
-              reply_to_message_id: msg.reply_to_message_id
-            });
-            if (res.ok || res.skipped) {
-              if (tp.level === 1) sig.tp1AlertSent = true;
-              if (tp.level === 2) sig.tp2AlertSent = true;
-            }
-          }
-          await sleep(350);
-        }
-      }
     };
 
     for (const c of postSignalCandles) {
       await evaluateHighLow(c.high, c.low, c.closeTime || c.openTime + 60_000);
-      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.highestTpHit >= 8) break;
+      if (sig.stoppedOut || sig.closedByNetRoi10) break;
     }
 
     // Also evaluate the latest instantaneous live price tick
-    if (!sig.stoppedOut && !sig.closedByNetRoi10 && sig.highestTpHit < 8 && Number.isFinite(livePrice) && livePrice > 0) {
+    if (!sig.stoppedOut && !sig.closedByNetRoi10 && Number.isFinite(livePrice) && livePrice > 0) {
       await evaluateHighLow(livePrice, livePrice, nowMs);
     }
 
@@ -1297,8 +1283,8 @@ async function runWorker() {
 
     try {
       const [k15m, k1h, k4h] = await Promise.all([
-        fetchKlines(symbol, '15m', { limit: 100, includeOpen: false }),
-        fetchKlines(symbol, '1h', { limit: 100, includeOpen: false }),
+        fetchKlines(symbol, '15m', { limit: 120, includeOpen: false }),
+        fetchKlines(symbol, '1h', { limit: 240, includeOpen: false }),
         fetchKlines(symbol, '4h', { limit: 100, includeOpen: false })
       ]);
       scannedCount++;
@@ -1306,18 +1292,25 @@ async function runWorker() {
       const analysis = analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice);
       topCandidates.push({ symbol: analysis.symbol, direction: analysis.direction, score: analysis.score });
 
-      // Mandatory HTF Trend Alignment: strict 1h match + 4h non-conflict (stricter 4h gate for SHORTs)
+      // Mandatory HTF Trend Alignment: strict 1h match + 1H EMA200 macro filter + 4h non-conflict
       const htfAligned =
-        (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend !== 'BEARISH') ||
+        (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend !== 'BEARISH' && analysis.ema200Aligned1h) ||
         (analysis.direction === 'SHORT' &&
           analysis.htf1hTrend === 'BEARISH' &&
+          analysis.ema200Aligned1h &&
           (analysis.htf4hTrend === 'BEARISH' || (analysis.htf4hTrend !== 'BULLISH' && analysis.score >= 85)));
       if (!htfAligned) {
         rejectCounts.Htf += 1;
         continue;
       }
 
-      // ADX >= 19 + directional DI confirmation so flat/choppy or counter-impulse setups are skipped
+      // Dual SuperTrend (15m + 1H) + 15m EMA Ribbon + right side of EMA21
+      if (!analysis.dualSuperTrendAligned || !analysis.ribbonAligned15m || analysis.ema21DistAtr15m < 0) {
+        rejectCounts.Confluence += 1;
+        continue;
+      }
+
+      // ADX >= 25 + directional DI confirmation
       const diConfirmed =
         (analysis.direction === 'LONG' && analysis.plusDi15m > analysis.minusDi15m) ||
         (analysis.direction === 'SHORT' && analysis.minusDi15m > analysis.plusDi15m);
@@ -1326,22 +1319,22 @@ async function runWorker() {
         continue;
       }
 
-      // Accuracy Guard 1: Symmetric Completed-Candle BTC Guard (blocks LONG on dump & SHORT on pump)
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && (btcTrendBias < -15 || btcVetoLong)) {
+      // Accuracy Guard 1: Stricter BTC Alignment + Symmetric Completed-Candle Guard
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && (btcTrendBias < 0 || btcVetoLong)) {
         rejectCounts.BtcGuard += 1;
         console.log(`[BTC Guard Agent] Filtered out ${symbol} LONG: BTC bearish/dump (bias=${btcTrendBias.toFixed(1)}, veto=${btcVetoLong})`);
         continue;
       }
-      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && (btcTrendBias > 15 || btcVetoShort)) {
+      if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && (btcTrendBias > 0 || btcVetoShort)) {
         rejectCounts.BtcGuard += 1;
         console.log(`[BTC Pump Guard] Filtered out ${symbol} SHORT: BTC bullish/pump (bias=${btcTrendBias.toFixed(1)}, veto=${btcVetoShort})`);
         continue;
       }
 
-      // Accuracy Guard 2: Volume Confirmation (reject weak/unconfirmed moves with zero high-score bypass)
-      if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < MIN_VOLUME_RATIO) {
+      // Accuracy Guard 2: Volume Sweet Spot (1.1x - 2.2x)
+      if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < MIN_VOLUME_RATIO || analysis.volumeRatio > MAX_VOLUME_RATIO) {
         rejectCounts.Vol += 1;
-        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Insufficient volume (${Number(analysis.volumeRatio || 0).toFixed(2)}x < ${MIN_VOLUME_RATIO}x)`);
+        console.log(`[Fakeout Filter Agent] Filtered out ${symbol}: Volume out of sweet spot (${Number(analysis.volumeRatio || 0).toFixed(2)}x)`);
         continue;
       }
 
@@ -1354,7 +1347,7 @@ async function runWorker() {
         continue;
       }
 
-      // Accuracy Guard 4: 5x SL Cushion Guard (skip hyper-volatile spikes exceeding ~0.90% SL room & dead coins)
+      // Accuracy Guard 4: Tight 5x SL Cushion Guard (0.15% - 0.55% ATR14 for ~0.90% spot SL room)
       if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > MAX_ATR14_PCT_FOR_5X) {
         rejectCounts.Atr += 1;
         continue;

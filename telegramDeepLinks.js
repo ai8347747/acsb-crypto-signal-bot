@@ -196,16 +196,15 @@ export function buildNewSignalTelegramMessage({
     headerLinkUrl: signalUrl
   });
 
-  const targetLines = targets.map((tp, idx) => {
-    const lvl = tp.level ?? idx + 1;
+  const targetLines = targets.slice(0, 1).map((tp) => {
     const pStr = tp.priceFormatted
       ? (tp.priceFormatted.startsWith('$') ? tp.priceFormatted : `$${tp.priceFormatted}`)
       : `$${fmtPrice(tp.price)}`;
     const roiPart =
       Number.isFinite(Number(tp.expectedRoiPct))
-        ? ` (+${Number(tp.expectedRoiPct).toFixed(1)}% ROI)`
-        : '';
-    return `🎯 <b>TP${lvl}:</b> <code>${escapeTgHtml(pStr)}</code>${escapeTgHtml(roiPart)}`;
+        ? ` (+${Number(tp.expectedRoiPct).toFixed(1)}% Net ROI)`
+        : ' (+10.0% Net ROI)';
+    return `🎯 <b>Target (+10% Net):</b> <code>${escapeTgHtml(pStr)}</code>${escapeTgHtml(roiPart)}`;
   });
 
   const lines = [
@@ -328,11 +327,9 @@ export function buildFollowUpTelegramMessage({
     priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n❌ <b>Stop Loss Hit:</b> <code>${escapeTgHtml(hitStr)}</code> (${signedRoi} Net ROI)`;
     slLine = `🛡 <b>Status:</b> STOPPED OUT`;
   } else {
-    const lvl = targetLevel || (eventType === 'TP2' ? 2 : eventType === 'TP3' ? 3 : 1);
-    const tpIcon = lvl >= 2 ? '🎯' : '✅';
-    titleLine = `${tpIcon} <b>TP${lvl} HIT! — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
-    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n💰 <b>Target Price:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% Net ROI)`;
-    slLine = `🛡 <b>Stop Loss:</b> <code>${escapeTgHtml(slStr)}</code>`;
+    titleLine = `✅ <b>+10% NET ROI HIT! — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
+    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n💰 <b>Closed Price:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% Net ROI)`;
+    slLine = `🏁 <b>Status:</b> CLOSED AT TARGET`;
   }
 
   const lines = [header, titleLine, priceLine, slLine];
