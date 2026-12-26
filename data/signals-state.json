@@ -1,7 +1,7 @@
 {
   "version": 2,
   "engine": "CLASSIC_SCANNER",
-  "lastRunAt": "2026-12-26T16:27:46.265Z",
+  "lastRunAt": "2026-12-26T17:12:27.889Z",
   "lastScanSummary": {
     "engine": "CLASSIC_SCANNER",
     "scannedPairs": 25,
@@ -11,6 +11,11 @@
     "tpHitsThisRun": 0,
     "slHitsThisRun": 0,
     "topScores": [
+      {
+        "symbol": "ETHUSDT",
+        "direction": "LONG",
+        "score": 99
+      },
       {
         "symbol": "BNBUSDT",
         "direction": "LONG",
@@ -27,14 +32,9 @@
         "score": 99
       },
       {
-        "symbol": "AVAXUSDT",
+        "symbol": "RENDERUSDT",
         "direction": "SHORT",
-        "score": 82
-      },
-      {
-        "symbol": "ADAUSDT",
-        "direction": "SHORT",
-        "score": 80
+        "score": 83
       }
     ]
   },
@@ -106,7 +106,7 @@
       "slAlertSent": false,
       "entryTelegramSent": false,
       "slTelegramSent": false,
-      "lastCheckedAtMs": 1798302466265
+      "lastCheckedAtMs": 1798305147889
     },
     {
       "id": "AAPLBUSDT_15m_1798088400000",
@@ -150,7 +150,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798088669028,
-      "lastCheckedAtMs": 1798302466265,
+      "lastCheckedAtMs": 1798305147889,
       "highestPriceSinceSignal": 346.16,
       "lowestPriceSinceSignal": 344.01,
       "highestTpHit": 0,
@@ -163,9 +163,9 @@
       "slAlertSent": false,
       "mae_pct": -3.21,
       "mfe_pct": 6.33,
-      "net_roi_pct": 1.07,
-      "live_price": 344.34,
-      "roi_pct": 1.07,
+      "net_roi_pct": 0.83,
+      "live_price": 344.26,
+      "roi_pct": 0.83,
       "fee_roi_pct": 1
     },
     {
@@ -210,7 +210,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798083755089,
-      "lastCheckedAtMs": 1798302466265,
+      "lastCheckedAtMs": 1798305147889,
       "highestPriceSinceSignal": 1.00088,
       "lowestPriceSinceSignal": 1.00016,
       "highestTpHit": 0,
@@ -223,9 +223,9 @@
       "slAlertSent": false,
       "mae_pct": -1.79,
       "mfe_pct": 0,
-      "net_roi_pct": -1.23,
-      "live_price": 1.00077,
-      "roi_pct": -1.23,
+      "net_roi_pct": -1.21,
+      "live_price": 1.00079,
+      "roi_pct": -1.21,
       "fee_roi_pct": 1
     },
     {
@@ -245,7 +245,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798043704118,
-      "lastCheckedAtMs": 1798302466265,
+      "lastCheckedAtMs": 1798305147889,
       "highestPriceSinceSignal": 1,
       "lowestPriceSinceSignal": 1,
       "highestTpHit": 0,
