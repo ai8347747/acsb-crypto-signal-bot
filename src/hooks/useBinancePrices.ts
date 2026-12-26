@@ -279,16 +279,22 @@ export function useBinancePrices(
     };
 
     try {
-      // 1. Direct Binance Futures API (USDT-M perpetuals)
-      const directRes = await fetchWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4500)
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null);
-      if (Array.isArray(directRes)) {
-        collectTickers(directRes);
+      // 1. Primary: data-api.binance.vision (avoids HTTP 451) -> Futures fallback
+      for (const url of [
+        'https://data-api.binance.vision/api/v3/ticker/price',
+        'https://fapi.binance.com/fapi/v1/ticker/price'
+      ]) {
+        const directRes = await fetchWithTimeout(url, 4500)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (Array.isArray(directRes)) {
+          collectTickers(directRes);
+          if (updates.length > 0) break;
+        }
       }
 
-      // 2. Fallback to same-origin Futures-only proxy ONLY if direct Futures request timed out / was blocked
-      if (updates.length === 0) {
+      // 2. Fallback to same-origin proxy (data-api.binance.vision -> Binance Futures -> Bybit Linear)
+      if (updates.length < symbols.length) {
         const proxyRes = await fetchWithTimeout('/api/binance/prices', 5000)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null);
@@ -387,7 +393,11 @@ export function useBinancePrices(
       return false;
     };
 
-    for (const url of ['https://fapi.binance.com/fapi/v1/ticker/24hr', '/api/binance/ticker24hr']) {
+    for (const url of [
+      'https://data-api.binance.vision/api/v3/ticker/24hr',
+      '/api/binance/ticker24hr',
+      'https://fapi.binance.com/fapi/v1/ticker/24hr'
+    ]) {
       try {
         const res = await fetchWithTimeout(url, 4500);
         if (res.ok) {
@@ -395,7 +405,7 @@ export function useBinancePrices(
           if (parseAndApply(data)) return;
         }
       } catch {
-        // Try Futures proxy if direct Futures timed out
+        // Try next ticker24hr source (proxy includes Bybit Linear fallback)
       }
     }
   }, [symbols, batchUpdate24hrStats]);

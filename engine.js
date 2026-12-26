@@ -34,7 +34,7 @@ function resolvePythonFastApiUrl(rawEnv) {
 
 const PYTHON_FASTAPI_URL = resolvePythonFastApiUrl(process.env.PYTHON_FASTAPI_URL);
 const PYTHON_TIMEOUT_MS = 30_000;
-const BINANCE_SPOT_HOSTS = ['https://api.binance.com', 'https://data-api.binance.vision'];
+const BINANCE_SPOT_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const BINANCE_FAPI = 'https://fapi.binance.com';
 const BYBIT_REST = 'https://api.bybit.com';
 
@@ -80,7 +80,7 @@ export async function fetchMultiTfKlines(symbol, interval = '15m', limit = 250) 
     }
   }
 
-  // Fallback to Bybit linear klines if Binance spot mirror unreachable
+  // Fallback to Bybit linear klines if Binance mirror unreachable or HTTP 451
   const tfMap = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
   const bybitInt = tfMap[interval] || '15';
   const bybitJson = await fetchJsonSafe(
@@ -113,7 +113,12 @@ export async function fetchLiveExchangeContext(symbol) {
     fundingRaw
   ] = await Promise.all([
     fetchJsonSafe(`${BINANCE_SPOT_HOSTS[0]}/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
-    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`).then(async (r) => {
+      if (r?.price) return r;
+      const bybit = await fetchJsonSafe(`${BYBIT_REST}/v5/market/tickers?category=linear&symbol=${encodeURIComponent(sym)}`);
+      const p = bybit?.result?.list?.[0]?.lastPrice;
+      return p ? { price: p } : null;
+    }),
     fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`),
     fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=500`),
     fetchJsonSafe(`${BINANCE_FAPI}/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=15m&limit=30`),

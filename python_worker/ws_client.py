@@ -18,7 +18,9 @@ import aiohttp
 import pandas as pd
 import websockets
 
+BINANCE_VISION_KLINES = "https://data-api.binance.vision/api/v3/klines"
 BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines"
+BYBIT_LINEAR_KLINES = "https://api.bybit.com/v5/market/kline"
 MAX_CANDLES = 500
 TIMEFRAMES = ("15m", "1h", "4h")
 
@@ -104,27 +106,56 @@ class FuturesWebSocketClient:
 
     async def backfill(self, session: aiohttp.ClientSession) -> None:
         sem = asyncio.Semaphore(8)
+        bybit_tf_map = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D"}
 
         async def fetch_one(sym: str, tf: str) -> None:
             async with sem:
-                url = f"{BINANCE_FAPI_KLINES}?symbol={sym}&interval={tf}&limit={MAX_CANDLES}"
+                for base_url in (BINANCE_VISION_KLINES, BINANCE_FAPI_KLINES):
+                    url = f"{base_url}?symbol={sym}&interval={tf}&limit={MAX_CANDLES}"
+                    try:
+                        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                            if resp.status != 200:
+                                continue
+                            raw = await resp.json()
+                            if isinstance(raw, list) and raw:
+                                bars = [
+                                    {
+                                        "open_time": int(k[0]),
+                                        "open": float(k[1]),
+                                        "high": float(k[2]),
+                                        "low": float(k[3]),
+                                        "close": float(k[4]),
+                                        "volume": float(k[5]),
+                                    }
+                                    for k in raw
+                                ]
+                                self.buffer.seed_candles(sym, tf, bars)
+                                return
+                    except Exception:
+                        continue
+
+                # Fallback: Bybit public Futures API (/v5/market/kline)
+                bybit_tf = bybit_tf_map.get(tf, "15")
+                bybit_url = f"{BYBIT_LINEAR_KLINES}?category=linear&symbol={sym}&interval={bybit_tf}&limit={MAX_CANDLES}"
                 try:
-                    async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    async with session.get(bybit_url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status != 200:
                             return
-                        raw = await resp.json()
-                        bars = [
-                            {
-                                "open_time": int(k[0]),
-                                "open": float(k[1]),
-                                "high": float(k[2]),
-                                "low": float(k[3]),
-                                "close": float(k[4]),
-                                "volume": float(k[5]),
-                            }
-                            for k in raw
-                        ]
-                        if bars:
+                        payload = await resp.json()
+                        rows = (payload or {}).get("result", {}).get("list") or []
+                        if rows:
+                            bars = [
+                                {
+                                    "open_time": int(k[0]),
+                                    "open": float(k[1]),
+                                    "high": float(k[2]),
+                                    "low": float(k[3]),
+                                    "close": float(k[4]),
+                                    "volume": float(k[5]),
+                                }
+                                for k in reversed(rows)
+                            ]
+                            bars.sort(key=lambda b: b["open_time"])
                             self.buffer.seed_candles(sym, tf, bars)
                 except Exception:
                     pass
