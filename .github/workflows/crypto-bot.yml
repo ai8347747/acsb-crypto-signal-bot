@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: acsb-classic-scanner
@@ -20,11 +20,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Record workflow start timestamp
         run: echo "JOB_STARTED_AT_MS=$(($(date +%s) * 1000))" >> "$GITHUB_ENV"
+
+      - name: Restore runtime signal state cache
+        id: cache-state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/signals-state.json
+          key: acsb-signals-state-${{ github.run_id }}
+          restore-keys: |
+            acsb-signals-state-
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -36,9 +43,10 @@ jobs:
 
       - name: Preflight runtime & secret check
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://rrgomxbrtuxgzbqxkovz.supabase.co' }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || vars.SUPABASE_ANON_KEY }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
@@ -47,11 +55,12 @@ jobs:
           echo "HAS_SUPABASE_URL=$([ -n "$SUPABASE_URL" ] && echo true || echo false)"
           echo "HAS_SUPABASE_SERVICE_ROLE_KEY=$([ -n "$SUPABASE_SERVICE_ROLE_KEY" ] && echo true || echo false)"
           echo "HAS_SUPABASE_ANON_KEY=$([ -n "$SUPABASE_ANON_KEY" ] && echo true || echo false)"
+          echo "HAS_SUPABASE_PUBLISHABLE_KEY=$([ -n "$SUPABASE_PUBLISHABLE_KEY" ] && echo true || echo false)"
           echo "HAS_TELEGRAM_BOT_TOKEN=$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo true || echo false)"
           echo "HAS_TELEGRAM_CHAT_ID=$([ -n "$TELEGRAM_CHAT_ID" ] && echo true || echo false)"
           echo "APP_BASE_URL=$APP_BASE_URL"
-          if [ -z "$SUPABASE_URL" ] || { [ -z "$SUPABASE_SERVICE_ROLE_KEY" ] && [ -z "$SUPABASE_ANON_KEY" ]; }; then
-            echo "::warning::Supabase credentials are missing; signals will not persist to signals_history."
+          if [ -z "$SUPABASE_URL" ] || { [ -z "$SUPABASE_SERVICE_ROLE_KEY" ] && [ -z "$SUPABASE_ANON_KEY" ] && [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; }; then
+            echo "::warning::Supabase API key secret missing; signals will rely on local cache only."
           fi
           if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
             echo "::warning::Telegram credentials are missing; alerts will be skipped."
@@ -59,6 +68,7 @@ jobs:
           node --check bot_worker.js
           node --check scripts/bot-worker.js
           node --check bot.js
+          node --check engine.js
           node --check permanentLog.js
           node --check telegramDeepLinks.js
           node --input-type=module -e "
@@ -81,43 +91,27 @@ jobs:
 
       - name: Run continuous Classic Scanner worker (5h cycle, 15s gap)
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://rrgomxbrtuxgzbqxkovz.supabase.co' }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || vars.SUPABASE_ANON_KEY }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
           MAX_ACTIVE_TRADES: '0'
           SCAN_TIMEFRAME: '15m'
+          SCAN_BATCH_SIZE: '8'
+          SCAN_BATCH_DELAY_MS: '250'
           MAX_RUNTIME_MS: '18000000'
           SHUTDOWN_GAP_MS: '15000'
           HEARTBEAT_INTERVAL_HOURS: '5'
-          RESPECT_NEXT_CRON: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+          RESPECT_NEXT_CRON: 'true'
+          ENABLE_EMBEDDED_SCANNER: 'false'
         run: node bot_worker.js
 
-      - name: Commit updated signal state
-        if: always()
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ ! -f data/signals-state.json ]; then
-            echo "data/signals-state.json not found — skipping commit (Supabase signals_history is source of truth)"
-            exit 0
-          fi
-          if git check-ignore -q data/signals-state.json; then
-            echo "data/signals-state.json is ignored — skipping commit"
-            exit 0
-          fi
-          git add data/signals-state.json
-          if git diff --staged --quiet; then
-            echo "No changes in data/signals-state.json"
-            exit 0
-          fi
-          git commit -m "chore(bot): update signals state [skip ci]"
-          BRANCH="${GITHUB_REF_NAME:-main}"
-          if git pull --rebase --autostash origin "$BRANCH"; then
-            git push origin "HEAD:$BRANCH" || echo "::warning::Skipped push to $BRANCH after rebase race; Supabase remains synced."
-          else
-            git rebase --abort 2>/dev/null || true
-            echo "::warning::Rebase failed for $BRANCH; Supabase signals_history remains synced."
-          fi
+      - name: Save runtime signal state cache
+        if: always() && hashFiles('data/signals-state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/signals-state.json
+          key: acsb-signals-state-${{ github.run_id }}

@@ -37,10 +37,22 @@ function buildDirCooldownKey(symbol: string, timeframe: string, direction: strin
 }
 
 let cachedScannerSupabase: SupabaseClient | null | undefined = undefined;
+const DEFAULT_SCANNER_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
 function getScannerSupabase(): SupabaseClient | null {
   if (cachedScannerSupabase !== undefined) return cachedScannerSupabase;
-  const url = (process.env.SUPABASE_URL || '').trim();
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    DEFAULT_SCANNER_SUPABASE_URL
+  ).trim();
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
   if (!url || !key) {
     cachedScannerSupabase = null;
     return null;
@@ -293,7 +305,7 @@ function parseBoolEnv(raw: string | undefined, defaultVal: boolean): boolean {
 }
 
 export function isEmbeddedScannerEnabled(): boolean {
-  return parseBoolEnv(process.env.ENABLE_EMBEDDED_SCANNER, true);
+  return parseBoolEnv(process.env.ENABLE_EMBEDDED_SCANNER, false);
 }
 
 function getEffectiveTradeLeverage(trade: Pick<ForwardTestTrade, 'leverage'>): number {

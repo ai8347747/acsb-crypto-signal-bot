@@ -51,17 +51,26 @@ try {
   // .env is optional (GitHub Actions injects Secrets directly into process.env)
 }
 
-const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+const DEFAULT_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
+const SUPABASE_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  DEFAULT_SUPABASE_URL
+).trim();
 const SUPABASE_KEY = (
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
   process.env.SUPABASE_ANON_KEY ||
   process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
   ''
 ).trim();
 const SUPABASE_KEY_MODE = process.env.SUPABASE_SERVICE_ROLE_KEY
   ? 'SERVICE_ROLE'
   : process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
   ? 'ANON_KEY'
+  : process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+  ? 'PUBLISHABLE_KEY'
   : 'MISSING';
 
 const SINGLE_RUN = process.argv.includes('--single-run');
@@ -100,12 +109,12 @@ const SHUTDOWN_GAP_MS = Math.max(0, Number(process.env.SHUTDOWN_GAP_MS ?? 15_000
 const HEARTBEAT_INTERVAL_HOURS = Math.max(0.05, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 5));
 const HEARTBEAT_INTERVAL_MS = Math.max(60_000, Math.round(HEARTBEAT_INTERVAL_HOURS * 3_600_000));
 const RESPECT_NEXT_CRON = String(process.env.RESPECT_NEXT_CRON || '').trim().toLowerCase() === 'true';
-const SCAN_BATCH_SIZE = Math.max(1, Math.min(8, Number(process.env.SCAN_BATCH_SIZE || 4)));
-const SCAN_BATCH_DELAY_MS = Math.max(100, Number(process.env.SCAN_BATCH_DELAY_MS || 300));
+const SCAN_BATCH_SIZE = Math.max(1, Math.min(16, Number(process.env.SCAN_BATCH_SIZE || 8)));
+const SCAN_BATCH_DELAY_MS = Math.max(50, Number(process.env.SCAN_BATCH_DELAY_MS || 250));
 const MAX_CLOSED_HISTORY = 150;
 const TABLE_SIGNALS_HISTORY = 'signals_history';
 
-// Liquid USDT pairs scanned by Classic Scanner
+// Emergency fallback list used ONLY if both Binance exchangeInfo and Bybit Linear fail
 const TOP_USDT_PAIRS = [
   'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT',
   'DOGEUSDT', 'ADAUSDT', 'SUIUSDT', 'PEPEUSDT', 'AVAXUSDT',
@@ -114,6 +123,23 @@ const TOP_USDT_PAIRS = [
   'TONUSDT', 'TRXUSDT', 'LTCUSDT', 'BCHUSDT', 'UNIUSDT'
 ];
 
+const PAIRS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const EXCLUDED_STABLECOINS = new Set([
+  'USDC', 'FDUSD', 'TUSD', 'BUSD', 'DAI', 'USDP',
+  'EUR', 'GBP', 'AUD', 'TRY', 'BRL', 'UAH', 'RUB',
+  'USDT', 'EURI', 'AEUR', 'USDE', 'USD1', 'XUSD',
+  'BFUSD', 'RLUSD', 'USDS', 'RWUSD', 'USDEB'
+]);
+const LEVERAGED_TOKEN_BASE_WHITELIST = new Set(['JUP', 'SYRUP']);
+const LEVERAGED_TOKEN_RE = /(UP|DOWN|BULL|BEAR)$/;
+const IGNORE_SYMBOLS = new Set(
+  String(process.env.IGNORE_SYMBOLS || '')
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean)
+);
+const pairsCache = { pairs: null, fetchedAtMs: 0, source: 'fallback' };
+
 const BINANCE_BASES = [
   'https://data-api.binance.vision',
   'https://api.binance.com',
@@ -121,6 +147,12 @@ const BINANCE_BASES = [
 ];
 let preferredBinanceBase = 'https://data-api.binance.vision';
 const geoBlockedBinanceBases = new Set();
+const spotInvalidSymbols = new Map(); // symbol -> expiresAtMs
+const fapiInvalidSymbols = new Map(); // symbol -> expiresAtMs
+let fapiGeoBlocked = false;
+const SPOT_INVALID_TTL_MS = 6 * 60 * 60 * 1000;
+const MONITOR_WARN_COOLDOWN_MS = 10 * 60 * 1000;
+const monitorWarnCooldownMap = new Map();
 
 function initSupabase() {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
@@ -289,7 +321,7 @@ function getNextScheduledCronMs(fromMs) {
 // Binance Public REST Client (completed candles only by default)
 // ---------------------------------------------------------------------------
 
-async function fetchBinanceJson(endpointPath) {
+async function fetchBinanceJson(endpointPath, { skipRetryOn400 = false, timeoutMs = 12_000 } = {}) {
   const candidates = BINANCE_BASES.filter((b) => !geoBlockedBinanceBases.has(b));
   const pool = candidates.length > 0 ? candidates : BINANCE_BASES;
   const orderedBases =
@@ -301,25 +333,132 @@ async function fetchBinanceJson(endpointPath) {
   for (const base of orderedBases) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12_000);
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(`${base}${endpointPath}`, { signal: controller.signal });
       clearTimeout(timeout);
       if (!res.ok) {
         if (res.status === 451) {
           geoBlockedBinanceBases.add(base);
           if (base === preferredBinanceBase) preferredBinanceBase = null;
+        } else if (res.status === 400 && skipRetryOn400) {
+          const err400 = new Error(`${base}${endpointPath} -> HTTP 400`);
+          err400.status = 400;
+          throw err400;
+        } else if (res.status === 429 || res.status === 418) {
+          await sleep(1_200);
         }
-        lastError = new Error(`${base}${endpointPath} -> HTTP ${res.status}`);
+        const errHttp = new Error(`${base}${endpointPath} -> HTTP ${res.status}`);
+        errHttp.status = res.status;
+        lastError = errHttp;
         continue;
       }
       preferredBinanceBase = base;
       return await res.json();
     } catch (err) {
+      if (err?.status === 400 && skipRetryOn400) {
+        throw err;
+      }
       if (base === preferredBinanceBase) preferredBinanceBase = null;
       lastError = err;
     }
   }
   throw lastError || new Error(`Failed to fetch ${endpointPath}`);
+}
+
+function isAllowedUsdtBaseAsset(baseAsset) {
+  const base = String(baseAsset || '').toUpperCase().trim();
+  if (!base) return false;
+  if (EXCLUDED_STABLECOINS.has(base)) return false;
+  if (LEVERAGED_TOKEN_RE.test(base) && !LEVERAGED_TOKEN_BASE_WHITELIST.has(base)) return false;
+  return true;
+}
+
+async function getAllUsdtPairs() {
+  const now = Date.now();
+  if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length >= 100 && now - pairsCache.fetchedAtMs < PAIRS_CACHE_TTL_MS) {
+    return pairsCache.pairs;
+  }
+
+  // 1. Primary: Binance Spot /api/v3/exchangeInfo (via data-api.binance.vision first)
+  try {
+    const info = await fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 });
+    const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
+    const seen = new Set();
+    const binancePairs = [];
+    for (const s of rawSymbols) {
+      if (s?.status !== 'TRADING' || s?.quoteAsset !== 'USDT' || s?.isSpotTradingAllowed === false) continue;
+      const sym = String(s.symbol || '').toUpperCase().trim();
+      const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
+      if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+      if (!seen.has(sym)) {
+        seen.add(sym);
+        binancePairs.push(sym);
+      }
+    }
+    if (binancePairs.length >= 100) {
+      pairsCache.pairs = binancePairs;
+      pairsCache.fetchedAtMs = Date.now();
+      pairsCache.source = 'binance';
+      workerMetrics.universeSize = binancePairs.length;
+      console.log(`[Classic Worker] Universe refreshed: ${binancePairs.length} active USDT pairs (Binance)`);
+      return binancePairs;
+    }
+  } catch (err) {
+    console.warn(`[Classic Worker] Binance exchangeInfo unavailable (${err?.message || err}); falling back to Bybit Linear...`);
+  }
+
+  // 2. Fallback: Bybit Linear Tickers API
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch('https://api.bybit.com/v5/market/tickers?category=linear', {
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        throw new Error(`Bybit tickers -> HTTP ${res.status}`);
+      }
+      const json = await res.json();
+      const rows = Array.isArray(json?.result?.list) ? json.result.list : [];
+      const seen = new Set();
+      const bybitPairs = [];
+      for (const row of rows) {
+        const sym = String(row?.symbol || '').toUpperCase().trim();
+        const lastPx = parseFloat(row?.lastPrice);
+        if (!sym.endsWith('USDT') || sym.includes('-') || !/^[A-Z0-9]+USDT$/.test(sym)) continue;
+        if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+        const base = sym.replace(/USDT$/, '');
+        if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+        if (!seen.has(sym)) {
+          seen.add(sym);
+          bybitPairs.push(sym);
+        }
+      }
+      if (bybitPairs.length >= 100) {
+        pairsCache.pairs = bybitPairs;
+        pairsCache.fetchedAtMs = Date.now();
+        pairsCache.source = 'bybit';
+        workerMetrics.universeSize = bybitPairs.length;
+        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} active USDT pairs (Bybit Linear fallback)`);
+        return bybitPairs;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (err) {
+    console.warn(`[Classic Worker] Bybit Linear universe fallback failed (${err?.message || err})`);
+  }
+
+  // 3. Final emergency fallback: preserve last valid cache if any, else hardcoded TOP_USDT_PAIRS
+  if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length > 0) {
+    workerMetrics.universeSize = pairsCache.pairs.length;
+    return pairsCache.pairs;
+  }
+  const emergency = [...TOP_USDT_PAIRS];
+  workerMetrics.universeSize = emergency.length;
+  console.warn(`[Classic Worker] Using emergency fallback universe (${emergency.length} pairs)`);
+  return emergency;
 }
 
 function intervalToBybit(interval) {
@@ -417,6 +556,53 @@ async function fetchBybitKlines(symbol, interval, { limit = 120, startTime } = {
   }
 }
 
+async function fetchBinanceFuturesKlines(symbol, interval, { limit = 120, startTime } = {}) {
+  const upperSym = String(symbol || '').toUpperCase().trim();
+  if (fapiGeoBlocked || (fapiInvalidSymbols.get(upperSym) || 0) > Date.now()) {
+    return [];
+  }
+  const params = new URLSearchParams({
+    symbol: upperSym,
+    interval,
+    limit: String(limit)
+  });
+  if (Number.isFinite(startTime) && startTime > 0) {
+    params.set('startTime', String(Math.floor(startTime)));
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?${params.toString()}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451) fapiGeoBlocked = true;
+      if (res.status === 400) fapiInvalidSymbols.set(upperSym, Date.now() + SPOT_INVALID_TTL_MS);
+      return [];
+    }
+    const raw = await res.json();
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((k) => ({
+        openTime: Number(k[0]),
+        open: parseFloat(k[1]),
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close: parseFloat(k[4]),
+        volume: parseFloat(k[5]),
+        closeTime: Number(k[6]),
+        quoteVolume: parseFloat(k[7]),
+        takerBuyBaseVol: parseFloat(k[9])
+      }))
+      .filter((b) => Number.isFinite(b.close) && b.close > 0);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchBybitPricesMap(wantedSet) {
   const out = {};
   const controller = new AbortController();
@@ -445,17 +631,26 @@ async function fetchBybitPricesMap(wantedSet) {
 
 async function fetchLivePricesMap(symbols) {
   const priceMap = {};
+  if (!Array.isArray(symbols) || symbols.length === 0) return priceMap;
   const wanted = new Set(symbols);
-  try {
-    const query = encodeURIComponent(JSON.stringify(symbols));
-    const list = await fetchBinanceJson(`/api/v3/ticker/price?symbols=${query}`);
-    if (Array.isArray(list)) {
-      for (const item of list) {
-        const p = parseFloat(item.price);
-        if (item.symbol && Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
+
+  // For 350+ symbols, ?symbols=[...] exceeds URL limits cleanly; fetch full ticker array in 1 request
+  if (symbols.length <= 40) {
+    try {
+      const query = encodeURIComponent(JSON.stringify(symbols));
+      const list = await fetchBinanceJson(`/api/v3/ticker/price?symbols=${query}`, { skipRetryOn400: true });
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const p = parseFloat(item.price);
+          if (item.symbol && Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
+        }
       }
+    } catch {
+      // Fall through to unparameterized ticker fetch
     }
-  } catch {
+  }
+
+  if (Object.keys(priceMap).length === 0) {
     try {
       const all = await fetchBinanceJson('/api/v3/ticker/price');
       if (Array.isArray(all)) {
@@ -487,8 +682,9 @@ async function fetchLivePricesMap(symbols) {
  * unless `includeOpen: true` is explicitly passed (used only for 1m intra-bar SL/TP wick monitoring).
  */
 async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOpen = false } = {}) {
+  const upperSym = String(symbol || '').toUpperCase().trim();
   const params = new URLSearchParams({
-    symbol,
+    symbol: upperSym,
     interval,
     limit: String(limit)
   });
@@ -498,34 +694,51 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
 
   let parsed = [];
   let binanceErr = null;
-  try {
-    const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`);
-    if (Array.isArray(raw)) {
-      parsed = raw
-        .map((k) => ({
-          openTime: Number(k[0]),
-          open: parseFloat(k[1]),
-          high: parseFloat(k[2]),
-          low: parseFloat(k[3]),
-          close: parseFloat(k[4]),
-          volume: parseFloat(k[5]),
-          closeTime: Number(k[6]),
-          quoteVolume: parseFloat(k[7]),
-          takerBuyBaseVol: parseFloat(k[9])
-        }))
-        .filter((b) => Number.isFinite(b.close) && b.close > 0);
+  const skipSpot = (spotInvalidSymbols.get(upperSym) || 0) > Date.now();
+  if (!skipSpot) {
+    try {
+      const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`, { skipRetryOn400: true });
+      if (Array.isArray(raw)) {
+        parsed = raw
+          .map((k) => ({
+            openTime: Number(k[0]),
+            open: parseFloat(k[1]),
+            high: parseFloat(k[2]),
+            low: parseFloat(k[3]),
+            close: parseFloat(k[4]),
+            volume: parseFloat(k[5]),
+            closeTime: Number(k[6]),
+            quoteVolume: parseFloat(k[7]),
+            takerBuyBaseVol: parseFloat(k[9])
+          }))
+          .filter((b) => Number.isFinite(b.close) && b.close > 0);
+      }
+    } catch (err) {
+      binanceErr = err;
+      if (err?.status === 400) {
+        spotInvalidSymbols.set(upperSym, Date.now() + SPOT_INVALID_TTL_MS);
+      }
     }
-  } catch (err) {
-    binanceErr = err;
+  }
+
+  let bybitErr = null;
+  if (parsed.length === 0) {
+    try {
+      parsed = await fetchBybitKlines(upperSym, interval, { limit, startTime });
+    } catch (err) {
+      bybitErr = err;
+    }
   }
 
   if (parsed.length === 0) {
-    try {
-      parsed = await fetchBybitKlines(symbol, interval, { limit, startTime });
-    } catch (bybitErr) {
-      if (binanceErr) throw binanceErr;
-      throw bybitErr;
-    }
+    parsed = await fetchBinanceFuturesKlines(upperSym, interval, { limit, startTime });
+  }
+
+  if (parsed.length === 0 && bybitErr) {
+    throw bybitErr;
+  }
+  if (parsed.length === 0 && binanceErr && binanceErr.status !== 400) {
+    throw binanceErr;
   }
 
   if (includeOpen || parsed.length <= 1) return parsed;
@@ -1156,7 +1369,145 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
   }
 }
 
+const TEST_OR_INVALID_ID_RE = /^test[-_]/i;
+
+function isTestOrInvalidSignal(sigOrRow) {
+  if (!sigOrRow || typeof sigOrRow !== 'object') return true;
+  const id = String(sigOrRow.id || '').trim();
+  const sym = String(sigOrRow.symbol || '').toUpperCase().trim();
+  if (!sym || TEST_OR_INVALID_ID_RE.test(id) || sym === 'TESTUSDT' || /^TEST\d*USDT$/.test(sym)) {
+    return true;
+  }
+  if (IGNORE_SYMBOLS.has(sym) || !/^[A-Z0-9]+USDT$/.test(sym)) {
+    return true;
+  }
+  const entry = Number(sigOrRow.entryPrice ?? sigOrRow.entry_price ?? 0);
+  if (!Number.isFinite(entry) || entry <= 0) {
+    return true;
+  }
+  return false;
+}
+
+function isAlreadySettledRecord(rowOrSig) {
+  if (!rowOrSig || typeof rowOrSig !== 'object') return false;
+  const raw = rowOrSig.raw_data && typeof rowOrSig.raw_data === 'object' ? rowOrSig.raw_data : rowOrSig;
+  const st = String(rowOrSig.status || '').toUpperCase().trim();
+  const bucket = String(raw.summary_bucket || rowOrSig.summary_bucket || '').toUpperCase().trim();
+  if (
+    rowOrSig.archived === true ||
+    raw.frozen === true ||
+    rowOrSig.frozen === true ||
+    raw.hit_10_pct_roi === true ||
+    rowOrSig.hit_10_pct_roi === true ||
+    raw.sl_hit_before_10 === true ||
+    rowOrSig.sl_hit_before_10 === true ||
+    raw.sl_hit === true ||
+    rowOrSig.stoppedOut === true ||
+    rowOrSig.closedByNetRoi10 === true ||
+    rowOrSig.closedBySl5Net === true ||
+    bucket === 'ROI_10_PLUS' ||
+    bucket === 'SL_5_NET' ||
+    bucket === 'LOSS'
+  ) {
+    return true;
+  }
+  return (
+    st === 'CLOSED' ||
+    st === 'SL HIT' ||
+    st === 'STOPPED OUT' ||
+    /^TP\d+\s*HIT/.test(st) ||
+    st === 'COMPLETED' ||
+    st === 'EXPIRED'
+  );
+}
+
+function warnMonitorThrottled(symbol, msg) {
+  const sym = String(symbol || '').toUpperCase().trim() || 'UNKNOWN';
+  const now = Date.now();
+  const last = monitorWarnCooldownMap.get(sym) || 0;
+  if (now - last >= MONITOR_WARN_COOLDOWN_MS) {
+    monitorWarnCooldownMap.set(sym, now);
+    console.warn(msg);
+  }
+}
+
+function normalizeHydratedRow(row) {
+  const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+  const settled = isAlreadySettledRecord(row);
+  const hit10 = Boolean(raw.hit_10_pct_roi || raw.summary_bucket === 'ROI_10_PLUS' || /^TP\d+\s*HIT/i.test(String(row.status || '')));
+  const slHit = Boolean(raw.sl_hit || raw.sl_hit_before_10 || raw.summary_bucket === 'SL_5_NET' || raw.summary_bucket === 'LOSS' || String(row.status || '').toUpperCase() === 'SL HIT');
+  return {
+    id: row.id,
+    symbol: String(row.symbol || '').toUpperCase(),
+    pair: raw.pair || `${String(row.symbol || '').replace(/USDT$/, '')}/USDT`,
+    direction: String(row.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG',
+    leverageNum: Number(row.leverage || DEFAULT_LEVERAGE),
+    leverageLabel: raw.leverageLabel || `Cross ${Number(row.leverage || DEFAULT_LEVERAGE)}x`,
+    entryPrice: Number(row.entry_price || 0),
+    entryRange: raw.entryRange || formatDynamicPrice(Number(row.entry_price || 0)),
+    stopLossPrice: Number(row.sl_price || 0),
+    stopLossFormatted: raw.stopLossFormatted || formatDynamicPrice(Number(row.sl_price || 0)),
+    targets: Array.isArray(raw.targets) ? raw.targets : [],
+    score: normalizeScorePct(row.score),
+    reasonBreakdown: raw.reasonBreakdown || 'Classic MTF Confluence',
+    indicatorSnapshot: raw.indicator_snapshot || null,
+    source: raw.source || null,
+    timeframe: row.timeframe || ENTRY_TIMEFRAME,
+    createdAtMs: Date.parse(row.created_at) || Date.now(),
+    lastCheckedAtMs: Date.parse(row.updated_at || row.created_at) || Date.now(),
+    highestPriceSinceSignal: Number(raw.live_price || row.entry_price || 0),
+    lowestPriceSinceSignal: Number(raw.live_price || row.entry_price || 0),
+    highestTpHit: Number(raw.highestTpHit || (hit10 ? 1 : 0)),
+    stoppedOut: slHit,
+    closedByNetRoi10: hit10,
+    closedBySl5Net: slHit && raw.summary_bucket === 'SL_5_NET',
+    hit_10_pct_roi: hit10,
+    hit_10_pct_at: raw.hit_10_pct_at ?? null,
+    sl_hit_before_10: slHit && !hit10,
+    summary_bucket: raw.summary_bucket || (hit10 ? 'ROI_10_PLUS' : slHit ? 'SL_5_NET' : 'PENDING'),
+    archived: settled,
+    frozen: settled,
+    status: settled ? 'CLOSED' : 'ACTIVE',
+    telegramMessageId: raw.telegramMessageId ?? null,
+    newAlertSent: Boolean(raw.newAlertSent),
+    tp1AlertSent: Boolean(raw.tp1AlertSent || hit10),
+    tp2AlertSent: Boolean(raw.tp2AlertSent),
+    slAlertSent: Boolean(raw.slAlertSent || slHit),
+    mae_pct: Number(row.mae_pct || 0),
+    mfe_pct: Number(row.mfe_pct || 0),
+    net_roi_pct: Number(raw.net_roi_pct ?? row.roi_pct ?? 0),
+    roi_pct: Number(row.roi_pct ?? raw.net_roi_pct ?? 0)
+  };
+}
+
+function pushUniqueClosed(localState, closedSig) {
+  if (!closedSig || !closedSig.id) return;
+  if (!Array.isArray(localState.closedSignals)) localState.closedSignals = [];
+  if (!localState.closedSignals.some((c) => c.id === closedSig.id)) {
+    localState.closedSignals.unshift(closedSig);
+    localState.closedSignals = localState.closedSignals.slice(0, MAX_CLOSED_HISTORY);
+  }
+}
+
 async function hydrateActiveFromSupabase(supabase, localState) {
+  // Always sanitize local activeSignals first (remove test/invalid or already-settled records)
+  const cleanActive = [];
+  for (const sig of localState.activeSignals || []) {
+    if (isTestOrInvalidSignal(sig)) {
+      warnMonitorThrottled(sig?.symbol || 'TEST', `[Classic Worker] Ignoring test/invalid signal ${sig?.id || ''} (${sig?.symbol || 'UNKNOWN'})`);
+      continue;
+    }
+    if (isAlreadySettledRecord(sig)) {
+      sig.archived = true;
+      sig.frozen = true;
+      sig.status = 'CLOSED';
+      pushUniqueClosed(localState, sig);
+      continue;
+    }
+    cleanActive.push(sig);
+  }
+  localState.activeSignals = cleanActive;
+
   if (!supabase) return;
   try {
     const { data, error } = await supabase
@@ -1164,48 +1515,84 @@ async function hydrateActiveFromSupabase(supabase, localState) {
       .select('id,symbol,timeframe,direction,status,entry_price,sl_price,leverage,roi_pct,mae_pct,mfe_pct,score,archived,raw_data,created_at,updated_at')
       .eq('archived', false)
       .order('created_at', { ascending: false })
-      .limit(100);
+      .limit(200);
     if (error || !Array.isArray(data)) return;
 
     const existingIds = new Set(localState.activeSignals.map((s) => s.id));
+    const settledInDbIds = new Set();
+
     for (const row of data) {
+      if (isTestOrInvalidSignal(row)) {
+        settledInDbIds.add(row.id);
+        continue;
+      }
+      if (isAlreadySettledRecord(row)) {
+        settledInDbIds.add(row.id);
+        pushUniqueClosed(localState, normalizeHydratedRow(row));
+        // Best-effort reconcile stuck archived=false rows that are already settled
+        try {
+          await supabase
+            .from(TABLE_SIGNALS_HISTORY)
+            .update({ archived: true, updated_at: new Date().toISOString() })
+            .eq('id', row.id);
+        } catch {
+          // Non-fatal if RLS prevents update with anon key
+        }
+        continue;
+      }
       if (existingIds.has(row.id)) continue;
-      const raw = row.raw_data || {};
-      const st = String(row.status || '').toUpperCase();
-      if (st === 'CLOSED' || st === 'SL HIT' || raw.frozen || raw.hit_10_pct_roi) continue;
-      localState.activeSignals.push({
-        id: row.id,
-        symbol: String(row.symbol || '').toUpperCase(),
-        pair: raw.pair || `${String(row.symbol || '').replace(/USDT$/, '')}/USDT`,
-        direction: String(row.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG',
-        leverageNum: Number(row.leverage || DEFAULT_LEVERAGE),
-        leverageLabel: raw.leverageLabel || `Cross ${Number(row.leverage || DEFAULT_LEVERAGE)}x`,
-        entryPrice: Number(row.entry_price || 0),
-        entryRange: raw.entryRange || formatDynamicPrice(Number(row.entry_price || 0)),
-        stopLossPrice: Number(row.sl_price || 0),
-        stopLossFormatted: raw.stopLossFormatted || formatDynamicPrice(Number(row.sl_price || 0)),
-        targets: Array.isArray(raw.targets) ? raw.targets : [],
-        score: normalizeScorePct(row.score),
-        reasonBreakdown: raw.reasonBreakdown || 'Classic MTF Confluence',
-        indicatorSnapshot: raw.indicator_snapshot || null,
-        source: raw.source || null,
-        timeframe: row.timeframe || ENTRY_TIMEFRAME,
-        createdAtMs: Date.parse(row.created_at) || Date.now(),
-        lastCheckedAtMs: Date.parse(row.updated_at || row.created_at) || Date.now(),
-        highestPriceSinceSignal: Number(raw.live_price || row.entry_price || 0),
-        lowestPriceSinceSignal: Number(raw.live_price || row.entry_price || 0),
-        highestTpHit: Number(raw.highestTpHit || 0),
-        stoppedOut: false,
-        status: 'ACTIVE',
-        telegramMessageId: raw.telegramMessageId ?? null,
-        newAlertSent: Boolean(raw.newAlertSent),
-        tp1AlertSent: Boolean(raw.tp1AlertSent),
-        tp2AlertSent: Boolean(raw.tp2AlertSent),
-        slAlertSent: Boolean(raw.slAlertSent),
-        mae_pct: Number(row.mae_pct || 0),
-        mfe_pct: Number(row.mfe_pct || 0),
-        net_roi_pct: Number(row.roi_pct || 0)
+      localState.activeSignals.push(normalizeHydratedRow(row));
+      existingIds.add(row.id);
+    }
+
+    if (settledInDbIds.size > 0) {
+      localState.activeSignals = localState.activeSignals.filter((s) => !settledInDbIds.has(s.id));
+    }
+
+    // Also reconcile any remaining local activeSignals against Supabase in case another process closed/archived them
+    const remainingIds = localState.activeSignals.map((s) => s.id).filter(Boolean);
+    if (remainingIds.length > 0) {
+      const { data: checkRows } = await supabase
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id,symbol,timeframe,direction,status,entry_price,sl_price,leverage,roi_pct,mae_pct,mfe_pct,score,archived,raw_data,created_at,updated_at')
+        .in('id', remainingIds);
+      if (Array.isArray(checkRows) && checkRows.length > 0) {
+        const closedIds = new Set();
+        for (const row of checkRows) {
+          if (isTestOrInvalidSignal(row) || isAlreadySettledRecord(row)) {
+            closedIds.add(row.id);
+            if (!isTestOrInvalidSignal(row)) {
+              pushUniqueClosed(localState, normalizeHydratedRow(row));
+            }
+          }
+        }
+        if (closedIds.size > 0) {
+          localState.activeSignals = localState.activeSignals.filter((s) => !closedIds.has(s.id));
+        }
+      }
+    }
+
+    // Hydrate recent closed trades from Supabase so fresh GitHub Actions runners retain accurate W/L stats & cooldowns
+    const { data: closedRows, error: closedErr } = await supabase
+      .from(TABLE_SIGNALS_HISTORY)
+      .select('id,symbol,timeframe,direction,status,entry_price,sl_price,leverage,roi_pct,mae_pct,mfe_pct,score,archived,raw_data,created_at,updated_at')
+      .eq('archived', true)
+      .order('updated_at', { ascending: false })
+      .limit(MAX_CLOSED_HISTORY);
+
+    if (!closedErr && Array.isArray(closedRows) && closedRows.length > 0) {
+      const existingClosedIds = new Set((localState.closedSignals || []).map((c) => c.id));
+      for (const row of closedRows) {
+        if (isTestOrInvalidSignal(row) || existingClosedIds.has(row.id)) continue;
+        localState.closedSignals.push(normalizeHydratedRow(row));
+        existingClosedIds.add(row.id);
+      }
+      localState.closedSignals.sort((a, b) => {
+        const ta = Number(a.stoppedOutAtMs || a.closedAtMs || a.lastCheckedAtMs || a.createdAtMs || 0);
+        const tb = Number(b.stoppedOutAtMs || b.closedAtMs || b.lastCheckedAtMs || b.createdAtMs || 0);
+        return tb - ta;
       });
+      localState.closedSignals = localState.closedSignals.slice(0, MAX_CLOSED_HISTORY);
     }
   } catch {
     // Non-fatal fallback to local state
@@ -1327,6 +1714,7 @@ async function sendTelegramMessage(token, chatId, htmlText, options = {}) {
 const workerMetrics = {
   startedAtMs: Date.now(),
   totalPairsScanned: 0,
+  universeSize: 0,
   totalSignalsGenerated: 0,
   errorCount: 0,
   lastHeartbeatAtMs: Date.now(),
@@ -1377,11 +1765,15 @@ function buildHeartbeatHtml(state, options = {}) {
   const reportTag = options.shutdownReason
     ? `${intervalHours}H Report · Final Shutdown (${escapeHtmlText(options.shutdownReason)})`
     : `${intervalHours}H Report`;
+  const universeSize =
+    Number(workerMetrics.universeSize || 0) ||
+    (Array.isArray(pairsCache.pairs) ? pairsCache.pairs.length : 0) ||
+    TOP_USDT_PAIRS.length;
 
   return [
     `💓 <b>ACSB Classic Scanner Heartbeat (${reportTag})</b>`,
     `• <b>Uptime:</b> ${formatDurationMs(now - workerMetrics.startedAtMs)}`,
-    `• <b>Pairs Scanned (Total / Universe):</b> ${workerMetrics.totalPairsScanned.toLocaleString()} / ${TOP_USDT_PAIRS.length}`,
+    `• <b>Pairs Scanned (Total / Universe):</b> ${workerMetrics.totalPairsScanned.toLocaleString()} / ${universeSize}`,
     `• <b>Signals Generated:</b> ${workerMetrics.totalSignalsGenerated}`,
     `• <b>Active Trades / Cap:</b> ${activeCount} / ${MAX_ACTIVE_LABEL}`,
     `• <b>Active Cooldowns:</b> 0 pairs`,
@@ -1402,7 +1794,8 @@ async function maybeSendHeartbeat(botToken, chatId, state, options = {}) {
 
   const effectiveState = state || workerMetrics.lastState || (await loadState().catch(() => null));
   const html = buildHeartbeatHtml(effectiveState, { shutdownReason: reason });
-  const res = await sendTelegramMessage(botToken, chatId, html, { timeoutMs: 8_000 });
+  const timeoutMs = Number(options.timeoutMs || (reason ? 4_500 : 8_000));
+  const res = await sendTelegramMessage(botToken, chatId, html, { timeoutMs });
   if (res.ok) {
     workerMetrics.lastHeartbeatAtMs = now;
     if (effectiveState && typeof effectiveState === 'object') {
@@ -1425,10 +1818,16 @@ async function sendFinalHeartbeatOnce(botToken, chatId, reason) {
   workerMetrics.finalHeartbeatPromise = (async () => {
     try {
       const latestState = workerMetrics.lastState || (await loadState().catch(() => null));
-      await maybeSendHeartbeat(botToken, chatId, latestState, {
+      const savePromise =
+        latestState && typeof latestState === 'object'
+          ? saveState(latestState).catch(() => {})
+          : Promise.resolve();
+      const hbPromise = maybeSendHeartbeat(botToken, chatId, latestState, {
         force: true,
-        shutdownReason: reason || 'SHUTDOWN'
+        shutdownReason: reason || 'SHUTDOWN',
+        timeoutMs: 4_500
       });
+      await Promise.allSettled([savePromise, hbPromise]);
       if (latestState && typeof latestState === 'object') {
         await saveState(latestState).catch(() => {});
       }
@@ -1447,7 +1846,7 @@ async function loadState() {
   try {
     const raw = await fs.readFile(STATE_FILE, 'utf8');
     const parsed = JSON.parse(raw);
-    return {
+    const state = {
       version: 2,
       engine: 'CLASSIC_SCANNER',
       lastRunAt: parsed.lastRunAt || null,
@@ -1455,6 +1854,20 @@ async function loadState() {
       activeSignals: Array.isArray(parsed.activeSignals) ? parsed.activeSignals : [],
       closedSignals: Array.isArray(parsed.closedSignals) ? parsed.closedSignals : []
     };
+    const cleanActive = [];
+    for (const sig of state.activeSignals) {
+      if (isTestOrInvalidSignal(sig)) continue;
+      if (isAlreadySettledRecord(sig)) {
+        sig.archived = true;
+        sig.frozen = true;
+        sig.status = 'CLOSED';
+        pushUniqueClosed(state, sig);
+        continue;
+      }
+      cleanActive.push(sig);
+    }
+    state.activeSignals = cleanActive;
+    return state;
   } catch {
     return {
       version: 2,
@@ -1483,6 +1896,18 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
   let slHitsCount = 0;
 
   for (const sig of state.activeSignals) {
+    if (isTestOrInvalidSignal(sig)) {
+      warnMonitorThrottled(sig?.symbol || 'TEST', `[Monitor] Skipping test/invalid signal ${sig?.id || ''} (${sig?.symbol || 'UNKNOWN'})`);
+      continue;
+    }
+    if (isAlreadySettledRecord(sig)) {
+      sig.archived = true;
+      sig.frozen = true;
+      sig.status = 'CLOSED';
+      newlyClosed.push(sig);
+      continue;
+    }
+
     const isLong = sig.direction === 'LONG';
     const livePrice = livePrices[sig.symbol];
     const lev = Math.max(1, Number(sig.leverageNum || DEFAULT_LEVERAGE));
@@ -1490,11 +1915,13 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
     const startMs = Math.max(sig.createdAtMs, (sig.lastCheckedAtMs || sig.createdAtMs) - 60_000);
 
     let candles = [];
+    let klineFetchSucceeded = false;
     try {
       // Include open 1m bar ONLY for high/low wick SL/TP monitoring
       candles = await fetchKlines(sig.symbol, '1m', { startTime: startMs, limit: 1000, includeOpen: true });
+      klineFetchSucceeded = true;
     } catch (err) {
-      console.warn(`[Monitor] 1m klines failed for ${sig.symbol}: ${err.message}`);
+      warnMonitorThrottled(sig.symbol, `[Monitor] 1m klines failed for ${sig.symbol}: ${err.message}`);
     }
 
     const postSignalCandles = candles.filter((c) => c.openTime >= sig.createdAtMs);
@@ -1628,7 +2055,9 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
       sig.mfe_pct = Number(Math.max(Number(sig.mfe_pct || 0), liveNet).toFixed(2));
       sig.mae_pct = Number(Math.min(Number(sig.mae_pct || 0), liveNet).toFixed(2));
     }
-    sig.lastCheckedAtMs = nowMs;
+    if (klineFetchSucceeded || (Number.isFinite(livePrice) && livePrice > 0)) {
+      sig.lastCheckedAtMs = nowMs;
+    }
 
     if (stateChanged) {
       if (supabase) await upsertSignalToSupabase(supabase, sig, nowMs);
@@ -1656,11 +2085,14 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
   const state = await loadState();
   await hydrateActiveFromSupabase(supabase, state);
 
-  const symSet = new Set(TOP_USDT_PAIRS);
-  state.activeSignals.forEach((s) => s.symbol && symSet.add(s.symbol));
+  const activeUniverse = await getAllUsdtPairs();
+  workerMetrics.universeSize = activeUniverse.length;
+
+  const symSet = new Set(activeUniverse);
+  state.activeSignals.forEach((s) => s.symbol && !isTestOrInvalidSignal(s) && symSet.add(s.symbol));
   const livePrices = await fetchLivePricesMap(Array.from(symSet));
   if (Object.keys(livePrices).length === 0) {
-    throw new Error('Could not fetch live prices from Binance public REST API.');
+    throw new Error('Could not fetch live prices from Binance public REST API or Bybit fallback.');
   }
 
   // 1. Monitor active signals (+10% Net TP / -5% Net SL)
@@ -1708,10 +2140,10 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
       signalCooldownMap.set(k, Math.max(signalCooldownMap.get(k) || 0, closedAt));
     }
 
-    // Scan in small batches
-    for (let i = 0; i < TOP_USDT_PAIRS.length; i += SCAN_BATCH_SIZE) {
+    // Scan dynamic 350+ USDT pair universe in small rate-safe batches
+    for (let i = 0; i < activeUniverse.length; i += SCAN_BATCH_SIZE) {
       if (shutdownRequested) break;
-      const batch = TOP_USDT_PAIRS.slice(i, i + SCAN_BATCH_SIZE);
+      const batch = activeUniverse.slice(i, i + SCAN_BATCH_SIZE);
       const results = await Promise.all(
         batch.map(async (symbol) => {
           const livePrice = livePrices[symbol];
@@ -1870,7 +2302,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         await sleep(300);
       }
 
-      if (i + SCAN_BATCH_SIZE < TOP_USDT_PAIRS.length) await sleep(SCAN_BATCH_DELAY_MS);
+      if (i + SCAN_BATCH_SIZE < activeUniverse.length) await sleep(SCAN_BATCH_DELAY_MS);
     }
   }
 
@@ -1883,6 +2315,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
   state.lastScanSummary = {
     engine: 'CLASSIC_SCANNER',
     scannedPairs: scannedCount,
+    universeSize: activeUniverse.length,
     activeSignalsCount: state.activeSignals.length,
     maxActiveTrades: MAX_ACTIVE_TRADES,
     newSignalsGenerated: newSignalsCount,
@@ -1895,7 +2328,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
 
   const best = topCandidates[0] ? `${topCandidates[0].symbol} ${topCandidates[0].direction} ${topCandidates[0].score}%` : 'none';
   console.log(
-    `[Classic Worker] Done in ${Date.now() - startedAt}ms | Scanned=${scannedCount} New=${newSignalsCount} Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | Best=${best} | Rej=${JSON.stringify(rejectCounts)}`
+    `[Classic Worker] Done in ${Date.now() - startedAt}ms | Scanned=${scannedCount} Universe=${activeUniverse.length} New=${newSignalsCount} Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | Best=${best} | Rej=${JSON.stringify(rejectCounts)}`
   );
 }
 
@@ -1923,7 +2356,7 @@ async function main() {
       forceExitTimer = setTimeout(async () => {
         await sendFinalHeartbeatOnce(botToken, chatId, reason);
         process.exit(0);
-      }, 6_000);
+      }, 2_000);
       forceExitTimer.unref();
     }
   };

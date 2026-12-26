@@ -678,7 +678,7 @@ async function startServer() {
     if (botRunning) return { ok: false, message: 'Scan already in progress' };
     botRunning = true;
     try {
-      await execFileAsync('node', ['bot_worker.js', '--single-run'], { cwd: __dirname, timeout: 120_000 });
+      await execFileAsync('node', ['bot_worker.js', '--single-run'], { cwd: __dirname, timeout: 180_000 });
       return { ok: true };
     } catch (err: any) {
       console.warn('[Server] On-demand bot_worker.js scan warning:', err?.message || err);
@@ -1215,7 +1215,7 @@ async function startServer() {
     }
   });
 
-  // Trigger an on-demand live Binance scan via bot.js
+  // Trigger an on-demand live scan via bot_worker.js (526+ USDT universe)
   app.post('/api/signals/rescan', async (_req, res) => {
     const result = await runLiveScannerBot();
     const statePath = path.resolve(__dirname, 'data', 'signals-state.json');
