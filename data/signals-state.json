@@ -1,7 +1,7 @@
 {
   "version": 2,
   "engine": "CLASSIC_SCANNER",
-  "lastRunAt": "2026-12-26T17:12:27.889Z",
+  "lastRunAt": "2026-12-26T17:14:49.266Z",
   "lastScanSummary": {
     "engine": "CLASSIC_SCANNER",
     "scannedPairs": 25,
@@ -106,7 +106,7 @@
       "slAlertSent": false,
       "entryTelegramSent": false,
       "slTelegramSent": false,
-      "lastCheckedAtMs": 1798305147889
+      "lastCheckedAtMs": 1798305289266
     },
     {
       "id": "AAPLBUSDT_15m_1798088400000",
@@ -150,7 +150,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798088669028,
-      "lastCheckedAtMs": 1798305147889,
+      "lastCheckedAtMs": 1798305289266,
       "highestPriceSinceSignal": 346.16,
       "lowestPriceSinceSignal": 344.01,
       "highestTpHit": 0,
@@ -163,9 +163,9 @@
       "slAlertSent": false,
       "mae_pct": -3.21,
       "mfe_pct": 6.33,
-      "net_roi_pct": 0.83,
-      "live_price": 344.26,
-      "roi_pct": 0.83,
+      "net_roi_pct": 0.78,
+      "live_price": 344.24,
+      "roi_pct": 0.78,
       "fee_roi_pct": 1
     },
     {
@@ -210,7 +210,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798083755089,
-      "lastCheckedAtMs": 1798305147889,
+      "lastCheckedAtMs": 1798305289266,
       "highestPriceSinceSignal": 1.00088,
       "lowestPriceSinceSignal": 1.00016,
       "highestTpHit": 0,
@@ -223,9 +223,9 @@
       "slAlertSent": false,
       "mae_pct": -1.79,
       "mfe_pct": 0,
-      "net_roi_pct": -1.21,
-      "live_price": 1.00079,
-      "roi_pct": -1.21,
+      "net_roi_pct": -1.22,
+      "live_price": 1.00078,
+      "roi_pct": -1.22,
       "fee_roi_pct": 1
     },
     {
@@ -245,7 +245,7 @@
       "indicatorSnapshot": null,
       "timeframe": "15m",
       "createdAtMs": 1798043704118,
-      "lastCheckedAtMs": 1798305147889,
+      "lastCheckedAtMs": 1798305289266,
       "highestPriceSinceSignal": 1,
       "lowestPriceSinceSignal": 1,
       "highestTpHit": 0,
