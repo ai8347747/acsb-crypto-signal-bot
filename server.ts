@@ -1877,27 +1877,47 @@ async function startServer() {
     }
   });
 
-  // Telegram Bot API relay endpoint (used as fallback if browser network blocks direct api.telegram.org)
+  // Telegram Bot API relay endpoint (supports explicit client credentials OR server-env shorthand for DeltaRiver alerts)
   app.post('/api/telegram/send', async (req, res) => {
     try {
-      const { token, method, payload } = req.body || {};
-      if (typeof token !== 'string' || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token.trim())) {
-        return res.status(400).json({ ok: false, description: 'Invalid Telegram Bot Token format.' });
+      const body = req.body || {};
+      const hasShorthand = typeof body.text === 'string' && body.text.trim().length > 0 && !body.method;
+      const rawToken =
+        typeof body.token === 'string' && body.token.trim()
+          ? body.token.trim()
+          : (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const method = hasShorthand ? 'sendMessage' : body.method;
+      const payload = hasShorthand
+        ? {
+            chat_id:
+              (typeof body.chatId === 'string' || typeof body.chatId === 'number') && String(body.chatId).trim()
+                ? String(body.chatId).trim()
+                : (process.env.TELEGRAM_CHAT_ID || '').trim(),
+            text: body.text.trim(),
+            parse_mode: body.parse_mode === 'HTML' || body.parse_mode === 'Markdown' || body.parse_mode === 'MarkdownV2'
+              ? body.parse_mode
+              : undefined,
+            disable_notification: body.disable_notification === false ? false : true
+          }
+        : body.payload;
+
+      if (!rawToken || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(rawToken)) {
+        return res.status(400).json({ ok: false, error: 'Telegram Bot Token is not configured on server.', description: 'Invalid Telegram Bot Token format.' });
       }
       if (method !== 'sendMessage' && method !== 'getMe') {
-        return res.status(400).json({ ok: false, description: 'Unsupported Telegram API method.' });
+        return res.status(400).json({ ok: false, error: 'Unsupported Telegram API method.', description: 'Unsupported Telegram API method.' });
       }
       if (method === 'sendMessage') {
         if (!payload || typeof payload !== 'object' || (typeof payload.chat_id !== 'string' && typeof payload.chat_id !== 'number') || !String(payload.chat_id).trim()) {
-          return res.status(400).json({ ok: false, description: 'Target chat_id is required.' });
+          return res.status(400).json({ ok: false, error: 'Telegram Chat ID is not configured on server.', description: 'Target chat_id is required.' });
         }
         if (typeof payload.text !== 'string' || !payload.text.trim()) {
-          return res.status(400).json({ ok: false, description: 'Message text is required.' });
+          return res.status(400).json({ ok: false, error: 'Message text is required.', description: 'Message text is required.' });
         }
         payload.disable_notification = true;
       }
 
-      const telegramUrl = `https://api.telegram.org/bot${encodeURIComponent(token.trim())}/${method}`;
+      const telegramUrl = `https://api.telegram.org/bot${encodeURIComponent(rawToken)}/${method}`;
       const tgRes = await fetch(telegramUrl, {
         method: method === 'getMe' ? 'GET' : 'POST',
         headers: method === 'getMe' ? undefined : { 'Content-Type': 'application/json' },
@@ -1906,7 +1926,214 @@ async function startServer() {
       const tgData = await tgRes.json();
       res.status(tgRes.status).json(tgData);
     } catch (err: any) {
-      res.status(502).json({ ok: false, description: err?.message || 'Failed to reach Telegram Bot API.' });
+      res.status(502).json({ ok: false, error: err?.message || 'Failed to reach Telegram Bot API.', description: err?.message || 'Failed to reach Telegram Bot API.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Official DeltaRiver Native Data Endpoints (Real Exchange Public Feeds Only)
+  // ---------------------------------------------------------------------------
+  app.get('/api/deltariver/aggtrades', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
+      const limitRaw = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 500;
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 20), 1000) : 500;
+      if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
+        return res.status(400).json({ error: 'Invalid trading symbol' });
+      }
+
+      // 1. Primary: Binance Spot mirrors (data-api.binance.vision first)
+      for (const host of BINANCE_HOSTS) {
+        const data = await fetchJsonWithTimeout(
+          `${host}/api/v3/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+          5000
+        );
+        if (Array.isArray(data) && data.length > 0) {
+          const trades = data.map((t: any) => {
+            const price = parseFloat(t.p);
+            const qty = parseFloat(t.q);
+            const isBuyerMaker = Boolean(t.m);
+            return {
+              id: String(t.a),
+              price,
+              qty,
+              quoteQty: price * qty,
+              time: Number(t.T),
+              isBuyerMaker,
+              side: isBuyerMaker ? 'SELL' : 'BUY'
+            };
+          });
+          return res.json({ symbol, source: 'binance-spot', ts: Date.now(), trades });
+        }
+      }
+
+      // 2. Fallback: Binance Futures
+      const fapiData = await fetchJsonWithTimeout(
+        `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+        5000
+      );
+      if (Array.isArray(fapiData) && fapiData.length > 0) {
+        const trades = fapiData.map((t: any) => {
+          const price = parseFloat(t.p);
+          const qty = parseFloat(t.q);
+          const isBuyerMaker = Boolean(t.m);
+          return {
+            id: String(t.a),
+            price,
+            qty,
+            quoteQty: price * qty,
+            time: Number(t.T),
+            isBuyerMaker,
+            side: isBuyerMaker ? 'SELL' : 'BUY'
+          };
+        });
+        return res.json({ symbol, source: 'binance-futures', ts: Date.now(), trades });
+      }
+
+      // 3. Fallback: Bybit Linear public recent trades
+      const bybitJson = await fetchJsonWithTimeout(
+        `https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 1000)}`,
+        6000
+      );
+      const list = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
+      if (list.length > 0) {
+        const trades = list
+          .map((t: any) => {
+            const price = parseFloat(t.price);
+            const qty = parseFloat(t.size);
+            const isSell = String(t.side || '').toLowerCase() === 'sell';
+            return {
+              id: String(t.execId || `${t.time}-${t.price}-${t.size}`),
+              price,
+              qty,
+              quoteQty: price * qty,
+              time: Number(t.time),
+              isBuyerMaker: isSell,
+              side: isSell ? 'SELL' : 'BUY'
+            };
+          })
+          .sort((a: any, b: any) => a.time - b.time);
+        return res.json({ symbol, source: 'bybit-linear', ts: Date.now(), trades });
+      }
+
+      return res.status(502).json({ error: 'No trade feed available from Binance or Bybit', symbol, trades: [] });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'AggTrades proxy error' });
+    }
+  });
+
+  app.get('/api/deltariver/depth', async (req, res) => {
+    try {
+      const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
+      const limitRaw = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
+      const validLimits = [20, 50, 100, 500];
+      const limit = validLimits.find((v) => v >= limitRaw) || 100;
+      if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
+        return res.status(400).json({ error: 'Invalid trading symbol' });
+      }
+
+      // 1. Primary: Binance Spot mirrors
+      for (const host of BINANCE_HOSTS) {
+        const data = await fetchJsonWithTimeout(
+          `${host}/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+          5000
+        );
+        if (Array.isArray(data?.bids) && Array.isArray(data?.asks) && data.bids.length > 0) {
+          return res.json({
+            symbol,
+            source: 'binance-spot',
+            lastUpdateId: Number(data.lastUpdateId || 0),
+            ts: Date.now(),
+            bids: data.bids.map((b: [string, string]) => [parseFloat(b[0]), parseFloat(b[1])]),
+            asks: data.asks.map((a: [string, string]) => [parseFloat(a[0]), parseFloat(a[1])])
+          });
+        }
+      }
+
+      // 2. Fallback: Binance Futures depth
+      const fapiDepth = await fetchJsonWithTimeout(
+        `https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+        5000
+      );
+      if (Array.isArray(fapiDepth?.bids) && Array.isArray(fapiDepth?.asks) && fapiDepth.bids.length > 0) {
+        return res.json({
+          symbol,
+          source: 'binance-futures',
+          lastUpdateId: Number(fapiDepth.lastUpdateId || 0),
+          ts: Date.now(),
+          bids: fapiDepth.bids.map((b: [string, string]) => [parseFloat(b[0]), parseFloat(b[1])]),
+          asks: fapiDepth.asks.map((a: [string, string]) => [parseFloat(a[0]), parseFloat(a[1])])
+        });
+      }
+
+      // 3. Fallback: Bybit Linear orderbook
+      const bybitDepth = await fetchJsonWithTimeout(
+        `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 200)}`,
+        6000
+      );
+      const result = bybitDepth?.result;
+      if (Array.isArray(result?.b) && Array.isArray(result?.a) && result.b.length > 0) {
+        return res.json({
+          symbol,
+          source: 'bybit-linear',
+          lastUpdateId: Number(result.u || 0),
+          ts: Number(result.ts || Date.now()),
+          bids: result.b.map((b: [string, string]) => [parseFloat(b[0]), parseFloat(b[1])]),
+          asks: result.a.map((a: [string, string]) => [parseFloat(a[0]), parseFloat(a[1])])
+        });
+      }
+
+      return res.status(502).json({ error: 'Orderbook feed unavailable from Binance or Bybit', symbol, bids: [], asks: [] });
+    } catch (err: any) {
+      res.status(502).json({ error: err?.message || 'Depth proxy error' });
+    }
+  });
+
+  app.post('/api/deltariver/telegram-photo', async (req, res) => {
+    try {
+      const { token: bodyToken, chatId: bodyChatId, caption, imageBase64, parse_mode, reply_markup, disable_notification } = req.body || {};
+      const token =
+        typeof bodyToken === 'string' && /^\d+:[A-Za-z0-9_-]{20,}$/.test(bodyToken.trim())
+          ? bodyToken.trim()
+          : (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const chatId =
+        typeof bodyChatId === 'string' && bodyChatId.trim()
+          ? bodyChatId.trim()
+          : (process.env.TELEGRAM_CHAT_ID || '').trim();
+
+      if (!token || !chatId) {
+        return res.status(400).json({ ok: false, error: 'Telegram Bot Token or Chat ID is not configured.' });
+      }
+      if (typeof imageBase64 !== 'string' || !imageBase64.startsWith('data:image/png;base64,')) {
+        return res.status(400).json({ ok: false, error: 'Valid PNG data URL required.' });
+      }
+      const base64Payload = imageBase64.slice('data:image/png;base64,'.length);
+      if (base64Payload.length > 6_000_000) {
+        return res.status(413).json({ ok: false, error: 'Screenshot exceeds 4MB limit.' });
+      }
+      const pngBuffer = Buffer.from(base64Payload, 'base64');
+      const form = new FormData();
+      form.append('chat_id', chatId);
+      form.append('disable_notification', disable_notification === false ? 'false' : 'true');
+      if (typeof caption === 'string' && caption.trim()) {
+        form.append('caption', caption.trim().slice(0, 1000));
+      }
+      if (parse_mode === 'HTML' || parse_mode === 'Markdown' || parse_mode === 'MarkdownV2') {
+        form.append('parse_mode', parse_mode);
+      }
+      if (reply_markup && typeof reply_markup === 'object') {
+        form.append('reply_markup', JSON.stringify(reply_markup));
+      }
+      form.append('photo', new Blob([pngBuffer], { type: 'image/png' }), 'deltariver-chart.png');
+
+      const tgRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
+        method: 'POST',
+        body: form
+      });
+      const tgData = await tgRes.json();
+      res.status(tgRes.status).json(tgData);
+    } catch (err: any) {
+      res.status(502).json({ ok: false, error: err?.message || 'Failed sending chart screenshot to Telegram.' });
     }
   });
 

@@ -1,4 +1,5 @@
 import type { OhlcvCandle } from '../src/engine/acsbStrategyEngine';
+import { fetchBybitFuturesSentimentFallback } from '../deltaRiverBonus.js';
 
 export const DEFAULT_LIQUID_PERP_SYMBOLS = [
   'BTCUSDT',
@@ -730,6 +731,15 @@ export class ResilientExchangeClient {
       } catch {
         // Non-fatal; allow scan to proceed if Binance Futures is unreachable
       }
+    }
+    // Bybit Linear public API fallback when Binance Futures is geo-blocked
+    try {
+      const fb = await fetchBybitFuturesSentimentFallback(cleanSym, 4500);
+      if (fb.fundingRatePct !== null && Number.isFinite(fb.fundingRatePct)) {
+        return fb.fundingRatePct;
+      }
+    } catch {
+      // Non-fatal; allow scan to proceed
     }
     return null;
   }

@@ -32,7 +32,8 @@ export interface StrategyConfig {
   entryTimeframe: EntryTimeframe;
   minConfluenceScore: number; // default 80 (LONG >= 80, SHORT >= 82)
   minRiskReward: number; // default 2.0 (+10% Net TP / -5% Net SL)
-  minAdx: number; // default 25
+  minAdx: number; // default 18 (18 <= ADX <= 30)
+  maxAdx?: number; // default 30 (hard exhaustion ceiling)
   volumeSpikeMultiplier: number; // default 1.1 (1.1x - 2.2x completed bar)
   htfAlignmentMode: HtfAlignmentMode; // default 'STRICT'
   leverage?: number; // default 5 (max 5x)
@@ -45,7 +46,8 @@ export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   entryTimeframe: '15m',
   minConfluenceScore: 80,
   minRiskReward: 2.0,
-  minAdx: 25,
+  minAdx: 18,
+  maxAdx: 30,
   volumeSpikeMultiplier: 1.1,
   htfAlignmentMode: 'STRICT',
   leverage: 5,
@@ -855,16 +857,13 @@ function evaluateDirectionalSequenceInternal(
   const ema200Aligned1h = isLong ? core1h.close > core1h.ema200 : core1h.close < core1h.ema200;
   let htfBlocked = false;
   if (cfg.htfAlignmentMode === 'STRICT') {
-    const strictLongOk = isLong && htf1h.bias === 'BULLISH' && htf4h.bias !== 'BEARISH' && ema200Aligned1h;
-    const strictShortOk =
-      !isLong &&
-      htf1h.bias === 'BEARISH' &&
-      ema200Aligned1h &&
-      (htf4h.bias === 'BEARISH' || (htf4h.bias !== 'BULLISH' && confluenceScore >= 85));
+    // Strict 4H alignment: hard-block any MIXED or opposing 4H bias
+    const strictLongOk = isLong && htf1h.bias === 'BULLISH' && htf4h.bias === 'BULLISH' && ema200Aligned1h;
+    const strictShortOk = !isLong && htf1h.bias === 'BEARISH' && htf4h.bias === 'BEARISH' && ema200Aligned1h;
     htfBlocked = !(strictLongOk || strictShortOk);
   } else {
     const oppBias: HtfBias = isLong ? 'BEARISH' : 'BULLISH';
-    htfBlocked = !ema200Aligned1h || htf1h.bias === oppBias || (htf1h.bias === oppBias && htf4h.bias === oppBias);
+    htfBlocked = !ema200Aligned1h || htf1h.bias === oppBias || htf4h.bias === 'NEUTRAL' || htf4h.bias === oppBias;
   }
 
   if (htfBlocked) {
@@ -888,25 +887,35 @@ function evaluateDirectionalSequenceInternal(
     alignedIndicators.push('EMA Ribbon (9/21/50)');
   }
 
-  // Gate 3: Wilder ADX >= minAdx (25), Rising ADX, +DI/-DI + Peak Exhaustion Anti-Chase Guard
-  const adxOverextendedLong = isLong && adxData.adx > 42 && corePrimary.ema21DistAtr > 1.8;
-  const adxCapitulationShort = !isLong && adxData.adx > 44 && corePrimary.ema21DistAtr < -2.2;
-  const adxExhaustionVeto = adxOverextendedLong || adxCapitulationShort;
-  const adxBlocked = adxData.adx < cfg.minAdx || !adxData.adxRising || !diAligned || adxExhaustionVeto;
+  // Gate 2B: EMA21 Distance Guard (SHORT entries must stay <= 1.3 ATR from EMA21)
+  const shortTooStretched = !isLong && Math.abs(corePrimary.ema21DistAtr) > 1.3;
+  if (shortTooStretched) {
+    blockReasons.push(
+      `SHORT EMA21 stretched (${Math.abs(corePrimary.ema21DistAtr).toFixed(2)} ATR > 1.30 max)`
+    );
+    missingCriteria.push('EMA21 <= 1.3 ATR');
+  }
+
+  // Gate 3: Wilder ADX Window (18 <= ADX <= 30), Rising ADX, +DI/-DI
+  const maxAdx = cfg.maxAdx ?? 30;
+  const adxAboveCeiling = adxData.adx > maxAdx;
+  const adxBelowFloor = adxData.adx < cfg.minAdx;
+  const adxExhaustionVeto = adxAboveCeiling;
+  const adxBlocked = adxBelowFloor || adxAboveCeiling || !adxData.adxRising || !diAligned || shortTooStretched;
   if (adxBlocked) {
     if (adxExhaustionVeto) {
       blockReasons.push(
-        `ADX Peak Exhaustion (${adxData.adx.toFixed(1)}, EMA21=${corePrimary.ema21DistAtr.toFixed(2)} ATR)`
+        `ADX Ceiling Exhaustion (${adxData.adx.toFixed(1)} > ${maxAdx} max)`
       );
-      missingCriteria.push('Anti-Chase ADX Exhaustion');
-    } else {
+      missingCriteria.push(`ADX ${adxData.adx.toFixed(1)} > ${maxAdx}`);
+    } else if (!shortTooStretched) {
       blockReasons.push(
-        `ADX ${adxData.adx.toFixed(1)} (min ${cfg.minAdx}, rising=${adxData.adxRising ? 'Y' : 'N'}, DI=${diAligned ? 'OK' : 'OPP'})`
+        `ADX ${adxData.adx.toFixed(1)} (range ${cfg.minAdx}-${maxAdx}, rising=${adxData.adxRising ? 'Y' : 'N'}, DI=${diAligned ? 'OK' : 'OPP'})`
       );
-      missingCriteria.push(adxData.adx < cfg.minAdx ? `ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}` : 'ADX Slope/DI');
+      missingCriteria.push(adxBelowFloor ? `ADX ${adxData.adx.toFixed(1)} < ${cfg.minAdx}` : 'ADX Slope/DI');
     }
   } else {
-    alignedIndicators.push(`ADX ${adxData.adx.toFixed(1)} Rising (+DI/-DI)`);
+    alignedIndicators.push(`ADX ${adxData.adx.toFixed(1)} in [${cfg.minAdx}-${maxAdx}] Rising (+DI/-DI)`);
   }
 
   // Gate 4: MACD Directional Expansion (81.8% WR LONG / 100% WR SHORT)

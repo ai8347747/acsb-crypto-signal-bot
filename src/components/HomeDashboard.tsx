@@ -141,6 +141,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart, color: 'from-pink-500 to-rose-400' },
     { id: 'journal' as ScreenType, label: 'Journal', icon: BookOpen, color: 'from-blue-500 to-indigo-500' },
     { id: 'indicators' as ScreenType, label: 'Indicators', icon: Activity, color: 'from-amber-600 to-orange-500' },
+    { id: 'deltariver' as ScreenType, label: 'DeltaRiver', icon: Radio, color: 'from-sky-500 to-cyan-400' },
     { id: 'telegram' as ScreenType, label: 'Telegram', icon: Send, color: 'from-sky-400 to-blue-600' },
     { id: 'history' as ScreenType, label: 'History', icon: History, color: 'from-cyan-500 via-teal-400 to-emerald-500' },
     { id: 'leaderboard' as ScreenType, label: 'Rankings', icon: Award, color: 'from-emerald-400 to-green-600' },

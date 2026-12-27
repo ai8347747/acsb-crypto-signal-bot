@@ -27,6 +27,11 @@ import {
   buildNewSignalTelegramMessage,
   buildFollowUpTelegramMessage
 } from './telegramDeepLinks.js';
+import {
+  evaluateDeltaRiverBonusSafe,
+  fetchBybitFuturesSentimentFallback
+} from './deltaRiverBonus.js';
+import { renderDeltaRiverSignalPng } from './deltaRiverChartPng.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,10 +88,14 @@ const DEFAULT_MARGIN_USD = 50.0;
 
 // Classic Scanner Quality Thresholds (positive 0-100 scale for BOTH LONG and SHORT)
 // Backtest-tuned for 5x leverage with +10% Net ROI TP / -5% Net ROI SL (~0.90% spot cushion)
+const SHADOW_MODE = false;
+const SIGNAL_MODE = 'LIVE';
 const STRICT_SCORE_THRESHOLD = 80;
 const MIN_SCORE_LONG = 80;
 const MIN_SCORE_SHORT = 82;
-const MIN_ADX_TREND = 25;
+const MIN_ADX_TREND = 18;
+const MAX_ADX_TREND = 30;
+const MAX_SHORT_EMA21_DIST_ATR = 1.3;
 const MIN_VOLUME_RATIO = 1.1;
 const MAX_VOLUME_RATIO = 2.2;
 const MIN_ATR14_PCT_FOR_5X = 0.15;
@@ -766,7 +775,7 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
  * Soft fail-open so spot-only pairs or transient network timeouts never block scanning.
  */
 async function fetchFuturesSentiment(symbol) {
-  const result = { fundingRatePct: null, oiChangePct: null, topLongShortRatio: null };
+  const result = { fundingRatePct: null, oiChangePct: null, topLongShortRatio: null, source: 'BINANCE' };
   const safeFetchJson = async (url) => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4_000);
@@ -806,6 +815,26 @@ async function fetchFuturesSentiment(symbol) {
     }
   } catch {
     // Non-fatal soft fail-open
+  }
+
+  if (result.fundingRatePct === null || result.oiChangePct === null || result.topLongShortRatio === null) {
+    const bybit = await fetchBybitFuturesSentimentFallback(symbol, 4500);
+    let usedBybit = false;
+    if (result.fundingRatePct === null && bybit.fundingRatePct !== null) {
+      result.fundingRatePct = bybit.fundingRatePct;
+      usedBybit = true;
+    }
+    if (result.oiChangePct === null && bybit.oiChangePct !== null) {
+      result.oiChangePct = bybit.oiChangePct;
+      usedBybit = true;
+    }
+    if (result.topLongShortRatio === null && bybit.topLongShortRatio !== null) {
+      result.topLongShortRatio = bybit.topLongShortRatio;
+      usedBybit = true;
+    }
+    if (usedBybit) {
+      result.source = result.source === 'BINANCE' ? 'BINANCE+BYBIT' : 'BYBIT';
+    }
   }
   return result;
 }
@@ -1244,22 +1273,29 @@ function evaluateShortSequence(symbol, k15m, k1h, k4h, livePrice, precomputed = 
 }
 
 function evaluateSpecialistGateSet(analysis, symbol, btcGuard) {
+  // Strict 4H HTF Gate: block MIXED and any non-aligned 4H bias
   const htfAligned =
-    (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend !== 'BEARISH' && analysis.ema200Aligned1h) ||
-    (analysis.direction === 'SHORT' &&
-      analysis.htf1hTrend === 'BEARISH' &&
-      analysis.ema200Aligned1h &&
-      (analysis.htf4hTrend === 'BEARISH' || (analysis.htf4hTrend !== 'BULLISH' && analysis.score >= 85)));
+    (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend === 'BULLISH' && analysis.ema200Aligned1h) ||
+    (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH' && analysis.htf4hTrend === 'BEARISH' && analysis.ema200Aligned1h);
   if (!htfAligned) return 'Htf';
 
   if (!analysis.dualSuperTrendAligned || !analysis.ribbonAligned15m || analysis.ema21DistAtr15m < 0) {
     return 'Ribbon';
   }
+  if (analysis.direction === 'SHORT' && analysis.ema21DistAtr15m > MAX_SHORT_EMA21_DIST_ATR) {
+    return 'EmaDist';
+  }
 
   const diConfirmed =
     (analysis.direction === 'LONG' && analysis.plusDi15m > analysis.minusDi15m) ||
     (analysis.direction === 'SHORT' && analysis.minusDi15m > analysis.plusDi15m);
-  if (!Number.isFinite(analysis.adx15m) || analysis.adx15m < MIN_ADX_TREND || !analysis.adxRising15m || !diConfirmed) {
+  if (
+    !Number.isFinite(analysis.adx15m) ||
+    analysis.adx15m < MIN_ADX_TREND ||
+    analysis.adx15m > MAX_ADX_TREND ||
+    !analysis.adxRising15m ||
+    !diConfirmed
+  ) {
     return 'Adx';
   }
 
@@ -1339,13 +1375,15 @@ function analyzeMultiTimeframe(symbol, k15m, k1h, k4h, livePrice) {
   return longCandidate.score >= shortCandidate.score ? longCandidate : shortCandidate;
 }
 
-function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = null) {
+function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = null, deltaRiverBonus = null) {
   const { symbol, pair, livePrice, direction, analysisSentiment, score, reasonBreakdown, timeframe } = analysis;
   const isLong = direction === 'LONG';
   const safeLeverageNum = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(DEFAULT_LEVERAGE || 5)));
   const margin = DEFAULT_MARGIN_USD;
   const positionSizeUsd = margin * safeLeverageNum;
-  const positiveScore = normalizeScorePct(score);
+  const baseScore = normalizeScorePct(score);
+  const bonusPts = Math.max(0, Math.min(15, Number(deltaRiverBonus?.bonusPoints || 0)));
+  const positiveScore = Math.min(100, Math.round(baseScore + bonusPts));
 
   const entryLow = isLong ? livePrice * 0.9975 : livePrice * 1.0025;
   const entryHigh = isLong ? livePrice * 1.0025 : livePrice * 0.9975;
@@ -1402,7 +1440,30 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     positionSizeUsd,
     positionSizeLabel: riskMetrics.positionSizeLabel,
     riskReward: riskMetrics.riskRewardLabel,
+    baseScore,
     score: positiveScore,
+    deltaRiverBonus: deltaRiverBonus
+      ? {
+          bonusPoints: bonusPts,
+          maxBonus: 15,
+          matchedTags: Array.isArray(deltaRiverBonus.matchedTags) ? deltaRiverBonus.matchedTags : [],
+          feedMode: deltaRiverBonus.feedMode || 'TAKER',
+          stale: Boolean(deltaRiverBonus.stale),
+          tradesSource: deltaRiverBonus.tradesSource || 'TAKER',
+          depthSource: deltaRiverBonus.depthSource || 'NONE',
+          cvd: Number(deltaRiverBonus.cvd || 0),
+          clusterDelta: Number(deltaRiverBonus.clusterDelta || 0),
+          domImbalancePct: Number(deltaRiverBonus.domImbalancePct || 0),
+          pocPrice: Number(deltaRiverBonus.volumeProfile?.pocPrice || 0),
+          vahPrice: Number(deltaRiverBonus.volumeProfile?.vahPrice || 0),
+          valPrice: Number(deltaRiverBonus.volumeProfile?.valPrice || 0),
+          summaryLine: deltaRiverBonus.summaryLine || ''
+        }
+      : null,
+    deltaRiverTags: Array.isArray(deltaRiverBonus?.matchedTags) ? deltaRiverBonus.matchedTags : [],
+    shadowMode: SHADOW_MODE,
+    signalMode: SIGNAL_MODE,
+    autoExecution: false,
     analysisSentiment,
     reasonBreakdown,
     indicatorSnapshot: {
@@ -1518,6 +1579,16 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       reasonBreakdown: sig.reasonBreakdown ?? null,
       indicator_snapshot: sig.indicatorSnapshot ?? null,
       riskReward: sig.riskReward ?? null,
+      base_score: Number(sig.baseScore ?? positiveScore),
+      delta_river_bonus: Number(sig.deltaRiverBonus?.bonusPoints ?? 0),
+      delta_river_tags: Array.isArray(sig.deltaRiverTags) ? sig.deltaRiverTags : [],
+      delta_river_feed_mode: sig.deltaRiverBonus?.feedMode ?? null,
+      delta_river_stale: Boolean(sig.deltaRiverBonus?.stale),
+      delta_river_summary: sig.deltaRiverBonus?.summaryLine ?? null,
+      deltaRiverBonus: sig.deltaRiverBonus ?? null,
+      shadow_mode: SHADOW_MODE,
+      signal_mode: SIGNAL_MODE,
+      auto_execution: false,
       telegramMessageId: sig.telegramMessageId ?? null,
       newAlertSent: Boolean(sig.newAlertSent),
       source: sig.source || 'CLASSIC_SCANNER_WORKER'
@@ -1877,6 +1948,17 @@ async function hasSupabaseDuplicate(supabase, symbol, timeframe, direction, nowM
 // ---------------------------------------------------------------------------
 
 function formatTelegramNewSignalHtml(sig) {
+  const dr = sig.deltaRiverBonus;
+  const extraLines = [];
+  if (dr) {
+    const tags = Array.isArray(dr.matchedTags) && dr.matchedTags.length > 0
+      ? dr.matchedTags.join(', ')
+      : 'None (neutral flow)';
+    extraLines.push(
+      `🌊 <b>DeltaRiver Bonus:</b> +${dr.bonusPoints} pts (${dr.feedMode}) | Base ${sig.baseScore ?? sig.score}% → ${sig.score}%`,
+      `📌 <b>Order Flow:</b> ${tags} | CVD ${Number(dr.cvd || 0).toFixed(1)} | DOM ${Number(dr.domImbalancePct || 0).toFixed(1)}%`
+    );
+  }
   return buildNewSignalTelegramMessage({
     signalId: sig.id,
     signalCode: sig.signalCode,
@@ -1895,8 +1977,107 @@ function formatTelegramNewSignalHtml(sig) {
     analysisSentiment: sig.analysisSentiment,
     reasonBreakdown: sig.reasonBreakdown,
     marginLabel: sig.marginLabel,
-    positionSizeLabel: sig.positionSizeLabel
+    positionSizeLabel: sig.positionSizeLabel,
+    extraLines
   });
+}
+
+function buildDeltaRiverCaptionHtml(sig) {
+  const dr = sig.deltaRiverBonus;
+  const dirIcon = sig.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
+  const tp = sig.targets?.[0]?.priceFormatted || formatDynamicPrice(sig.targets?.[0]?.price || 0);
+  const base = sig.baseScore ?? sig.score;
+  const bonus = Number(dr?.bonusPoints || 0);
+  const tags = Array.isArray(dr?.matchedTags) && dr.matchedTags.length > 0
+    ? dr.matchedTags.join(', ')
+    : 'Neutral';
+  const pocLine = dr?.pocPrice > 0
+    ? `POC $${formatDynamicPrice(dr.pocPrice)} | VAH $${formatDynamicPrice(dr.vahPrice)} | VAL $${formatDynamicPrice(dr.valPrice)}`
+    : '';
+  return [
+    `🤖 <b>ACSB · ${sig.pair}</b> (${sig.timeframe || ENTRY_TIMEFRAME} • ${dirIcon} ${sig.leverageNum}x)`,
+    `📊 <b>Confidence:</b> ${sig.score}% (Base ${base}% + DR +${bonus} pts · ${dr?.feedMode || 'TAKER'})`,
+    `🌊 <b>Order Flow:</b> ${tags}`,
+    pocLine ? `📐 ${pocLine}` : null,
+    `📍 <b>Entry:</b> <code>${sig.entryRange}</code>`,
+    `🎯 <b>TP (+10% Net):</b> <code>$${tp}</code> | 🛡 <b>SL (-5% Net):</b> <code>$${sig.stopLossFormatted}</code>`,
+    SHADOW_MODE
+      ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
+      : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 990);
+}
+
+async function sendTelegramPhotoWithFallback(token, chatId, pngBuffer, captionHtml, options = {}) {
+  if (!token || !chatId || !pngBuffer || pngBuffer.length === 0) {
+    return { ok: false, skipped: true };
+  }
+  const timeoutMs = Math.max(4_000, Number(options.timeoutMs || 8_000));
+  const relayUrl = String(process.env.DELTARIVER_TELEGRAM_PHOTO_RELAY_URL || '').trim();
+
+  // 1. Optional HTTP relay (/api/deltariver/telegram-photo) if configured
+  if (relayUrl) {
+    const relayCtrl = new AbortController();
+    const relayTimer = setTimeout(() => relayCtrl.abort(), timeoutMs);
+    try {
+      const r = await fetch(relayUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chatId,
+          imageBase64: `data:image/png;base64,${pngBuffer.toString('base64')}`,
+          caption: captionHtml,
+          parse_mode: 'HTML',
+          reply_markup: options.reply_markup || undefined,
+          disable_notification: true
+        }),
+        signal: relayCtrl.signal
+      });
+      const rData = await r.json().catch(() => ({}));
+      if (r.ok && rData?.ok) {
+        return { ok: true, messageId: rData.result?.message_id ?? null, via: 'relay' };
+      }
+    } catch {
+      // Fall through to direct Telegram Bot API sendPhoto
+    } finally {
+      clearTimeout(relayTimer);
+    }
+  }
+
+  // 2. Direct Telegram Bot API sendPhoto (works cleanly in GitHub Actions)
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append('disable_notification', 'true');
+    form.append('caption', String(captionHtml || '').slice(0, 990));
+    form.append('parse_mode', 'HTML');
+    if (options.reply_markup) {
+      form.append('reply_markup', JSON.stringify(options.reply_markup));
+    }
+    form.append('photo', new Blob([pngBuffer], { type: 'image/png' }), 'deltariver-signal.png');
+
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+      signal: controller.signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!data?.ok) {
+      console.warn(`[Telegram Photo] API error: ${data?.description || res.statusText}`);
+      return { ok: false, error: data?.description || res.statusText };
+    }
+    return { ok: true, messageId: data.result?.message_id ?? null, via: 'direct' };
+  } catch (err) {
+    const msg = err?.name === 'AbortError' ? 'Telegram sendPhoto timeout' : (err?.message || String(err));
+    console.warn(`[Telegram Photo] Failed (falling back to text): ${msg}`);
+    return { ok: false, error: msg };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function formatTelegramTpSlHtml({ sig, type, hitPriceFormatted, roiPct, periodText, chatId }) {
@@ -2357,8 +2538,8 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
   const topCandidates = [];
   const lockBlocks = [];
   const rejectCounts = {
-    Htf: 0, Ribbon: 0, Adx: 0, Exh: 0, Macd: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0,
-    Funding: 0, Confluence: 0, ConflictSkipped: 0, MutexLock: 0, FlipCooldown: 0, Dedup: 0, Cap: 0, SaveErr: 0
+    Htf: 0, Ribbon: 0, EmaDist: 0, Adx: 0, Exh: 0, Macd: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0,
+    Funding: 0, Confluence: 0, ConflictSkipped: 0, MutexLock: 0, FlipCooldown: 0, DrVeto: 0, Dedup: 0, Cap: 0, SaveErr: 0
   };
 
   const evaluateSequenceGates = (analysis, symbol, btcGuard) =>
@@ -2424,7 +2605,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
               evaluateLongSpecialist(snapshot),
               evaluateShortSpecialist(snapshot)
             ]);
-            return { symbol, livePrice, longSpec, shortSpec };
+            return { symbol, livePrice, k15m, longSpec, shortSpec };
           } catch (err) {
             console.warn(`[Classic Worker] Skip ${symbol}: ${err.message}`);
             return null;
@@ -2435,7 +2616,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
       for (const item of results) {
         if (!item) continue;
         scannedCount++;
-        const { symbol, longSpec, shortSpec } = item;
+        const { symbol, k15m, longSpec, shortSpec } = item;
 
         // 1. Same-Cycle Parallel Specialist Conflict Resolution (STRICT skips both as CONFLICT_SKIPPED)
         const resolution = resolveSameCycleSpecialistConflict(longSpec, shortSpec);
@@ -2592,6 +2773,64 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
 
+        // Unified Parallel Data Hub Finalist Step: DeltaRiver Order Flow Hard Vetoes & Bonus (+0 to +15 pts)
+        const deltaRiverBonus = await evaluateDeltaRiverBonusSafe({
+          symbol: newSig.symbol,
+          direction: newSig.direction,
+          livePrice: item.livePrice,
+          klines: k15m,
+          timeoutMs: 3500
+        });
+        if (deltaRiverBonus?.hardVeto) {
+          rejectCounts.DrVeto++;
+          const vetoBadge = `VETO: ${deltaRiverBonus.vetoCode || 'ORDER_FLOW'}`;
+          lockBlocks.push({
+            symbol,
+            pair: newSig.pair,
+            direction: newSig.direction,
+            badge: vetoBadge,
+            reason: deltaRiverBonus.vetoReason || `DeltaRiver hard veto blocked ${newSig.direction}`,
+            score: normalizeScorePct(analysis.score),
+            blockedAtMs: Date.now()
+          });
+          console.log(
+            `[DeltaRiver Veto] ${symbol} ${newSig.direction} -> ${vetoBadge}: ${deltaRiverBonus.vetoReason || 'blocked'} (no Telegram sent)`
+          );
+          continue;
+        }
+        const bonusPts = Math.max(0, Math.min(15, Number(deltaRiverBonus?.bonusPoints || 0)));
+        newSig.baseScore = normalizeScorePct(analysis.score);
+        newSig.score = Math.min(100, Math.round(newSig.baseScore + bonusPts));
+        newSig.deltaRiverBonus = {
+          bonusPoints: bonusPts,
+          maxBonus: 15,
+          matchedTags: Array.isArray(deltaRiverBonus.matchedTags) ? deltaRiverBonus.matchedTags : [],
+          feedMode: deltaRiverBonus.feedMode || 'TAKER',
+          stale: Boolean(deltaRiverBonus.stale),
+          tradesSource: deltaRiverBonus.tradesSource || 'TAKER',
+          depthSource: deltaRiverBonus.depthSource || 'NONE',
+          cvd: Number(deltaRiverBonus.cvd || 0),
+          cvdSlope: Number(deltaRiverBonus.cvdSlope || 0),
+          clusterDelta: Number(deltaRiverBonus.clusterDelta || 0),
+          domImbalancePct: Number(deltaRiverBonus.domImbalancePct || 0),
+          stackedBuyImbalance: Boolean(deltaRiverBonus.stackedBuyImbalance),
+          stackedSellImbalance: Boolean(deltaRiverBonus.stackedSellImbalance),
+          hasBidWall: Boolean(deltaRiverBonus.hasBidWall),
+          hasAskWall: Boolean(deltaRiverBonus.hasAskWall),
+          hardVeto: false,
+          vetoCode: null,
+          vetoReason: null,
+          shortConfirmed: deltaRiverBonus.shortConfirmed,
+          pocPrice: Number(deltaRiverBonus.volumeProfile?.pocPrice || 0),
+          vahPrice: Number(deltaRiverBonus.volumeProfile?.vahPrice || 0),
+          valPrice: Number(deltaRiverBonus.volumeProfile?.valPrice || 0),
+          summaryLine: deltaRiverBonus.summaryLine || ''
+        };
+        newSig.deltaRiverTags = newSig.deltaRiverBonus.matchedTags;
+        newSig.shadowMode = SHADOW_MODE;
+        newSig.signalMode = SIGNAL_MODE;
+        newSig.autoExecution = false;
+
         signalCooldownMap.set(cooldownKey, startedAt);
         if (supabase) {
           const preSave = await upsertSignalToSupabase(supabase, newSig, startedAt);
@@ -2604,7 +2843,39 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
 
         await appendPermanentSignal(newSig, 'CLASSIC_SIGNAL_GENERATED').catch(() => {});
         const msg = formatTelegramNewSignalHtml(newSig);
-        const tgRes = await sendTelegramMessage(botToken, chatId, msg.html, { reply_markup: msg.reply_markup });
+        let tgRes = { ok: false, messageId: null };
+
+        // Attempt automated DeltaRiver PNG chart screenshot via sendPhoto first
+        try {
+          const pngBuf = renderDeltaRiverSignalPng({
+            pair: newSig.pair,
+            symbol: newSig.symbol,
+            timeframe: newSig.timeframe,
+            direction: newSig.direction,
+            leverage: newSig.leverageNum,
+            entryPrice: newSig.entryPrice,
+            tpPrice: newSig.targets?.[0]?.price || newSig.entryPrice,
+            slPrice: newSig.stopLossPrice,
+            baseScore: newSig.baseScore,
+            finalScore: newSig.score,
+            klines: k15m,
+            deltaRiverBonus,
+            shadowMode: SHADOW_MODE
+          });
+          const captionHtml = buildDeltaRiverCaptionHtml(newSig);
+          tgRes = await sendTelegramPhotoWithFallback(botToken, chatId, pngBuf, captionHtml, {
+            reply_markup: msg.reply_markup,
+            timeoutMs: 8_000
+          });
+        } catch (pngErr) {
+          console.warn(`[DeltaRiver PNG] Render skipped for ${newSig.pair}: ${pngErr?.message || pngErr}`);
+        }
+
+        // Safe text-only fallback so no signal is ever delayed or dropped
+        if (!tgRes.ok) {
+          tgRes = await sendTelegramMessage(botToken, chatId, msg.html, { reply_markup: msg.reply_markup });
+        }
+
         if (tgRes.ok) {
           newSig.newAlertSent = true;
           newSig.entryTelegramSent = true;
@@ -2616,7 +2887,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         activeDirectionBySymbol.set(symbol, newSig.direction);
         newSignalsCount++;
         console.log(
-          `[Classic Worker] NEW SIGNAL: ${newSig.pair} ${newSig.direction} (${newSig.score}%) | Entry ${newSig.entryRange} | 5x`
+          `[Classic Worker] NEW SIGNAL: ${newSig.pair} ${newSig.direction} (Base ${newSig.baseScore}% + DR +${bonusPts} = ${newSig.score}%) | Entry ${newSig.entryRange} | 5x`
         );
         await sleep(300);
       }

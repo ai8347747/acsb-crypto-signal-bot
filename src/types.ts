@@ -17,7 +17,8 @@ export type ScreenType =
   | 'profile'
   | 'settings'
   | 'support'
-  | 'leaderboard';
+  | 'leaderboard'
+  | 'deltariver';
 
 export interface CryptoSignal {
   id: string;

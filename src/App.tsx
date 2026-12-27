@@ -5,6 +5,7 @@ import { SignalsScreen } from './components/SignalsScreen';
 import { SignalDetailsScreen } from './components/SignalDetailsScreen';
 import { MarketScannerScreen } from './components/MarketScannerScreen';
 import { IndicatorsScreen } from './components/IndicatorsScreen';
+import { DeltaRiverTerminal } from './components/DeltaRiverTerminal';
 import { AiAnalysisScreen } from './components/AiAnalysisScreen';
 import { AIBotScreen } from './components/AIBotScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
@@ -38,7 +39,8 @@ const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   history: 'history',
   telegram: 'telegram',
   settings: 'settings',
-  notifications: 'notifications'
+  notifications: 'notifications',
+  deltariver: 'deltariver'
 };
 
 function matchesSignalDeepLink(sig: SyncedSignalItem, rawQuery: string): boolean {
@@ -90,6 +92,7 @@ function AppContent() {
   const showReconnectingPill = Boolean(signalsReconnecting || appDataReconnecting);
 
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
+  const [deltaRiverInit, setDeltaRiverInit] = useState<{ symbol?: string; side?: 'LONG' | 'SHORT' }>({});
   const [pendingDeepLink, setPendingDeepLink] = useState<{ tab: string | null; signalId: string | null } | null>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -258,7 +261,22 @@ function AppContent() {
           />
         )}
         {currentScreen === 'scanner' && <MarketScannerScreen setCurrentScreen={setCurrentScreen} />}
-        {currentScreen === 'indicators' && <IndicatorsScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'indicators' && (
+          <IndicatorsScreen
+            setCurrentScreen={setCurrentScreen}
+            onOpenDeltaRiver={(symbol, side) => {
+              setDeltaRiverInit({ symbol, side });
+              setCurrentScreen('deltariver');
+            }}
+          />
+        )}
+        {currentScreen === 'deltariver' && (
+          <DeltaRiverTerminal
+            setCurrentScreen={setCurrentScreen}
+            initialSymbol={deltaRiverInit.symbol}
+            initialSide={deltaRiverInit.side}
+          />
+        )}
         {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'aibot' && <AIBotScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}

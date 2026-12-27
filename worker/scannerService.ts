@@ -31,8 +31,16 @@ import {
   buildNewSignalTelegramMessage,
   buildFollowUpTelegramMessage
 } from '../telegramDeepLinks.js';
+import {
+  evaluateDeltaRiverBonusSafe,
+  type DeltaRiverBonusResult
+} from '../deltaRiverBonus.js';
+import { renderDeltaRiverSignalPng } from '../deltaRiverChartPng.js';
 
 const TABLE_SIGNALS_HISTORY = 'signals_history';
+const SHADOW_MODE = false;
+const SIGNAL_MODE = 'LIVE';
+const MAX_ADX_CEILING = Math.max(18, Math.min(45, Number(process.env.MAX_ADX || 30)));
 const MIN_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
 const OPPOSITE_FLIP_COOLDOWN_MINUTES = Math.max(
   15,
@@ -149,6 +157,11 @@ export interface ForwardTestTrade {
   tp1AlertSent?: boolean;
   tp2AlertSent?: boolean;
   slAlertSent?: boolean;
+  baseScore?: number;
+  deltaRiverBonus?: DeltaRiverBonusResult | null;
+  deltaRiverTags?: string[];
+  shadowMode?: boolean;
+  autoExecution?: boolean;
 }
 
 export interface ScannerConfigState {
@@ -459,7 +472,7 @@ export class AcsbScannerService {
       maxActiveSignals: 0, // 0 = Unlimited simultaneous active trades
       minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 80))),
       minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 2.0))),
-      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 25))),
+      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 18))),
       volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 1.1))),
       htfAlignmentMode,
       heartbeatIntervalMs: Math.max(300_000, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 5) * 3_600_000),
@@ -888,7 +901,13 @@ export class AcsbScannerService {
         tp2AlertSent: false,
         slAlertSent: Boolean(trade.slAlertSent),
         entryTelegramSent: Boolean(trade.newAlertSent),
-        slTelegramSent: Boolean(trade.slAlertSent)
+        slTelegramSent: Boolean(trade.slAlertSent),
+        baseScore: trade.baseScore ?? trade.confluenceScore,
+        deltaRiverBonus: trade.deltaRiverBonus ?? null,
+        deltaRiverTags: trade.deltaRiverTags ?? [],
+        shadowMode: SHADOW_MODE,
+        signalMode: SIGNAL_MODE,
+        autoExecution: false
       };
 
       // Append-only: never truncate historical activeSignals
@@ -959,6 +978,16 @@ export class AcsbScannerService {
           summary_bucket: summaryBucket,
           riskReward: `1:${trade.rrRatio.toFixed(2)}`,
           reasonBreakdown: trade.reasoning,
+          base_score: Number(trade.baseScore ?? trade.confluenceScore),
+          delta_river_bonus: Number(trade.deltaRiverBonus?.bonusPoints ?? 0),
+          delta_river_tags: Array.isArray(trade.deltaRiverTags) ? trade.deltaRiverTags : [],
+          delta_river_feed_mode: trade.deltaRiverBonus?.feedMode ?? null,
+          delta_river_stale: Boolean(trade.deltaRiverBonus?.stale),
+          delta_river_summary: trade.deltaRiverBonus?.summaryLine ?? null,
+          deltaRiverBonus: trade.deltaRiverBonus ?? null,
+          shadow_mode: SHADOW_MODE,
+          signal_mode: SIGNAL_MODE,
+          auto_execution: false,
           telegramMessageId: trade.telegramMessageId ?? null,
           newAlertSent: Boolean(trade.newAlertSent),
           source: 'CLASSIC_SCANNER_WORKER'
@@ -1314,7 +1343,72 @@ export class AcsbScannerService {
     await this.sendTelegram(html, { adminOnly: true, silent: false });
   }
 
-  private async emitTelegramSignal(trade: ForwardTestTrade): Promise<void> {
+  private async sendTelegramPhotoViaRelay(
+    pngBuffer: Buffer,
+    captionHtml: string,
+    replyMarkup?: unknown
+  ): Promise<{ ok: boolean; messageId: number | null }> {
+    const port = Number(process.env.PORT || 3000);
+    const relayUrl =
+      (process.env.DELTARIVER_TELEGRAM_PHOTO_RELAY_URL || '').trim() ||
+      `http://127.0.0.1:${port}/api/deltariver/telegram-photo`;
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7_000);
+    try {
+      const res = await fetch(relayUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: `data:image/png;base64,${pngBuffer.toString('base64')}`,
+          caption: captionHtml.slice(0, 990),
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup,
+          disable_notification: false
+        }),
+        signal: ctrl.signal
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.ok) {
+        return { ok: true, messageId: Number(json?.result?.message_id) || null };
+      }
+    } catch {
+      // Fallback to direct Telegram sendPhoto below
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+    if (!token || !chatId) return { ok: false, messageId: null };
+
+    const dCtrl = new AbortController();
+    const dTimer = setTimeout(() => dCtrl.abort(), 8_000);
+    try {
+      const form = new FormData();
+      form.append('chat_id', chatId);
+      form.append('caption', captionHtml.slice(0, 990));
+      form.append('parse_mode', 'HTML');
+      if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
+      form.append('photo', new Blob([new Uint8Array(pngBuffer)], { type: 'image/png' }), 'deltariver-signal.png');
+      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
+        method: 'POST',
+        body: form,
+        signal: dCtrl.signal
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok) {
+        return { ok: true, messageId: Number(data?.result?.message_id) || null };
+      }
+    } catch {
+      // Caller falls back to standard text alert
+    } finally {
+      clearTimeout(dTimer);
+    }
+    return { ok: false, messageId: null };
+  }
+
+  private async emitTelegramSignal(trade: ForwardTestTrade, candlesPrimary: QuantCandleBar[] = []): Promise<void> {
     if (trade.newAlertSent) return;
     const levNum = 5;
     const movePct = (target: number) =>
@@ -1322,6 +1416,19 @@ export class AcsbScannerService {
         Math.max(1e-9, trade.entryPrice)) *
       100 *
       levNum;
+
+    const dr = trade.deltaRiverBonus;
+    const extraLines: string[] = [];
+    if (dr) {
+      const tags = dr.matchedTags.length > 0 ? dr.matchedTags.join(', ') : 'Neutral';
+      extraLines.push(
+        `🌊 <b>DeltaRiver Bonus:</b> +${dr.bonusPoints} pts (${dr.feedMode}) | Base ${trade.baseScore ?? trade.confluenceScore}% → ${trade.confluenceScore}%`,
+        `📌 <b>Order Flow:</b> ${escapeHtml(tags)} | CVD ${dr.cvd.toFixed(1)} | DOM ${dr.domImbalancePct.toFixed(1)}%`
+      );
+    }
+    if (trade.alignedIndicators.length > 0) {
+      extraLines.push(`<b>Key Aligned Indicators:</b>`, ...trade.alignedIndicators.map((ind) => `• ${escapeHtml(ind)}`));
+    }
 
     const msg = buildNewSignalTelegramMessage({
       signalId: trade.id,
@@ -1340,19 +1447,71 @@ export class AcsbScannerService {
       riskReward: `1:${trade.rrRatio.toFixed(2)}`,
       analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
       reasonBreakdown: trade.reasoning,
-      extraLines: trade.alignedIndicators.length > 0
-        ? [`<b>Key Aligned Indicators:</b>`, ...trade.alignedIndicators.map((ind) => `• ${escapeHtml(ind)}`)]
-        : []
+      extraLines
     });
 
-    const res = await this.sendTelegram(msg.html, {
-      adminOnly: false,
-      silent: false,
-      reply_markup: msg.reply_markup
-    });
-    if (res.ok) {
+    const dirIcon = trade.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
+    const tagsTxt = dr && dr.matchedTags.length > 0 ? dr.matchedTags.join(', ') : 'Neutral';
+    const pocTxt = dr && dr.volumeProfile.pocPrice > 0
+      ? `POC $${formatPrice(dr.volumeProfile.pocPrice)} | VAH $${formatPrice(dr.volumeProfile.vahPrice)} | VAL $${formatPrice(dr.volumeProfile.valPrice)}`
+      : '';
+    const captionHtml = [
+      `🤖 <b>ACSB · ${escapeHtml(trade.pair)}</b> (${escapeHtml(trade.timeframe)} • ${dirIcon} ${levNum}x)`,
+      `📊 <b>Confidence:</b> ${trade.confluenceScore}% (Base ${trade.baseScore ?? trade.confluenceScore}% + DR +${dr?.bonusPoints ?? 0} pts · ${dr?.feedMode ?? 'TAKER'})`,
+      `🌊 <b>Order Flow:</b> ${escapeHtml(tagsTxt)}`,
+      pocTxt ? `📐 ${pocTxt}` : null,
+      `📍 <b>Entry:</b> <code>$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}</code>`,
+      `🎯 <b>TP (+10% Net):</b> <code>$${formatPrice(trade.tp1)}</code> | 🛡 <b>SL (-5% Net):</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
+      SHADOW_MODE
+        ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
+        : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 990);
+
+    let sentOk = false;
+    let sentMsgId: number | null = null;
+    try {
+      const pngBuf = renderDeltaRiverSignalPng({
+        pair: trade.pair,
+        symbol: trade.symbol,
+        timeframe: trade.timeframe,
+        direction: trade.direction,
+        leverage: levNum,
+        entryPrice: trade.entryPrice,
+        tpPrice: trade.tp1,
+        slPrice: trade.stopLoss,
+        baseScore: trade.baseScore ?? trade.confluenceScore,
+        finalScore: trade.confluenceScore,
+        klines: candlesPrimary,
+        deltaRiverBonus: dr ?? null,
+        shadowMode: SHADOW_MODE
+      });
+      const photoRes = await this.sendTelegramPhotoViaRelay(pngBuf, captionHtml, msg.reply_markup);
+      if (photoRes.ok) {
+        sentOk = true;
+        sentMsgId = photoRes.messageId;
+      }
+    } catch {
+      // Safe fallback to text alert below
+    }
+
+    if (!sentOk) {
+      const res = await this.sendTelegram(msg.html, {
+        adminOnly: false,
+        silent: false,
+        reply_markup: msg.reply_markup
+      });
+      if (res.ok) {
+        sentOk = true;
+        sentMsgId = res.messageId;
+      }
+    }
+
+    if (sentOk) {
       trade.newAlertSent = true;
-      trade.telegramMessageId = res.messageId;
+      trade.telegramMessageId = sentMsgId;
     }
   }
 
@@ -1740,6 +1899,7 @@ export class AcsbScannerService {
         }
       }
       const candidateResults: StrategyEvaluationResult[] = [];
+      const candidateCandlesBySymbol = new Map<string, QuantCandleBar[]>();
 
       // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Dump/Pump Guard
       const [btcPRes, btc1hRes] = await Promise.all([
@@ -1783,6 +1943,7 @@ export class AcsbScannerService {
                   minConfluenceScore: this.config.minConfluenceScore,
                   minRiskReward: this.config.minRiskReward,
                   minAdx: this.config.minAdx,
+                  maxAdx: MAX_ADX_CEILING,
                   volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
                   htfAlignmentMode: this.config.htfAlignmentMode,
                   leverage: DEFAULT_TRADE_LEVERAGE,
@@ -1960,6 +2121,7 @@ export class AcsbScannerService {
               rejectedCooldown += 1;
             } else {
               candidateResults.push(evalResult);
+              candidateCandlesBySymbol.set(item.symbol.toUpperCase(), item.candlesPrimary);
             }
           } else {
             if (evalResult.rejectionStage === 'HTF_MISALIGNED') rejectedHtf += 1;
@@ -2066,6 +2228,32 @@ export class AcsbScannerService {
           }
         }
 
+        // Unified Parallel Data Hub Finalist Step: DeltaRiver Order Flow Hard Vetoes & Bonus (+0 to +15 pts)
+        const primaryCandles = candidateCandlesBySymbol.get(setup.symbol.toUpperCase()) || [];
+        const drBonus = await evaluateDeltaRiverBonusSafe({
+          symbol: setup.symbol,
+          direction: setup.direction,
+          livePrice: setup.entryPrice,
+          klines: primaryCandles,
+          timeoutMs: 3500
+        });
+        if (drBonus?.hardVeto) {
+          rejectedMutexLock += 1;
+          const vetoBadge = `VETO: ${drBonus.vetoCode || 'ORDER_FLOW'}`;
+          if (this.state.latestVerdicts[setup.symbol]) {
+            this.state.latestVerdicts[setup.symbol].passed = false;
+            this.state.latestVerdicts[setup.symbol].lockBadge = vetoBadge;
+            this.state.latestVerdicts[setup.symbol].statusLabel = vetoBadge;
+            if (drBonus.vetoReason) {
+              this.state.latestVerdicts[setup.symbol].blockReasons = [drBonus.vetoReason];
+            }
+          }
+          console.log(`[DeltaRiver Veto] ${setup.symbol} ${setup.direction} -> ${vetoBadge}: ${drBonus.vetoReason || 'blocked'} — Telegram suppressed.`);
+          continue;
+        }
+        const baseScore = setup.confluenceScore;
+        const finalScore = Math.min(100, Math.round(baseScore + drBonus.bonusPoints));
+
         const feeRoiPct = Number((this.config.roundTripFeePct * DEFAULT_TRADE_LEVERAGE).toFixed(4));
         const trade: ForwardTestTrade = {
           id: `ft-${setup.symbol.toLowerCase()}-${now}`,
@@ -2073,7 +2261,12 @@ export class AcsbScannerService {
           pair: setup.pair,
           direction: setup.direction,
           timeframe: setup.timeframe,
-          confluenceScore: setup.confluenceScore,
+          baseScore,
+          confluenceScore: finalScore,
+          deltaRiverBonus: drBonus,
+          deltaRiverTags: drBonus.matchedTags,
+          shadowMode: SHADOW_MODE,
+          autoExecution: false,
           pillars: setup.pillars,
           alignedIndicators: setup.alignedIndicators,
           reasoning: setup.reasoningSummary,
@@ -2121,7 +2314,7 @@ export class AcsbScannerService {
         }
 
         await this.syncEmittedSignalToSignalsState(trade);
-        await this.emitTelegramSignal(trade);
+        await this.emitTelegramSignal(trade, primaryCandles);
       }
 
       const topNearMisses = nearMissPool
