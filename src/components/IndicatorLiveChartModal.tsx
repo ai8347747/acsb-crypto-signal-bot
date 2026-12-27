@@ -585,7 +585,11 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
     const times = candleData.map((d) => d.time);
 
     // Main overlays based on indicator & live tuning sliders
-    if (indicator.id === 'tr_supertrend' || indicator.id === 'tr_psar' || indicator.id === 'tr_chandelier_exit') {
+    if (
+      indicator.id === 'tr_supertrend' ||
+      indicator.id === 'short_supertrend_bear' ||
+      indicator.id === 'tr_chandelier_exit'
+    ) {
       const st = calcSupertrendSeries(klines, Math.max(5, lengthPeriod), Math.max(1.5, deltaThreshold));
       const emaBase = calcEmaSeries(closes, Math.max(12, lengthPeriod * 2));
       o1.setData(times.map((t, i) => ({ time: t, value: st[i].line })));
@@ -595,7 +599,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       indicator.id === 'osc_ttm_squeeze' ||
       indicator.id === 'vol_keltner' ||
       indicator.id === 'vol_donchian' ||
-      indicator.id === 'vol_mean_rev_z'
+      indicator.id === 'vol_mean_rev_z' ||
+      indicator.id === 'short_atr_cushion' ||
+      indicator.id === 'vol_atr_pct'
     ) {
       const winLen = Math.max(10, lengthPeriod);
       const upper: Array<{ time: UTCTimestamp; value: number }> = [];
@@ -624,12 +630,13 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
     // Lower oscillator pane (Net Delta Slope / RSI Centered / MACD 12,26,9)
     if (
       indicator.id === 'osc_rsi_14' ||
+      indicator.id === 'short_rsi_zone' ||
       indicator.id === 'osc_stoch_rsi' ||
       indicator.id === 'osc_mfi_14' ||
       indicator.id === 'osc_cci_20' ||
-      indicator.id === 'osc_williams_r' ||
-      indicator.id === 'osc_ultimate' ||
-      indicator.id === 'tr_adx'
+      indicator.id === 'tr_adx' ||
+      indicator.id === 'short_adx_bear_impulse' ||
+      indicator.id === 'long_adx_exhaustion_guard'
     ) {
       const oscPts = klines.map((_, i) => {
         const val = calcRsiAt(closes.slice(0, i + 1), Math.max(6, lengthPeriod)) ?? 50;
@@ -641,7 +648,11 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       );
       subOsc.setData(oscPts);
       subSig.setData(times.map((t, i) => ({ time: t, value: sigSeries[i] })));
-    } else if (indicator.id === 'osc_macd' || indicator.id === 'osc_roc_12') {
+    } else if (
+      indicator.id === 'osc_macd' ||
+      indicator.id === 'osc_macd_bear' ||
+      indicator.id === 'osc_roc_12'
+    ) {
       const fastLen = Math.max(4, lengthPeriod);
       const slowLen = Math.max(fastLen + 6, 26);
       const sigLen = Math.max(3, smoothing);

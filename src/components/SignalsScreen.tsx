@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Zap, Copy, Send, CheckCircle2, Search, 
-  Radio, Check, ArrowRight, X, Radar, RefreshCw, PieChart, Clock, ShieldCheck, Award, Eye
+  Radio, Check, ArrowRight, X, Radar, RefreshCw, PieChart, Clock, ShieldCheck, ShieldAlert, Award, Eye
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { AcsbSignal, formatAcsbSignalExact } from '../data/scannerData';
 import { useSignalSync, formatElapsedPeriod, SyncedSignalItem } from '../context/SignalSyncContext';
+import { useAppData } from '../context/AppDataContext';
+
+interface ScannerLockBlockItem {
+  symbol: string;
+  timeframe?: string;
+  direction?: string;
+  badge: string;
+  reason?: string;
+  blockedAt?: string;
+}
 
 interface SignalsProps {
   signals?: CryptoSignal[];
@@ -36,6 +46,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     refetchNow,
     toAcsbSignalFormat
   } = useSignalSync();
+  const { forwardStatus } = useAppData();
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   const [filter, setFilter] = useState<'All' | 'LONG' | 'SHORT'>('All');
@@ -49,6 +60,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [deepLinkDetailSig, setDeepLinkDetailSig] = useState<SyncedSignalItem | null>(null);
+  const [stateLockBlocks, setStateLockBlocks] = useState<ScannerLockBlockItem[]>([]);
 
   // Handle deep-linked signal focus: reset filters, scroll into view, highlight, and open detail modal
   useEffect(() => {
@@ -87,7 +99,62 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  // Poll /api/signals-state for latest same-pair mutual exclusion & CONFLICT_SKIPPED telemetry
+  useEffect(() => {
+    let active = true;
+    const loadLockBlocks = async () => {
+      try {
+        const res = await fetch('/api/signals-state', { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!active) return;
+        const blocks = json?.lastScanSummary?.lockBlocks;
+        if (Array.isArray(blocks)) {
+          setStateLockBlocks(blocks.slice(0, 8));
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    };
+    void loadLockBlocks();
+    const timer = window.setInterval(() => void loadLockBlocks(), 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const activeSyncedSignals: SyncedSignalItem[] = syncedSignals;
+
+  const combinedLockBlocks: ScannerLockBlockItem[] = React.useMemo(() => {
+    const map = new Map<string, ScannerLockBlockItem>();
+    for (const blk of stateLockBlocks) {
+      if (blk?.symbol && blk?.badge) {
+        map.set(`${blk.symbol}:${blk.badge}`, blk);
+      }
+    }
+    const verdicts = Array.isArray(forwardStatus?.verdicts) ? forwardStatus.verdicts : [];
+    for (const v of verdicts) {
+      const badge =
+        v?.lockBadge ||
+        (typeof v?.statusLabel === 'string' &&
+        (v.statusLabel.startsWith('BLOCKED:') ||
+          v.statusLabel.startsWith('LOCKED:') ||
+          v.statusLabel === 'CONFLICT_SKIPPED')
+          ? v.statusLabel
+          : null);
+      if (v?.symbol && badge) {
+        map.set(`${v.symbol}:${badge}`, {
+          symbol: String(v.symbol),
+          timeframe: String(v.timeframe || '15m'),
+          direction: v.direction || undefined,
+          badge,
+          reason: Array.isArray(v.blockReasons) ? v.blockReasons[0] : undefined
+        });
+      }
+    }
+    return Array.from(map.values()).slice(0, 6);
+  }, [stateLockBlocks, forwardStatus]);
 
   const filteredSignals = activeSyncedSignals.filter(sig => {
     const matchesFilter = filter === 'All' || sig.direction === filter;
@@ -242,10 +309,45 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
       </div>
 
       {/* Live Rule Summary Banner */}
-      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl px-3 py-2 mb-3.5 flex items-center justify-between text-[10px] backdrop-blur-md">
-        <span className="font-semibold text-slate-300">Classic Scanner • Single Target</span>
+      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl px-3 py-2 mb-3 flex items-center justify-between text-[10px] backdrop-blur-md">
+        <span className="font-semibold text-slate-300">Same-Pair Mutex · Single Target</span>
         <span className="text-emerald-400 font-mono font-bold">5x • +10.0% Net TP / -5.0% SL</span>
       </div>
+
+      {/* Same-Pair Mutual Exclusion & Conflict Skipped Locks (Silent — Zero Telegram Alert) */}
+      {combinedLockBlocks.length > 0 && (
+        <div className="bg-[#131722]/95 border border-amber-500/35 rounded-2xl px-3 py-2.5 mb-3.5 space-y-1.5">
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>Mutual Exclusion Locks ({combinedLockBlocks.length})</span>
+            </span>
+            <span className="text-[9px] font-mono text-slate-400">No Telegram Sent</span>
+          </div>
+          <div className="space-y-1">
+            {combinedLockBlocks.map((blk) => {
+              const isConflict = blk.badge === 'CONFLICT_SKIPPED';
+              return (
+                <div
+                  key={`${blk.symbol}-${blk.badge}`}
+                  className="flex items-center justify-between gap-2 text-[10px] font-mono border-t border-slate-800/80 pt-1"
+                >
+                  <span className="text-white font-bold truncate">
+                    {blk.symbol} {blk.timeframe ? `(${blk.timeframe})` : ''}
+                  </span>
+                  <span
+                    className={`shrink-0 font-bold ${
+                      isConflict ? 'text-amber-300' : 'text-rose-400'
+                    }`}
+                  >
+                    {blk.badge}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* EMPTY STATE WITH RADAR/SCANNER ANIMATION (Only when 0 real active signals exist) */}
       {activeSyncedSignals.length === 0 ? (

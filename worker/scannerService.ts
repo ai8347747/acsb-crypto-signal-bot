@@ -3,12 +3,15 @@ import path from 'node:path';
 import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
 import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
 import {
-  evaluateMultiConfluenceSignal,
+  evaluateLongSpecialist,
+  evaluateShortSpecialist,
+  resolveSpecialistPairConflict,
   type StrategyEvaluationResult,
   type EntryTimeframe,
   type SignalDirection,
   type HtfAlignmentMode,
-  type PillarBreakdown
+  type PillarBreakdown,
+  type ConflictResolutionMode
 } from '../src/engine/acsbStrategyEngine';
 import { postMortemAll65, type QuantCandleBar } from '../src/engine/quant65Engine';
 import {
@@ -31,9 +34,29 @@ import {
 
 const TABLE_SIGNALS_HISTORY = 'signals_history';
 const MIN_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
+const OPPOSITE_FLIP_COOLDOWN_MINUTES = Math.max(
+  15,
+  Math.min(30, Number(process.env.OPPOSITE_FLIP_COOLDOWN_MINUTES || 20))
+);
+const OPPOSITE_FLIP_COOLDOWN_MS = OPPOSITE_FLIP_COOLDOWN_MINUTES * 60_000;
+const CONFLICT_RESOLUTION_MODE: ConflictResolutionMode =
+  String(process.env.CONFLICT_RESOLUTION_MODE || 'STRICT').trim().toUpperCase() === 'SCORE_MARGIN_15'
+    ? 'SCORE_MARGIN_15'
+    : 'STRICT';
+const CONFLICT_SCORE_MARGIN = Math.max(
+  5,
+  Math.min(40, Number(process.env.SCORE_WINNER_MIN_MARGIN || 15))
+);
 
 function buildDirCooldownKey(symbol: string, timeframe: string, direction: string): string {
   return `${String(symbol || '').toUpperCase()}_${String(timeframe || '15m').toLowerCase()}_${String(direction || '').toUpperCase()}`;
+}
+
+function isSupabaseRowSettled(row: any): boolean {
+  const status = String(row?.status || '').toUpperCase();
+  if (row?.archived === true || status === 'CLOSED') return true;
+  const raw = row?.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+  return Boolean(raw.frozen || raw.hit_10_pct_roi || raw.sl_hit || raw.sl_hit_before_10);
 }
 
 let cachedScannerSupabase: SupabaseClient | null | undefined = undefined;
@@ -163,6 +186,7 @@ export interface CoinScanVerdict {
   passed: boolean;
   cooldownRemainingMs: number;
   statusLabel: string;
+  lockBadge?: string | null;
   blockReasons: string[];
   missingCriteria: string[];
   evaluatedAt: number;
@@ -213,6 +237,8 @@ export interface ScanFunnelDiagnostics {
   rejectedCooldown: number;
   rejectedMaxActiveCap: number;
   rejectedRrCooldownCap: number;
+  rejectedConflictSkipped: number;
+  rejectedMutexLock: number;
   passedCandidates: number;
   totalSignalsEmitted: number;
   cumulativeSignalsEmitted: number;
@@ -273,6 +299,7 @@ export interface ForwardTestPersistedState {
   activeTrades: ForwardTestTrade[];
   closedTrades: ForwardTestTrade[];
   cooldowns: Record<string, number>;
+  lastClosedBySymbol?: Record<string, { direction: SignalDirection; closedAt: number }>;
   latestVerdicts: Record<string, CoinScanVerdict>;
   savedConfig?: PersistedScannerOverrides;
   latestDiagnostics?: ScanFunnelDiagnostics;
@@ -465,6 +492,8 @@ export class AcsbScannerService {
       rejectedCooldown: 0,
       rejectedMaxActiveCap: 0,
       rejectedRrCooldownCap: 0,
+      rejectedConflictSkipped: 0,
+      rejectedMutexLock: 0,
       passedCandidates: 0,
       totalSignalsEmitted: 0,
       cumulativeSignalsEmitted: 0,
@@ -504,6 +533,7 @@ export class AcsbScannerService {
       activeTrades: [],
       closedTrades: [],
       cooldowns: {},
+      lastClosedBySymbol: {},
       latestVerdicts: {},
       stats: {
         startedAt: this.startedAtMs,
@@ -1413,7 +1443,125 @@ export class AcsbScannerService {
       if (expiresAt > now) next[sym] = expiresAt;
     }
     this.state.cooldowns = next;
+
+    if (this.state.lastClosedBySymbol) {
+      const nextClosed: Record<string, { direction: SignalDirection; closedAt: number }> = {};
+      for (const [sym, entry] of Object.entries(this.state.lastClosedBySymbol)) {
+        if (entry && now - Number(entry.closedAt || 0) < OPPOSITE_FLIP_COOLDOWN_MS) {
+          nextClosed[sym] = entry;
+        }
+      }
+      this.state.lastClosedBySymbol = nextClosed;
+    }
     return Object.keys(next).length;
+  }
+
+  private recordClosedDirectionForMutex(symbol: string, direction: SignalDirection, closedAt = Date.now()): void {
+    const sym = String(symbol || '').toUpperCase();
+    if (!sym) return;
+    if (!this.state.lastClosedBySymbol) {
+      this.state.lastClosedBySymbol = {};
+    }
+    this.state.lastClosedBySymbol[sym] = {
+      direction: direction === 'SHORT' ? 'SHORT' : 'LONG',
+      closedAt
+    };
+  }
+
+  private async checkSamePairSupabaseLock(
+    sb: SupabaseClient,
+    symbol: string,
+    timeframe: string,
+    direction: SignalDirection,
+    nowMs: number,
+    dedupWindowMs: number
+  ): Promise<{ blocked: boolean; lockType: string | null; badge: string | null; reason: string | null }> {
+    const sym = String(symbol || '').toUpperCase();
+    const dir = direction === 'SHORT' ? 'SHORT' : 'LONG';
+
+    // 1. Hard-block if ANY non-archived open position exists for this coin (across ALL timeframes & BOTH directions)
+    try {
+      const { data: openRows } = await sb
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id, direction, timeframe, status, archived, raw_data')
+        .eq('symbol', sym)
+        .eq('archived', false)
+        .limit(10);
+
+      if (Array.isArray(openRows)) {
+        for (const row of openRows) {
+          if (isSupabaseRowSettled(row)) continue;
+          const openDir = String(row.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+          const badge = `BLOCKED: Active ${openDir}`;
+          return {
+            blocked: true,
+            lockType: openDir !== dir ? 'DB_ACTIVE_OPPOSITE' : 'DB_ACTIVE_SAME',
+            badge,
+            reason: `${badge} in Supabase (${sym} ${openDir} still open on ${row.timeframe || timeframe})`
+          };
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[MutexDB] Active lock check warning for ${sym}:`, err?.message || err);
+    }
+
+    // 2. Opposite-direction post-close flip cooldown (e.g. 20m after position closes)
+    try {
+      const flipCutoffIso = new Date(nowMs - OPPOSITE_FLIP_COOLDOWN_MS).toISOString();
+      const oppositeDir = dir === 'LONG' ? 'SHORT' : 'LONG';
+      const { data: recentOppClosed } = await sb
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id, direction, updated_at')
+        .eq('symbol', sym)
+        .eq('direction', oppositeDir)
+        .eq('archived', true)
+        .gte('updated_at', flipCutoffIso)
+        .order('updated_at', { ascending: false })
+        .limit(1);
+
+      if (Array.isArray(recentOppClosed) && recentOppClosed.length > 0) {
+        const closedAtMs = Date.parse(String(recentOppClosed[0].updated_at || '')) || nowMs;
+        const remainMin = Math.max(
+          1,
+          Math.ceil((OPPOSITE_FLIP_COOLDOWN_MS - (nowMs - closedAtMs)) / 60_000)
+        );
+        const badge = `LOCKED: Flip Cooldown (${remainMin}m)`;
+        return {
+          blocked: true,
+          lockType: 'DB_FLIP_COOLDOWN',
+          badge,
+          reason: `${badge} — ${sym} closed ${oppositeDir} recently (${OPPOSITE_FLIP_COOLDOWN_MINUTES}m lock)`
+        };
+      }
+    } catch (err: any) {
+      console.warn(`[MutexDB] Flip cooldown check warning for ${sym}:`, err?.message || err);
+    }
+
+    // 3. Same-direction same-timeframe alert cooldown
+    try {
+      const cutoffIso = new Date(nowMs - dedupWindowMs).toISOString();
+      const { data: recentDup } = await sb
+        .from(TABLE_SIGNALS_HISTORY)
+        .select('id')
+        .eq('symbol', sym)
+        .eq('timeframe', timeframe)
+        .eq('direction', dir)
+        .gte('created_at', cutoffIso)
+        .limit(1);
+
+      if (Array.isArray(recentDup) && recentDup.length > 0) {
+        return {
+          blocked: true,
+          lockType: 'DB_SAME_DIR_COOLDOWN',
+          badge: `COOLDOWN (${dir})`,
+          reason: `Recent ${dir} signal already recorded for ${sym} ${timeframe}`
+        };
+      }
+    } catch (err: any) {
+      console.warn(`[MutexDB] Same-dir dedup check warning for ${sym}:`, err?.message || err);
+    }
+
+    return { blocked: false, lockType: null, badge: null, reason: null };
   }
 
   private async updateOpenTradesWithPrices(livePrices: Record<string, number>): Promise<boolean> {
@@ -1487,6 +1635,7 @@ export class AcsbScannerService {
       // Append-only: never truncate historical closedTrades
       this.state.closedTrades = [...newlyClosed, ...this.state.closedTrades];
       for (const ct of newlyClosed) {
+        this.recordClosedDirectionForMutex(ct.symbol, ct.direction, ct.closedAt || now);
         await appendPermanentTrade({ ...ct, isClosedHistory: true }, 'SCANNER_TRADE_CLOSED');
       }
     }
@@ -1565,6 +1714,8 @@ export class AcsbScannerService {
     let rejectedRr = 0;
     let rejectedCooldown = 0;
     let rejectedMaxActiveCap = 0;
+    let rejectedConflictSkipped = 0;
+    let rejectedMutexLock = 0;
     const nearMissPool: NearMissSummary[] = [];
 
     try {
@@ -1582,7 +1733,12 @@ export class AcsbScannerService {
         await this.updateOpenTradesWithPrices(livePrices);
       }
 
-      const activeSymbols = new Set(this.state.activeTrades.map((t) => t.symbol));
+      const activeDirectionBySymbol = new Map<string, SignalDirection>();
+      for (const t of this.state.activeTrades) {
+        if (!t.closedAt && t.symbol) {
+          activeDirectionBySymbol.set(t.symbol.toUpperCase(), t.direction);
+        }
+      }
       const candidateResults: StrategyEvaluationResult[] = [];
 
       // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Dump/Pump Guard
@@ -1614,7 +1770,7 @@ export class AcsbScannerService {
                 return { symbol, ok: false as const, error: reason };
               }
 
-              const evalResult = evaluateMultiConfluenceSignal({
+              const evalParams = {
                 symbol,
                 candlesPrimary: pRes.candles,
                 candles1h: h1Res.candles,
@@ -1630,9 +1786,64 @@ export class AcsbScannerService {
                   volumeSpikeMultiplier: this.config.volumeSpikeMultiplier,
                   htfAlignmentMode: this.config.htfAlignmentMode,
                   leverage: DEFAULT_TRADE_LEVERAGE,
-                  roundTripFeeRate: this.config.roundTripFeePct / 100
+                  roundTripFeeRate: this.config.roundTripFeePct / 100,
+                  conflictResolutionMode: CONFLICT_RESOLUTION_MODE,
+                  scoreWinnerMinMargin: CONFLICT_SCORE_MARGIN
                 }
-              });
+              };
+
+              // Run LONG Specialist and SHORT Specialist in parallel on the identical shared snapshot
+              const [longEval, shortEval] = await Promise.all([
+                Promise.resolve(evaluateLongSpecialist(evalParams)),
+                Promise.resolve(evaluateShortSpecialist(evalParams))
+              ]);
+
+              const resolution = resolveSpecialistPairConflict(
+                longEval,
+                shortEval,
+                CONFLICT_RESOLUTION_MODE,
+                CONFLICT_SCORE_MARGIN
+              );
+
+              let evalResult: StrategyEvaluationResult;
+              if (resolution.conflictSkipped) {
+                const base = longEval.confluenceScore >= shortEval.confluenceScore ? longEval : shortEval;
+                evalResult = {
+                  ...base,
+                  direction: null,
+                  passed: false,
+                  rejectionStage: 'CONFLICT_SKIPPED',
+                  conflictSkipped: true,
+                  lockStatusBadge: 'CONFLICT_SKIPPED',
+                  blockReasons: [resolution.reason || 'CONFLICT_SKIPPED: Both LONG & SHORT specialists triggered'],
+                  missingCriteria: ['Mutual Exclusion Conflict Lock'],
+                  reasoningSummary: resolution.reason || 'CONFLICT_SKIPPED: Choppy/indecisive market',
+                  parallelSpecialistSummary: {
+                    longPassed: true,
+                    shortPassed: true,
+                    longScore: longEval.confluenceScore,
+                    shortScore: shortEval.confluenceScore,
+                    conflictResolutionMode: CONFLICT_RESOLUTION_MODE
+                  }
+                };
+              } else if (resolution.winner) {
+                evalResult = resolution.winner;
+              } else {
+                const preferred =
+                  longEval.confluenceScore >= shortEval.confluenceScore ? longEval : shortEval;
+                evalResult = {
+                  ...preferred,
+                  conflictSkipped: false,
+                  lockStatusBadge: null,
+                  parallelSpecialistSummary: {
+                    longPassed: false,
+                    shortPassed: false,
+                    longScore: longEval.confluenceScore,
+                    shortScore: shortEval.confluenceScore,
+                    conflictResolutionMode: CONFLICT_RESOLUTION_MODE
+                  }
+                };
+              }
 
               return {
                 symbol,
@@ -1660,13 +1871,35 @@ export class AcsbScannerService {
           pairsFetchedOk += 1;
           scannedCount += 1;
           const evalResult = item.evalResult;
+          const nowEval = Date.now();
           const cooldownExpires = this.state.cooldowns[item.symbol] || 0;
-          const cooldownRemainingMs = Math.max(0, cooldownExpires - Date.now());
-          const alreadyActive = activeSymbols.has(item.symbol);
+          const cooldownRemainingMs = Math.max(0, cooldownExpires - nowEval);
+          const openDirection = activeDirectionBySymbol.get(item.symbol.toUpperCase()) || null;
+          const alreadyActive = Boolean(openDirection);
 
+          const recentClosed = this.state.lastClosedBySymbol?.[item.symbol.toUpperCase()];
+          const flipRemainingMs =
+            recentClosed && evalResult.direction && recentClosed.direction !== evalResult.direction
+              ? Math.max(0, OPPOSITE_FLIP_COOLDOWN_MS - (nowEval - recentClosed.closedAt))
+              : 0;
+
+          let lockBadge: string | null = evalResult.lockStatusBadge || null;
           let statusLabel = 'SCANNING';
-          if (alreadyActive) {
-            statusLabel = 'ACTIVE TRADE';
+
+          if (evalResult.conflictSkipped || evalResult.rejectionStage === 'CONFLICT_SKIPPED') {
+            lockBadge = 'CONFLICT_SKIPPED';
+            statusLabel = 'CONFLICT_SKIPPED';
+          } else if (alreadyActive) {
+            if (evalResult.passed && evalResult.direction) {
+              lockBadge = `BLOCKED: Active ${openDirection}`;
+              statusLabel = lockBadge;
+            } else {
+              statusLabel = `ACTIVE ${openDirection}`;
+            }
+          } else if (evalResult.passed && flipRemainingMs > 0 && recentClosed) {
+            const flipMin = Math.max(1, Math.ceil(flipRemainingMs / 60_000));
+            lockBadge = `LOCKED: Flip Cooldown (${flipMin}m)`;
+            statusLabel = lockBadge;
           } else if (cooldownRemainingMs > 0) {
             statusLabel = `COOLDOWN (${Math.ceil(cooldownRemainingMs / 60_000)}m)`;
           } else if (evalResult.passed) {
@@ -1698,16 +1931,32 @@ export class AcsbScannerService {
             volumeRatio: evalResult.volumeRatio,
             rrRatio: evalResult.rrRatio,
             smcStructure: evalResult.smcStructure,
-            passed: evalResult.passed,
+            passed: evalResult.passed && !lockBadge,
             cooldownRemainingMs,
             statusLabel,
+            lockBadge,
             blockReasons: evalResult.blockReasons,
             missingCriteria: evalResult.missingCriteria,
             evaluatedAt: evalResult.evaluatedAt
           };
 
-          if (evalResult.passed) {
-            if (alreadyActive || cooldownRemainingMs > 0) {
+          if (evalResult.conflictSkipped || evalResult.rejectionStage === 'CONFLICT_SKIPPED') {
+            rejectedConflictSkipped += 1;
+            console.log(
+              `[Conflict Lock] ${item.symbol} ${evalResult.timeframe} skipped (${evalResult.reasoningSummary})`
+            );
+          } else if (evalResult.passed) {
+            if (alreadyActive && openDirection) {
+              rejectedMutexLock += 1;
+              console.log(
+                `[Mutex Lock] ${item.symbol} ${evalResult.direction} blocked: ${lockBadge}`
+              );
+            } else if (flipRemainingMs > 0) {
+              rejectedMutexLock += 1;
+              console.log(
+                `[Mutex Lock] ${item.symbol} ${evalResult.direction} blocked: ${lockBadge}`
+              );
+            } else if (cooldownRemainingMs > 0) {
               rejectedCooldown += 1;
             } else {
               candidateResults.push(evalResult);
@@ -1758,10 +2007,18 @@ export class AcsbScannerService {
         const now = Date.now();
         const dirCooldownKey = buildDirCooldownKey(setup.symbol, setup.timeframe, setup.direction);
         const dirCooldownExpires = this.state.cooldowns[dirCooldownKey] || 0;
-        const alreadyActiveSameSymbol = this.state.activeTrades.some(
-          (t) => t.symbol === setup.symbol && !t.closedAt
-        );
-        if (alreadyActiveSameSymbol || dirCooldownExpires > now) {
+        const activeDirMem = activeDirectionBySymbol.get(setup.symbol.toUpperCase());
+        if (activeDirMem) {
+          const badge = `BLOCKED: Active ${activeDirMem}`;
+          rejectedMutexLock += 1;
+          if (this.state.latestVerdicts[setup.symbol]) {
+            this.state.latestVerdicts[setup.symbol].passed = false;
+            this.state.latestVerdicts[setup.symbol].lockBadge = badge;
+            this.state.latestVerdicts[setup.symbol].statusLabel = badge;
+          }
+          continue;
+        }
+        if (dirCooldownExpires > now) {
           rejectedCooldown += 1;
           continue;
         }
@@ -1781,18 +2038,30 @@ export class AcsbScannerService {
         const dedupWindowMs = Math.max(MIN_DEDUP_COOLDOWN_MS, this.config.coinCooldownMs);
         const sb = getScannerSupabase();
         if (sb) {
-          const cutoffIso = new Date(now - dedupWindowMs).toISOString();
-          const { data: recentDup } = await sb
-            .from(TABLE_SIGNALS_HISTORY)
-            .select('id')
-            .eq('symbol', setup.symbol)
-            .eq('timeframe', setup.timeframe)
-            .eq('direction', setup.direction)
-            .gte('created_at', cutoffIso)
-            .limit(1);
-          if (Array.isArray(recentDup) && recentDup.length > 0) {
-            rejectedCooldown += 1;
-            this.state.cooldowns[dirCooldownKey] = now + dedupWindowMs;
+          const lockCheck = await this.checkSamePairSupabaseLock(
+            sb,
+            setup.symbol,
+            setup.timeframe,
+            setup.direction,
+            now,
+            dedupWindowMs
+          );
+          if (lockCheck.blocked) {
+            if (lockCheck.lockType === 'DB_SAME_DIR_COOLDOWN') {
+              rejectedCooldown += 1;
+              this.state.cooldowns[dirCooldownKey] = now + dedupWindowMs;
+            } else {
+              rejectedMutexLock += 1;
+              if (this.state.latestVerdicts[setup.symbol] && lockCheck.badge) {
+                this.state.latestVerdicts[setup.symbol].passed = false;
+                this.state.latestVerdicts[setup.symbol].lockBadge = lockCheck.badge;
+                this.state.latestVerdicts[setup.symbol].statusLabel = lockCheck.badge;
+                if (lockCheck.reason) {
+                  this.state.latestVerdicts[setup.symbol].blockReasons = [lockCheck.reason];
+                }
+              }
+              console.log(`[Mutex Lock] ${lockCheck.reason} — Telegram suppressed.`);
+            }
             continue;
           }
         }
@@ -1840,13 +2109,14 @@ export class AcsbScannerService {
         };
 
         this.state.activeTrades.unshift(trade);
-        activeSymbols.add(setup.symbol);
+        activeDirectionBySymbol.set(setup.symbol.toUpperCase(), setup.direction);
         this.state.cooldowns[dirCooldownKey] = now + dedupWindowMs;
         this.state.stats.totalSignalsGenerated += 1;
         emittedCount += 1;
 
         if (this.state.latestVerdicts[setup.symbol]) {
-          this.state.latestVerdicts[setup.symbol].statusLabel = 'ACTIVE TRADE';
+          this.state.latestVerdicts[setup.symbol].statusLabel = `ACTIVE ${setup.direction}`;
+          this.state.latestVerdicts[setup.symbol].lockBadge = null;
           this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = dedupWindowMs;
         }
 
@@ -1886,6 +2156,8 @@ export class AcsbScannerService {
         rejectedCooldown,
         rejectedMaxActiveCap,
         rejectedRrCooldownCap: rejectedRr + rejectedCooldown + rejectedMaxActiveCap,
+        rejectedConflictSkipped,
+        rejectedMutexLock,
         passedCandidates: candidateResults.length,
         totalSignalsEmitted: emittedCount,
         cumulativeSignalsEmitted: this.state.stats.totalSignalsGenerated,
@@ -1895,7 +2167,7 @@ export class AcsbScannerService {
       const skippedTag = pairsFetchFailed > 0 ? ` Skipped=${pairsFetchFailed}` : '';
       const capLabel = this.config.maxActiveSignals > 0 ? String(this.config.maxActiveSignals) : 'Unlimited';
       console.log(
-        `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length} | Active=${this.state.activeTrades.length}/${capLabel} | Emitted=${emittedCount}`
+        `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, Conflict=${rejectedConflictSkipped}, Mutex=${rejectedMutexLock}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length} | Active=${this.state.activeTrades.length}/${capLabel} | Emitted=${emittedCount}`
       );
 
       await this.maybeSendHeartbeat(false);
@@ -2102,6 +2374,7 @@ export class AcsbScannerService {
     else trade.slHit = true;
     // Append-only: never truncate historical closedTrades
     this.state.closedTrades = [trade, ...this.state.closedTrades];
+    this.recordClosedDirectionForMutex(trade.symbol, trade.direction, trade.closedAt || now);
     await this.syncTradeOutcomeToSupabase(trade);
     await appendPermanentTrade({ ...trade, isClosedHistory: true }, 'SCANNER_TRADE_CLOSED');
     await this.saveState();

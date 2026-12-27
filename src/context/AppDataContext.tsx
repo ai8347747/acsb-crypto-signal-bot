@@ -50,6 +50,8 @@ export interface HomeScanFunnel {
   rejectedVolumeVwap: number;
   rejectedConfluence: number;
   rejectedRrCooldownCap: number;
+  rejectedConflictSkipped?: number;
+  rejectedMutexLock?: number;
   totalSignalsEmitted: number;
   topNearMiss?: { pair: string; confluenceScore: number; minConfluenceScore: number } | null;
 }
@@ -398,6 +400,8 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
           rejectedVolumeVwap: Number(f.rejectedVolumeVwap || 0),
           rejectedConfluence: Number(f.rejectedConfluence || 0),
           rejectedRrCooldownCap: Number(f.rejectedRrCooldownCap || 0),
+          rejectedConflictSkipped: Number(f.rejectedConflictSkipped || 0),
+          rejectedMutexLock: Number(f.rejectedMutexLock || 0),
           totalSignalsEmitted: Number(f.totalSignalsEmitted || 0),
           topNearMiss:
             Array.isArray(f.topNearMisses) && f.topNearMisses.length > 0 ? f.topNearMisses[0] : null

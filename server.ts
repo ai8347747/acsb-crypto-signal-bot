@@ -306,6 +306,30 @@ function normalizePythonEvaluateResult(raw: any, fallbackClose = 0): Quant65Eval
     }
   }
 
+  const buildSequenceSummary = (dir: 'LONG' | 'SHORT', rawSeq: any) => {
+    if (rawSeq && typeof rawSeq === 'object' && typeof rawSeq.scorePct === 'number') {
+      return rawSeq;
+    }
+    const subset = indicators.filter((i: any) => i.sequenceSide === dir);
+    const passed = subset.filter((i: any) => i.sequenceStatus === 'PASS');
+    const blocked = subset.filter((i: any) => i.sequenceStatus === 'VETO');
+    const unavailableSeq = subset.filter((i: any) => i.sequenceStatus === 'UNAVAILABLE' || i.status !== 'ACTIVE');
+    const waiting = Math.max(0, subset.length - passed.length - blocked.length - unavailableSeq.length);
+    const scorePct = subset.length > 0 ? Math.round((passed.length / subset.length) * 100) : 0;
+    return {
+      direction: dir,
+      scorePct,
+      passedCount: passed.length,
+      waitingCount: waiting,
+      blockedCount: blocked.length,
+      unavailableCount: unavailableSeq.length,
+      totalCount: subset.length,
+      action: blocked.length > 0 ? 'BLOCKED' : scorePct >= 75 ? 'SIGNAL_READY' : 'BUILDING',
+      vetoReasons: blocked.map((i: any) => `${i.name}: ${i.note || 'VETO'}`).slice(0, 3),
+      topPassingNames: passed.map((i: any) => i.name).slice(0, 4)
+    };
+  };
+
   return {
     symbol: String(raw?.symbol || 'BTCUSDT'),
     timeframe: String(raw?.timeframe || '15m'),
@@ -326,6 +350,8 @@ function normalizePythonEvaluateResult(raw: any, fallbackClose = 0): Quant65Eval
     activeIndicators: Number(raw?.activeCount ?? raw?.activeIndicators ?? active.length),
     unavailableIndicators: Number(raw?.unavailableCount ?? raw?.unavailableIndicators ?? unavailable.length),
     clusterScores,
+    longSequence: buildSequenceSummary('LONG', raw?.longSequence),
+    shortSequence: buildSequenceSummary('SHORT', raw?.shortSequence),
     unmitigatedOrderBlocks: Array.isArray(raw?.orderBlocks)
       ? raw.orderBlocks
       : Array.isArray(raw?.unmitigatedOrderBlocks)
@@ -2493,7 +2519,12 @@ $${live.fmt(tp3Price)}
           agg_trades: publicFeeds.aggTrades || [],
           orderbook: publicFeeds.orderBookRaw || null,
           open_interest_history: publicFeeds.openInterest?.history || [],
-          funding_rates_pct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
+          funding_rates_pct: publicFeeds.funding?.historyPct?.length
+            ? publicFeeds.funding.historyPct
+            : publicFeeds.funding
+            ? [publicFeeds.funding.latestRatePct]
+            : [],
+          top_long_short_ratio: publicFeeds.topLongShort?.longShortRatio ?? null,
           spot_price: publicFeeds.spotPerpBasis?.spotPrice ?? null,
           perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null,
           historical_win_rates: calMaps.historicalWinRates,
@@ -2524,7 +2555,12 @@ $${live.fmt(tp3Price)}
             aggTrades: publicFeeds.aggTrades || [],
             orderbook: publicFeeds.orderBookRaw || null,
             openInterestHistory: publicFeeds.openInterest?.history || [],
-            fundingRatesPct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
+            fundingRatesPct: publicFeeds.funding?.historyPct?.length
+              ? publicFeeds.funding.historyPct
+              : publicFeeds.funding
+              ? [publicFeeds.funding.latestRatePct]
+              : [],
+            topLongShortRatio: publicFeeds.topLongShort?.longShortRatio ?? null,
             spotPrice: publicFeeds.spotPerpBasis?.spotPrice ?? null,
             perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null,
             historicalWinRates: calMaps.historicalWinRates,
@@ -2800,58 +2836,33 @@ $${live.fmt(tp3Price)}
 
       const calMaps = getCalibrationMaps(persistedState);
 
-      let pythonRawEval: any = null;
-      if (barsPrimary.length >= 25) {
-        pythonRawEval = await postPythonFastApi(
-          '/evaluate',
-          {
-            symbol,
-            timeframe: '15m',
-            candles_primary: barsPrimary,
-            candles_1h: bars1h,
-            candles_4h: bars4h,
-            btc_candles_primary: symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary,
-            btc_candles_1h: symbol === 'BTCUSDT' ? bars1h : btcBars1h,
-            agg_trades: publicFeeds.aggTrades || [],
-            orderbook: publicFeeds.orderBookRaw || null,
-            open_interest_history: publicFeeds.openInterest?.history || [],
-            funding_rates_pct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
-            spot_price: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-            perp_price: publicFeeds.spotPerpBasis?.perpPrice ?? null,
-            historical_win_rates: calMaps.historicalWinRates,
-            veto_modes: calMaps.vetoModes,
-            weight_multipliers: calMaps.weightMultipliers
-          },
-          PYTHON_FASTAPI_TIMEOUT_MS
-        );
-      }
-
-      const pythonOnline = Boolean(pythonRawEval && Array.isArray(pythonRawEval.indicators));
-      const fallbackClose = barsPrimary.length > 0 ? barsPrimary[barsPrimary.length - 1].close : 0;
-
-      // Emergency TypeScript engine only runs if remote Python FastAPI server is unreachable
-      const quant65 = pythonOnline
-        ? normalizePythonEvaluateResult(pythonRawEval, fallbackClose)
-        : barsPrimary.length >= 25
-        ? evaluateAll65({
-            symbol,
-            timeframe: '15m',
-            candlesPrimary: barsPrimary,
-            candles1h: bars1h,
-            candles4h: bars4h,
-            btcCandlesPrimary: symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary,
-            btcCandles1h: symbol === 'BTCUSDT' ? bars1h : btcBars1h,
-            aggTrades: publicFeeds.aggTrades || [],
-            orderbook: publicFeeds.orderBookRaw || null,
-            openInterestHistory: publicFeeds.openInterest?.history || [],
-            fundingRatesPct: publicFeeds.funding ? [publicFeeds.funding.latestRatePct] : [],
-            spotPrice: publicFeeds.spotPerpBasis?.spotPrice ?? null,
-            perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null,
-            historicalWinRates: calMaps.historicalWinRates,
-            vetoModes: calMaps.vetoModes,
-            weightMultipliers: calMaps.weightMultipliers
-          })
-        : null;
+      // Authoritative 56-Indicator Asymmetric LONG/SHORT Quant Engine (TS_ASYMMETRIC_56_V2)
+      const quant65 =
+        barsPrimary.length >= 25
+          ? evaluateAll65({
+              symbol,
+              timeframe: '15m',
+              candlesPrimary: barsPrimary,
+              candles1h: bars1h,
+              candles4h: bars4h,
+              btcCandlesPrimary: symbol === 'BTCUSDT' ? barsPrimary : btcBarsPrimary,
+              btcCandles1h: symbol === 'BTCUSDT' ? bars1h : btcBars1h,
+              aggTrades: publicFeeds.aggTrades || [],
+              orderbook: publicFeeds.orderBookRaw || null,
+              openInterestHistory: publicFeeds.openInterest?.history || [],
+              fundingRatesPct: publicFeeds.funding?.historyPct?.length
+                ? publicFeeds.funding.historyPct
+                : publicFeeds.funding
+                ? [publicFeeds.funding.latestRatePct]
+                : [],
+              topLongShortRatio: publicFeeds.topLongShort?.longShortRatio ?? null,
+              spotPrice: publicFeeds.spotPerpBasis?.spotPrice ?? null,
+              perpPrice: publicFeeds.spotPerpBasis?.perpPrice ?? null,
+              historicalWinRates: calMaps.historicalWinRates,
+              vetoModes: calMaps.vetoModes,
+              weightMultipliers: calMaps.weightMultipliers
+            })
+          : null;
 
       const multiAgent =
         barsPrimary.length >= 35
@@ -2866,11 +2877,11 @@ $${live.fmt(tp3Price)}
             })
           : null;
 
-      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Classic Scanner.
+      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Asymmetric 56-Indicator Classic Scanner.
       res.json({
         symbol,
-        hybridMode: pythonOnline ? 'PYTHON_FASTAPI_RENDER' : 'TS_EMERGENCY_BACKUP',
-        pythonWorkerOnline: pythonOnline,
+        hybridMode: 'TS_ASYMMETRIC_56_V2',
+        pythonWorkerOnline: false,
         pythonEngineStatus: pythonEngineStatusCache,
         calibrationStats: {
           auditedTrades: (persistedState.calibrationAuditedIds || []).length,

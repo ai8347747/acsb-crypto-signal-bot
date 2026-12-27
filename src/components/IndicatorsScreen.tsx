@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   ArrowLeft,
+  ArrowUpRight,
+  ArrowDownRight,
   Search,
   Bell,
   ChevronDown,
@@ -10,8 +12,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  Sliders,
-  Zap
+  Sliders
 } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -23,46 +24,33 @@ import {
   IndicatorUiGroup,
   IndicatorFilterTag,
   IndicatorSparkline,
-  KlineBar,
   AutoTuneLogEntry,
-  ObiEngineTelemetry,
-  SuperTenPayload,
-  SUPER_TEN_IDS,
-  loadLocalIndicatorState,
-  loadIndicatorStateFromFirestore,
-  saveIndicatorStateToFirestore,
   computeIndicatorTelemetryFromKlines,
   computeConfluenceConfidence,
   computePerIndicatorPerformance,
   buildFailedSignalPostMortems,
   autoTuneIndicator
 } from '../services/indicatorEngine';
-import type { MasterConfluenceResult } from '../engine/unifiedConfluence';
-import type { MultiAgentPipelineResult } from '../engine/multiAgentEngine';
-import type { Quant65EvaluationResult } from '../engine/quant65Engine';
 import { IndicatorLiveChartModal } from './IndicatorLiveChartModal';
-import { PythonEngineStatusBadge, type PythonEngineStatus } from './PythonEngineStatusBadge';
-import {
-  persistSignalHistory,
-  persistPostMortemLogs
-} from '../services/permanentPersistence';
-import {
-  supabase,
-  isSupabaseConfigured,
-  TABLE_SIGNALS_HISTORY,
-  normalizeSignalDirection,
-  type SignalsHistoryRow
-} from '../lib/supabase';
+import { persistPostMortemLogs } from '../services/permanentPersistence';
 
 interface InstitutionalTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
 }
 
-type FilterChip = 'All' | 'Top Performers' | IndicatorFilterTag;
+type PrimaryFilterTab = 'All' | 'LONG' | 'SHORT' | 'Ready Now' | 'Top Performers';
+type TagFilter = 'All' | IndicatorFilterTag;
 
-const FILTER_CHIPS: FilterChip[] = [
+const PRIMARY_TABS: PrimaryFilterTab[] = [
   'All',
-  'Top Performers',
+  'LONG',
+  'SHORT',
+  'Ready Now',
+  'Top Performers'
+];
+
+const TAG_FILTERS: TagFilter[] = [
+  'All',
   'Trend',
   'Oscillators',
   'Orderflow',
@@ -70,29 +58,9 @@ const FILTER_CHIPS: FilterChip[] = [
   'Quant ML'
 ];
 
-const UI_GROUPS: IndicatorUiGroup[] = [
-  'SUPER TEN',
-  'TREND & MOVING AVERAGES',
-  'OSCILLATORS & VOLATILITY',
-  'VOLUME, VPVR & ORDERFLOW',
-  'SMC, PRICE ACTION & SESSION',
-  'QUANTITATIVE & STATISTICAL ML'
-];
+const UI_GROUPS: IndicatorUiGroup[] = ['LONG SEQUENCE', 'SHORT SEQUENCE'];
 
 const MONITORED_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'SUIUSDT'];
-
-function parseKlines(raw: unknown): KlineBar[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((r: (string | number)[]) => ({
-    openTime: Number(r[0]),
-    open: parseFloat(String(r[1])),
-    high: parseFloat(String(r[2])),
-    low: parseFloat(String(r[3])),
-    close: parseFloat(String(r[4])),
-    volume: parseFloat(String(r[5])),
-    takerBuyBaseVol: parseFloat(String(r[9] || 0))
-  }));
-}
 
 function getLocalDateKey(ms: number): string {
   return getDhakaDateKey(ms);
@@ -101,9 +69,10 @@ function getLocalDateKey(ms: number): string {
 const MiniSparkline: React.FC<{
   sparkline?: IndicatorSparkline;
   paused: boolean;
-}> = ({ sparkline, paused }) => {
-  const w = 52;
-  const h = 26;
+  sequenceSide: 'LONG' | 'SHORT';
+}> = ({ sparkline, paused, sequenceSide }) => {
+  const w = 48;
+  const h = 24;
   const p1 = sparkline?.primary?.length ? sparkline.primary : [48, 52, 49, 55, 53, 58, 57, 62];
   const p2 = sparkline?.secondary?.length ? sparkline.secondary : [50, 50, 51, 51, 52, 52, 53, 53];
   const all = [...p1, ...p2];
@@ -120,21 +89,27 @@ const MiniSparkline: React.FC<{
       })
       .join(' ');
 
+  const primaryStroke = paused
+    ? '#64748B'
+    : sequenceSide === 'LONG'
+    ? '#10B981'
+    : '#F43F5E';
+
   return (
     <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible">
       <polyline
         fill="none"
-        stroke={paused ? '#475569' : '#F43F5E'}
-        strokeWidth="1.4"
+        stroke={paused ? '#475569' : '#64748B'}
+        strokeWidth="1.2"
         strokeLinecap="round"
         strokeLinejoin="round"
         points={toPts(p2)}
-        opacity={0.8}
+        opacity={0.75}
       />
       <polyline
         fill="none"
-        stroke={paused ? '#64748B' : '#10B981'}
-        strokeWidth="1.8"
+        stroke={primaryStroke}
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         points={toPts(p1)}
@@ -165,22 +140,19 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     setActiveSymbol,
     klines,
     btc5mMovePct,
-    scanLatencyMs,
-    masterConfluence,
-    multiAgent,
     quant65,
     obiEngine,
     setObiEngine,
     superTen,
     setSuperTen,
-    pythonWorkerOnline,
-    pythonEngineStatus,
     loadingFeeds,
     feedsError,
-    refreshIndicatorFeeds: fetchScannerData
+    refreshIndicatorFeeds: fetchScannerData,
+    forwardStatus
   } = useAppData();
 
-  const [selectedChip, setSelectedChip] = useState<FilterChip>('All');
+  const [primaryTab, setPrimaryTab] = useState<PrimaryFilterTab>('All');
+  const [tagFilter, setTagFilter] = useState<TagFilter>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [expandedFailures, setExpandedFailures] = useState<Record<string, boolean>>({});
@@ -188,7 +160,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   const [showGuardsDrawer, setShowGuardsDrawer] = useState<boolean>(false);
   const [tuneFeedback, setTuneFeedback] = useState<string | null>(null);
 
-  // Combined live & closed signals
   const allSignals = useMemo(() => {
     const map = new Map<string, SyncedSignalItem>();
     [...syncedSignals, ...closedSignals].forEach((s) => map.set(s.id, s));
@@ -223,27 +194,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     [allSignals, btc5mMovePct]
   );
 
-  // Persist generated Super Ten signal snapshots (LONG / SHORT / NEUTRAL / VETOED)
-  useEffect(() => {
-    if (!superTen || !superTen.master) return;
-    void persistSignalHistory({
-      symbol: superTen.symbol || activeSymbol,
-      timeframe: '15m',
-      statusLabel: superTen.master.status_label,
-      direction: superTen.master.signal,
-      scorePct: superTen.master.score_pct,
-      agreeLong: superTen.master.agree_long,
-      agreeShort: superTen.master.agree_short,
-      directionalTotal: superTen.master.directional_total,
-      vetoReasons: superTen.master.veto_reasons,
-      timestampMs: superTen.ts ? (superTen.ts < 1e12 ? superTen.ts * 1000 : superTen.ts) : Date.now(),
-      risk: superTen.risk ? { ...superTen.risk } : null,
-      indicators: superTen.indicators ? { ...superTen.indicators } : null,
-      source: 'CLASSIC_SCANNER_LIVE'
-    });
-  }, [superTen, activeSymbol]);
-
-  // Persist Failed Signals & Root Cause post-mortem entries permanently
   useEffect(() => {
     if (postMortems.length === 0) return;
     void persistPostMortemLogs(postMortems);
@@ -264,7 +214,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     return { total, epHit, tp1Hit, slHit, running, winRate };
   }, [allSignals]);
 
-  // Automatic self-correcting autoTuneIndicator pass when live SL/win counts update
   const lastAutoTuneSignatureRef = React.useRef<string>('');
   useEffect(() => {
     const slCount = allSignals.filter((s) => s.stoppedOut).length;
@@ -294,7 +243,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       setAutoTuneLogs(mergedLogs);
       persistEngineState(nextIndicators, mergedLogs, regimeAutoPauseEnabled);
     }
-  }, [allSignals, indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState]);
+  }, [allSignals, indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState, setIndicators, setAutoTuneLogs]);
 
   const handleRunAutoTune = useCallback(() => {
     const now = Date.now();
@@ -313,14 +262,13 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       setAutoTuneLogs(mergedLogs);
       persistEngineState(nextIndicators, mergedLogs, regimeAutoPauseEnabled);
       setTuneFeedback(
-        `AI Auto-Tuned ${newLogs.length} indicator${newLogs.length > 1 ? 's' : ''}: ${newLogs[0].parameterChanged}`
+        `Auto-Tuned ${newLogs.length} indicator${newLogs.length > 1 ? 's' : ''}: ${newLogs[0].parameterChanged}`
       );
     } else {
       setTuneFeedback('All indicators within healthy W/R & streak thresholds.');
     }
-  }, [indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState]);
+  }, [indicators, perIndicatorPerf, autoTuneLogs, regimeAutoPauseEnabled, persistEngineState, setIndicators, setAutoTuneLogs]);
 
-  // Toggle single indicator ON/OFF
   const handleToggleIndicator = (id: IndicatorId) => {
     const next = indicators.map((ind) =>
       ind.id === id ? { ...ind, enabled: !ind.enabled } : ind
@@ -329,7 +277,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
   };
 
-  // Master ALL ON / ALL OFF toggle
   const allEnabled = indicators.every((i) => i.enabled);
   const handleMasterAllToggle = () => {
     const nextEnabled = !allEnabled;
@@ -338,8 +285,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     persistEngineState(next, autoTuneLogs, regimeAutoPauseEnabled);
   };
 
-
-  // Save tuned parameters from Detail Screen
   const handleSaveTuning = (
     id: IndicatorId,
     updates: {
@@ -377,7 +322,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   };
 
   const isSidewaysRegime = telemetry?.regime === 'Sideways / Ranging';
-  const symLivePrice = getLivePrice(activeSymbol) || telemetry?.lastClose || 0;
+  const symLivePrice = getLivePrice(activeSymbol) || telemetry?.lastClose || quant65?.lastClose || 0;
   const hasConnectionError = Boolean(feedsError || (pollError && !isConnected && !isWebSocketActive));
 
   const selectedDetailIndicator = useMemo(
@@ -385,7 +330,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     [indicators, selectedDetailId]
   );
 
-  // If user clicked an indicator card, render the Right-Screen Detail & Tuning View
   if (selectedDetailIndicator) {
     const activeSig =
       allSignals.find((s) => s.symbol === activeSymbol && !s.stoppedOut) ||
@@ -416,27 +360,95 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     );
   }
 
+  const longTotalCount = indicators.filter((i) => i.sequenceSide === 'LONG').length;
+  const shortTotalCount = indicators.filter((i) => i.sequenceSide === 'SHORT').length;
+
   const activeCount = indicators.filter((ind) => {
     const pausedByRegime = regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
     return ind.enabled && !pausedByRegime;
   }).length;
 
+  const longSeqSummary = useMemo(() => {
+    if (quant65?.longSequence) return quant65.longSequence;
+    const longInds = indicators.filter((i) => i.sequenceSide === 'LONG');
+    let passed = 0;
+    let waiting = 0;
+    let blocked = 0;
+    let unavailable = 0;
+    longInds.forEach((ind) => {
+      const st = telemetry?.perIndicatorState[ind.id]?.sequenceStatus;
+      if (st === 'PASS') passed++;
+      else if (st === 'VETO') blocked++;
+      else if (st === 'UNAVAILABLE') unavailable++;
+      else waiting++;
+    });
+    const scorePct = longInds.length > 0 ? Math.round((passed / longInds.length) * 100) : 0;
+    return {
+      direction: 'LONG' as const,
+      scorePct,
+      passedCount: passed,
+      waitingCount: waiting,
+      blockedCount: blocked,
+      unavailableCount: unavailable,
+      totalCount: longInds.length,
+      action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
+      vetoReasons: [] as string[],
+      topPassingNames: [] as string[]
+    };
+  }, [quant65, indicators, telemetry]);
+
+  const shortSeqSummary = useMemo(() => {
+    if (quant65?.shortSequence) return quant65.shortSequence;
+    const shortInds = indicators.filter((i) => i.sequenceSide === 'SHORT');
+    let passed = 0;
+    let waiting = 0;
+    let blocked = 0;
+    let unavailable = 0;
+    shortInds.forEach((ind) => {
+      const st = telemetry?.perIndicatorState[ind.id]?.sequenceStatus;
+      if (st === 'PASS') passed++;
+      else if (st === 'VETO') blocked++;
+      else if (st === 'UNAVAILABLE') unavailable++;
+      else waiting++;
+    });
+    const scorePct = shortInds.length > 0 ? Math.round((passed / shortInds.length) * 100) : 0;
+    return {
+      direction: 'SHORT' as const,
+      scorePct,
+      passedCount: passed,
+      waitingCount: waiting,
+      blockedCount: blocked,
+      unavailableCount: unavailable,
+      totalCount: shortInds.length,
+      action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
+      vetoReasons: [] as string[],
+      topPassingNames: [] as string[]
+    };
+  }, [quant65, indicators, telemetry]);
+
   const filteredIndicators = indicators.filter((ind) => {
     const perf = perIndicatorPerf[ind.id];
     const reading = telemetry?.perIndicatorState[ind.id];
     const q = searchQuery.trim().toLowerCase();
-    if (selectedChip === 'Top Performers') {
-      const hasHighWr = perf?.allTimeWinRatePct !== null && perf?.allTimeWinRatePct !== undefined && perf.allTimeWinRatePct >= 75;
+
+    if (primaryTab === 'LONG' && ind.sequenceSide !== 'LONG') return false;
+    if (primaryTab === 'SHORT' && ind.sequenceSide !== 'SHORT') return false;
+    if (primaryTab === 'Ready Now') {
+      const isPass =
+        reading?.sequenceStatus === 'PASS' ||
+        (!reading?.sequenceStatus && (reading?.confidencePct ?? 0) >= 65);
+      if (!isPass) return false;
+    }
+    if (primaryTab === 'Top Performers') {
+      const hasHighWr =
+        perf?.allTimeWinRatePct !== null &&
+        perf?.allTimeWinRatePct !== undefined &&
+        perf.allTimeWinRatePct >= 70;
       const hasHighLiveConf = reading?.status === 'ACTIVE' && (reading?.confidencePct ?? 0) >= 75;
       if (!hasHighWr && !hasHighLiveConf) return false;
     }
-    if (
-      selectedChip !== 'All' &&
-      selectedChip !== 'Top Performers' &&
-      ind.filterTag !== selectedChip
-    ) {
-      return false;
-    }
+    if (tagFilter !== 'All' && ind.filterTag !== tagFilter) return false;
+
     if (!q) return true;
     return (
       ind.title.toLowerCase().includes(q) ||
@@ -445,11 +457,23 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     );
   });
 
+  const getSequenceActionTextColor = (action: 'SIGNAL_READY' | 'BUILDING' | 'BLOCKED', side: 'LONG' | 'SHORT') => {
+    if (action === 'SIGNAL_READY') return side === 'LONG' ? 'text-emerald-400' : 'text-rose-400';
+    if (action === 'BLOCKED') return 'text-rose-400';
+    return 'text-amber-300';
+  };
+
+  const getSequenceActionLabel = (action: 'SIGNAL_READY' | 'BUILDING' | 'BLOCKED') => {
+    if (action === 'SIGNAL_READY') return 'SIGNAL READY';
+    if (action === 'BLOCKED') return 'VETOED';
+    return 'SCANNING';
+  };
+
   return (
     <div className="min-h-screen bg-[#080E14] text-white pb-28 px-4 pt-4 max-w-md mx-auto relative">
-      {/* Top App Bar (Matches Mockup Left Screen) */}
-      <header className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Top App Bar */}
+      <header className="flex items-center justify-between mb-3.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setCurrentScreen('home')}
@@ -458,353 +482,109 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <span className="text-sm font-bold tracking-tight text-white truncate">
-            Amtola Crypto Signal Bot (ACSB)
-          </span>
-          <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black tracking-wide shrink-0">
-            VIP
-          </span>
+          <div className="min-w-0">
+            <h1 className="text-[15px] font-extrabold tracking-tight text-white truncate">
+              Signal Sequences
+            </h1>
+            <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+              {activeCount} / {indicators.length} Active · {longTotalCount} Long · {shortTotalCount} Short
+            </p>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCurrentScreen('notifications')}
-          className="w-9 h-9 rounded-xl bg-[#0F1821] border border-slate-800 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer shrink-0"
-          aria-label="Notifications"
-        >
-          <Bell className="w-4 h-4" />
-        </button>
-      </header>
-
-      <div className="mb-3">
-        <PythonEngineStatusBadge externalStatus={pythonEngineStatus} />
-      </div>
-
-      {/* Indicators Header + Active Count + ALL ON / ALL OFF Button */}
-      <div className="flex items-center justify-between gap-3 mb-3">
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-white">Indicators</h1>
-          <p className="text-xs text-slate-400 tabular-nums">
-            {activeCount} of {indicators.length} Active
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleMasterAllToggle}
-          className="px-3 py-2 rounded-lg bg-[#0F1821] hover:bg-slate-800 border border-slate-700/80 text-[10px] font-extrabold tracking-wider text-slate-200 uppercase cursor-pointer transition-colors shrink-0"
-        >
-          {allEnabled ? 'ALL ON / ALL OFF' : 'ENABLE ALL'}
-        </button>
-      </div>
-
-      {/* Compact 24/7 Scanner & Smart Guards Status Strip */}
-      <div className="bg-[#0F1821] border border-slate-800/90 rounded-xl px-3 py-2 mb-3">
-        <div className="flex items-center justify-between gap-2 text-[10px]">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setShowGuardsDrawer((prev) => !prev)}
-            className="flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
+            onClick={handleMasterAllToggle}
+            className="px-2.5 py-1.5 rounded-lg bg-[#0F1821] hover:bg-slate-800 border border-slate-700/80 text-[10px] font-bold tracking-wide text-slate-200 uppercase cursor-pointer transition-colors"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-            <span className="font-bold text-emerald-400 truncate">
-              LIVE 24/7 · 50 Pairs ({scanLatencyMs ?? '--'}ms)
-            </span>
+            {allEnabled ? 'All On' : 'Enable All'}
           </button>
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('notifications')}
+            className="w-9 h-9 rounded-xl bg-[#0F1821] border border-slate-800 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+            aria-label="Notifications"
+          >
+            <Bell className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
 
-          <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
-            <span
-              className={`font-bold ${btcGuardActive ? 'text-rose-400' : 'text-slate-300'}`}
-            >
-              BTC {btc5mMovePct >= 0 ? '+' : ''}
-              {btc5mMovePct.toFixed(2)}%
-            </span>
-            <span className="text-slate-600">·</span>
-            <span
-              className={`font-extrabold ${
-                masterConfluence
-                  ? masterConfluence.masterScore >= 75
-                    ? 'text-emerald-400'
-                    : masterConfluence.masterScore <= -75
-                    ? 'text-rose-400'
-                    : 'text-cyan-300'
-                  : 'text-cyan-300'
-              }`}
-            >
-              {masterConfluence
-                ? `Score ${masterConfluence.masterScore >= 0 ? '+' : ''}${masterConfluence.masterScore}`
-                : `${confluence.score}% Conf`}
+      {/* Benchmark Pair Selector + Market Guards Strip */}
+      <div className="bg-[#0F1821] border border-slate-800/90 rounded-xl px-3 py-2.5 mb-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
+            {MONITORED_SYMBOLS.map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                onClick={() => setActiveSymbol(sym)}
+                className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  activeSymbol === sym
+                    ? 'bg-slate-200 text-slate-950'
+                    : 'bg-[#080E14] text-slate-400 hover:text-white'
+                }`}
+              >
+                {sym.replace('USDT', '')}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] shrink-0">
+            <span className="font-bold text-white">
+              {symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : '--'}
             </span>
             <button
               type="button"
-              onClick={() => setShowGuardsDrawer((prev) => !prev)}
+              onClick={() => void fetchScannerData(activeSymbol)}
               className="text-slate-400 hover:text-white cursor-pointer"
-              aria-label="Toggle scanner guards"
+              aria-label="Refresh market feed"
             >
-              {showGuardsDrawer ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingFeeds ? 'animate-spin text-emerald-400' : ''}`} />
             </button>
           </div>
         </div>
 
-        {/* Guard Warnings if triggered */}
+        <div className="mt-2 pt-2 border-t border-slate-800/70 flex items-center justify-between text-[10px] font-mono tabular-nums">
+          <div className="flex items-center gap-2 min-w-0 truncate text-slate-300">
+            <span className={isSidewaysRegime ? 'text-amber-300' : 'text-emerald-400'}>
+              {quant65?.regime ? quant65.regime.replace('_', ' ') : isSidewaysRegime ? 'RANGING' : 'TRENDING'}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className={btcGuardActive ? 'text-rose-400 font-bold' : 'text-slate-400'}>
+              BTC 5m {btc5mMovePct >= 0 ? '+' : ''}{btc5mMovePct.toFixed(2)}%
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className="text-slate-400">
+              Conf {confluence.score}%
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowGuardsDrawer((prev) => !prev)}
+            className="text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <span>Guards</span>
+            {showGuardsDrawer ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
         {btcGuardActive && (
-          <div className="mt-1.5 pt-1.5 border-t border-rose-500/30 text-[10px] text-rose-300 flex items-center gap-1.5">
+          <div className="mt-2 pt-1.5 border-t border-rose-500/30 text-[10px] text-rose-300 flex items-center gap-1.5">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-            <span>BTC 5m swing &gt;1.5% — Altcoin entries placed on HOLD</span>
+            <span>BTC 5m volatility spike &gt;1.5% — Altcoin entries placed on hold</span>
           </div>
         )}
         {hasConnectionError && (
-          <div className="mt-1.5 pt-1.5 border-t border-rose-500/30 text-[10px] font-bold text-rose-300">
-            API Connection Error — Check Binance/Bybit feed
+          <div className="mt-2 pt-1.5 border-t border-rose-500/30 text-[10px] font-semibold text-rose-300">
+            Feed sync delayed — retrying Binance / Bybit klines
           </div>
         )}
 
-        {/* Expandable Scanner, Master Confluence 56-Indicator Engine & Guards */}
         {showGuardsDrawer && (
           <div className="mt-2.5 pt-2.5 border-t border-slate-800 space-y-2.5">
-            {/* Active Benchmark Pair Switcher */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex gap-1 overflow-x-auto scrollbar-none">
-                {MONITORED_SYMBOLS.map((sym) => (
-                  <button
-                    key={sym}
-                    type="button"
-                    onClick={() => setActiveSymbol(sym)}
-                    className={`px-2 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
-                      activeSymbol === sym
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-[#080E14] text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {sym.replace('USDT', '')}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums shrink-0">
-                <span>{symLivePrice > 0 ? `$${formatDynamicPrice(symLivePrice)}` : '--'}</span>
-                <button
-                  type="button"
-                  onClick={() => void fetchScannerData(activeSymbol)}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                  aria-label="Refresh scanner"
-                >
-                  <RefreshCw className={`w-3 h-3 ${loadingFeeds ? 'animate-spin text-emerald-400' : ''}`} />
-                </button>
-              </div>
-            </div>
-
-            {/* 4-Agent AI Pipeline & Unified Master Confluence */}
-            {(multiAgent || masterConfluence) && (
-              <div className="bg-[#080E14] border border-slate-800 rounded-xl p-2.5 space-y-2">
-                <div className="flex items-center justify-between text-[10px] gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-extrabold text-white">
-                        Multi-Agent AI Engine
-                      </span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-bold border whitespace-nowrap shrink-0 ${
-                          pythonWorkerOnline
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                            : 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
-                        }`}
-                      >
-                        {pythonWorkerOnline ? 'CLASSIC SCANNER LIVE' : 'CLASSIC SCANNER ACTIVE'}
-                      </span>
-                    </div>
-                    <div className="text-[9px] text-slate-400 font-mono truncate">
-                      {multiAgent
-                        ? `${multiAgent.agent1Regime.regime} · H ${multiAgent.agent1Regime.hurstH.toFixed(2)} · CHOP ${multiAgent.agent1Regime.chop14.toFixed(1)}`
-                        : `${masterConfluence?.regime} · ADX ${masterConfluence?.adx14} · ${masterConfluence?.computeLatencyMs}ms`}
-                    </div>
-                  </div>
-                  <div className="text-right font-mono tabular-nums">
-                    <div
-                      className={`text-xs font-black ${
-                        (multiAgent?.agent2Gatekeeper.finalAction || masterConfluence?.action) ===
-                        'STRONG BUY'
-                          ? 'text-emerald-400'
-                          : (multiAgent?.agent2Gatekeeper.finalAction || masterConfluence?.action) ===
-                            'STRONG SELL'
-                          ? 'text-rose-400'
-                          : 'text-amber-300'
-                      }`}
-                    >
-                      {multiAgent
-                        ? `${multiAgent.agent2Gatekeeper.confluenceScore >= 0 ? '+' : ''}${
-                            multiAgent.agent2Gatekeeper.confluenceScore
-                          } · ${multiAgent.agent2Gatekeeper.finalAction}`
-                        : `${(masterConfluence?.masterScore ?? 0) >= 0 ? '+' : ''}${
-                            masterConfluence?.masterScore ?? 0
-                          } · ${masterConfluence?.action}`}
-                    </div>
-                    <div className="text-[9px] text-slate-400">
-                      MTF: 1H {multiAgent?.agent2Gatekeeper.mtf1hBias || masterConfluence?.mtfGate.bias1h} / 4H{' '}
-                      {multiAgent?.agent2Gatekeeper.mtf4hBias || masterConfluence?.mtfGate.bias4h}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3 Quant Cluster Contributions */}
-                <div className="space-y-1">
-                  {(multiAgent?.clusters || masterConfluence?.clusters || []).map((cl) => (
-                    <div
-                      key={cl.clusterId}
-                      className="flex items-center justify-between text-[9px] font-mono tabular-nums gap-2"
-                    >
-                      <span className="text-slate-300 truncate">
-                        {cl.label} ({Math.round(cl.appliedWeight * 100)}%)
-                      </span>
-                      <span
-                        className={`font-bold shrink-0 ${
-                          cl.muted
-                            ? 'text-slate-500'
-                            : cl.weightedContribution >= 0
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
-                        }`}
-                      >
-                        {cl.muted
-                          ? 'MUTED (Ranging)'
-                          : `${cl.weightedContribution >= 0 ? '+' : ''}${cl.weightedContribution.toFixed(1)}`}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* 4 Autonomous Agent Verdicts + Institutional Pro Quant Add-Ons */}
-                {multiAgent && (
-                  <div className="pt-1.5 border-t border-slate-800/80 space-y-1 text-[9px] font-mono tabular-nums">
-                    <div className="flex items-center justify-between text-slate-300">
-                      <span>Agent 2 Gatekeeper:</span>
-                      <span
-                        className={
-                          multiAgent.agent2Gatekeeper.vetoed
-                            ? 'text-rose-400 font-bold'
-                            : multiAgent.agent2Gatekeeper.approved
-                            ? 'text-emerald-400 font-bold'
-                            : 'text-slate-400'
-                        }
-                      >
-                        {multiAgent.agent2Gatekeeper.vetoed
-                          ? `VETOED (${multiAgent.agent2Gatekeeper.vetoReasons[0] || 'Contradiction'})`
-                          : multiAgent.agent2Gatekeeper.approved
-                          ? 'APPROVED'
-                          : 'STANDBY (<75%)'}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-1.5 text-slate-400 pt-0.5">
-                      <div className="truncate">
-                        OI:{' '}
-                        <span className="text-cyan-300 font-bold">
-                          {multiAgent.agent2Gatekeeper.oiMatrix.regime.replace(/_/g, ' ')}
-                        </span>
-                        {multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct !== null &&
-                          ` (Bybit ${multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct >= 0 ? '+' : ''}${multiAgent.agent2Gatekeeper.oiMatrix.bybitOiDeltaPct.toFixed(1)}%)`}
-                      </div>
-                      <div className="text-right truncate">
-                        Funding Z:{' '}
-                        <span
-                          className={`font-bold ${
-                            Math.abs(multiAgent.agent2Gatekeeper.fundingTrap.zScore) > 2
-                              ? 'text-rose-400'
-                              : 'text-emerald-400'
-                          }`}
-                        >
-                          {multiAgent.agent2Gatekeeper.fundingTrap.zScore.toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="truncate">
-                        OBI:{' '}
-                        <span
-                          className={`font-bold ${
-                            (multiAgent.agent2Gatekeeper.obi ?? 0) > 0.35
-                              ? 'text-emerald-400'
-                              : (multiAgent.agent2Gatekeeper.obi ?? 0) < -0.35
-                              ? 'text-rose-400'
-                              : 'text-slate-200'
-                          }`}
-                        >
-                          {multiAgent.agent2Gatekeeper.obi !== null
-                            ? `${multiAgent.agent2Gatekeeper.obi >= 0 ? '+' : ''}${multiAgent.agent2Gatekeeper.obi.toFixed(2)}`
-                            : '--'}
-                        </span>
-                        {multiAgent.agent2Gatekeeper.btcDominancePct !== null &&
-                          ` · BTC.D ${multiAgent.agent2Gatekeeper.btcDominancePct.toFixed(1)}%`}
-                      </div>
-                      <div className="text-right truncate">
-                        F&amp;G:{' '}
-                        <span className="text-amber-300 font-bold">
-                          {multiAgent.derivativesSummary.fearGreedValue ?? '--'} (Risk{' '}
-                          {multiAgent.agent4Execution.finalRiskPct}%)
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* 6 Pro-Level Institutional Indicators (Z-Score [-1, +1]) */}
-                    {Array.isArray(multiAgent.proIndicators) && multiAgent.proIndicators.length > 0 && (
-                      <div className="pt-1.5 border-t border-slate-800/70 grid grid-cols-3 gap-1">
-                        {multiAgent.proIndicators.map((pi) => (
-                          <div
-                            key={pi.id}
-                            className="bg-[#0F1821] border border-slate-800/80 rounded-lg px-1.5 py-1 flex items-center justify-between gap-1"
-                            title={pi.note}
-                          >
-                            <span className="text-[8px] text-slate-400 truncate">
-                              {pi.id.replace('-2sigma', '').replace('-14', '').toUpperCase()}
-                            </span>
-                            <span
-                              className={`text-[9px] font-bold shrink-0 ${
-                                pi.zScore > 0.2
-                                  ? 'text-emerald-400'
-                                  : pi.zScore < -0.2
-                                  ? 'text-rose-400'
-                                  : 'text-slate-300'
-                              }`}
-                            >
-                              {pi.zScore >= 0 ? '+' : ''}
-                              {pi.zScore.toFixed(2)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* ATR Risk + Volatility Kill-Switch */}
-                <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[9px] font-mono text-slate-400 tabular-nums">
-                  <span>
-                    SL ${formatDynamicPrice(multiAgent?.agent4Execution.stopLoss ?? masterConfluence!.riskLevels.stopLoss)} · TP1 $
-                    {formatDynamicPrice(multiAgent?.agent4Execution.tp1 ?? masterConfluence!.riskLevels.tp1)}
-                  </span>
-                  <span
-                    className={
-                      (multiAgent?.agent4Execution.killSwitchTriggered ??
-                        masterConfluence?.riskLevels.killSwitchTriggered)
-                        ? 'text-rose-400 font-bold'
-                        : 'text-emerald-400'
-                    }
-                  >
-                    {(multiAgent?.agent4Execution.killSwitchTriggered ??
-                      masterConfluence?.riskLevels.killSwitchTriggered)
-                      ? 'KILL-SWITCH (30m)'
-                      : multiAgent?.agent2Gatekeeper.liquiditySweep.bullishSweepConfirmed
-                      ? 'SWEEP: BULL'
-                      : multiAgent?.agent2Gatekeeper.liquiditySweep.bearishSweepConfirmed
-                      ? 'SWEEP: BEAR'
-                      : `CVD: ${masterConfluence?.cvdDivergence.status ?? 'OK'}`}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Market Regime + BTC Guard + Auto-Tune */}
             <div className="grid grid-cols-3 gap-1.5 text-[10px]">
               <button
                 type="button"
@@ -812,16 +592,12 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                 className="bg-[#080E14] border border-slate-800 rounded-lg p-2 text-left cursor-pointer"
               >
                 <div className="text-[9px] text-slate-400 flex items-center justify-between">
-                  <span>Regime</span>
+                  <span>Chop Pause</span>
                   <span className="text-cyan-400 font-bold">
-                    {regimeAutoPauseEnabled ? 'AUTO' : 'OFF'}
+                    {regimeAutoPauseEnabled ? 'ON' : 'OFF'}
                   </span>
                 </div>
-                <div
-                  className={`font-bold mt-0.5 ${
-                    isSidewaysRegime ? 'text-amber-300' : 'text-emerald-400'
-                  }`}
-                >
+                <div className={`font-bold mt-0.5 ${isSidewaysRegime ? 'text-amber-300' : 'text-emerald-400'}`}>
                   {telemetry ? (isSidewaysRegime ? 'Sideways' : 'Trending') : '--'}
                 </div>
               </button>
@@ -835,29 +611,24 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                     <ShieldCheck className="w-3 h-3 text-emerald-400" />
                   )}
                 </div>
-                <div
-                  className={`font-bold mt-0.5 ${
-                    btcGuardActive ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {btcGuardActive ? 'ALT HOLD' : 'CLEAR'}
+                <div className={`font-bold mt-0.5 ${btcGuardActive ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {btcGuardActive ? 'HOLD' : 'CLEAR'}
                 </div>
               </div>
 
               <button
                 type="button"
                 onClick={handleRunAutoTune}
-                className="bg-indigo-500/15 border border-indigo-500/40 rounded-lg p-2 text-left cursor-pointer"
+                className="bg-[#080E14] border border-indigo-500/40 rounded-lg p-2 text-left cursor-pointer hover:border-indigo-400"
               >
                 <div className="text-[9px] text-indigo-300 flex items-center gap-1 font-bold">
                   <Sparkles className="w-2.5 h-2.5" />
                   <span>Auto-Tune</span>
                 </div>
-                <div className="font-bold text-white mt-0.5">Run Check</div>
+                <div className="font-bold text-white mt-0.5">Optimize</div>
               </button>
             </div>
 
-            {/* Today's Performance Aggregate */}
             <div className="bg-[#080E14] border border-slate-800 rounded-lg p-2">
               <div className="flex items-center justify-between text-[9px] text-slate-400 mb-1.5">
                 <span className="font-bold uppercase">Today&apos;s Signals Summary</span>
@@ -877,11 +648,11 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                   <div className="font-bold text-sky-300">{todayGlobalSummary.epHit}</div>
                 </div>
                 <div>
-                  <div className="text-[8px] text-emerald-400">TP1</div>
+                  <div className="text-[8px] text-emerald-400">TP10</div>
                   <div className="font-bold text-emerald-300">{todayGlobalSummary.tp1Hit}</div>
                 </div>
                 <div>
-                  <div className="text-[8px] text-rose-400">SL</div>
+                  <div className="text-[8px] text-rose-400">SL5</div>
                   <div className="font-bold text-rose-300">{todayGlobalSummary.slHit}</div>
                 </div>
                 <div>
@@ -900,32 +671,175 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         )}
       </div>
 
-      {/* Search Bar (Matches Mockup) */}
-      <div className="relative mb-3">
+      {/* Dual Asymmetric Sequence Overview Cards (LONG vs SHORT) */}
+      <div className="grid grid-cols-2 gap-2.5 mb-3.5">
+        {/* LONG SEQUENCE Summary Card */}
+        <button
+          type="button"
+          onClick={() => setPrimaryTab(primaryTab === 'LONG' ? 'All' : 'LONG')}
+          className={`text-left rounded-2xl border p-3 transition-colors cursor-pointer ${
+            primaryTab === 'LONG'
+              ? 'bg-emerald-950/30 border-emerald-500/70'
+              : 'bg-[#0F1821] border-slate-800/90 hover:border-emerald-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wider uppercase text-emerald-400 flex items-center gap-1">
+              <ArrowUpRight className="w-3.5 h-3.5" />
+              LONG SEQ ({longTotalCount})
+            </span>
+            <span className="text-base font-black font-mono tabular-nums text-white">
+              {longSeqSummary.scorePct}%
+            </span>
+          </div>
+          <div
+            className={`text-[10px] font-extrabold tracking-wide mb-1 ${getSequenceActionTextColor(
+              longSeqSummary.action,
+              'LONG'
+            )}`}
+          >
+            {getSequenceActionLabel(longSeqSummary.action)}
+          </div>
+          <div className="text-[10px] font-mono tabular-nums text-slate-400">
+            <span className="text-emerald-400">{longSeqSummary.passedCount} PASS</span>
+            {' · '}
+            <span>{longSeqSummary.waitingCount} WAIT</span>
+            {longSeqSummary.blockedCount > 0 && (
+              <>
+                {' · '}
+                <span className="text-rose-400">{longSeqSummary.blockedCount} VETO</span>
+              </>
+            )}
+          </div>
+          {longSeqSummary.vetoReasons[0] ? (
+            <div className="text-[9px] text-rose-300 truncate mt-1">
+              {longSeqSummary.vetoReasons[0]}
+            </div>
+          ) : longSeqSummary.topPassingNames[0] ? (
+            <div className="text-[9px] text-slate-400 truncate mt-1">
+              Top: {longSeqSummary.topPassingNames.slice(0, 2).join(', ')}
+            </div>
+          ) : null}
+        </button>
+
+        {/* SHORT SEQUENCE Summary Card */}
+        <button
+          type="button"
+          onClick={() => setPrimaryTab(primaryTab === 'SHORT' ? 'All' : 'SHORT')}
+          className={`text-left rounded-2xl border p-3 transition-colors cursor-pointer ${
+            primaryTab === 'SHORT'
+              ? 'bg-rose-950/30 border-rose-500/70'
+              : 'bg-[#0F1821] border-slate-800/90 hover:border-rose-500/40'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <span className="text-[10px] font-extrabold tracking-wider uppercase text-rose-400 flex items-center gap-1">
+              <ArrowDownRight className="w-3.5 h-3.5" />
+              SHORT SEQ ({shortTotalCount})
+            </span>
+            <span className="text-base font-black font-mono tabular-nums text-white">
+              {shortSeqSummary.scorePct}%
+            </span>
+          </div>
+          <div
+            className={`text-[10px] font-extrabold tracking-wide mb-1 ${getSequenceActionTextColor(
+              shortSeqSummary.action,
+              'SHORT'
+            )}`}
+          >
+            {getSequenceActionLabel(shortSeqSummary.action)}
+          </div>
+          <div className="text-[10px] font-mono tabular-nums text-slate-400">
+            <span className="text-rose-400">{shortSeqSummary.passedCount} PASS</span>
+            {' · '}
+            <span>{shortSeqSummary.waitingCount} WAIT</span>
+            {shortSeqSummary.blockedCount > 0 && (
+              <>
+                {' · '}
+                <span className="text-rose-300">{shortSeqSummary.blockedCount} VETO</span>
+              </>
+            )}
+          </div>
+          {shortSeqSummary.vetoReasons[0] ? (
+            <div className="text-[9px] text-rose-300 truncate mt-1">
+              {shortSeqSummary.vetoReasons[0]}
+            </div>
+          ) : shortSeqSummary.topPassingNames[0] ? (
+            <div className="text-[9px] text-slate-400 truncate mt-1">
+              Top: {shortSeqSummary.topPassingNames.slice(0, 2).join(', ')}
+            </div>
+          ) : null}
+        </button>
+      </div>
+
+      {/* Same-Pair Mutual Exclusion Lock Status for Selected Coin */}
+      {(() => {
+        const symUpper = activeSymbol.toUpperCase();
+        const openOnCoin = syncedSignals.find((s) => s.symbol.toUpperCase() === symUpper);
+        const scannerVerdict = Array.isArray(forwardStatus?.verdicts)
+          ? forwardStatus.verdicts.find((v: any) => String(v?.symbol || '').toUpperCase() === symUpper)
+          : null;
+        const lockBadge: string | null =
+          scannerVerdict?.lockBadge ||
+          (openOnCoin ? `BLOCKED: Active ${openOnCoin.direction}` : null);
+        if (!lockBadge) return null;
+        const isConflict = lockBadge === 'CONFLICT_SKIPPED';
+        return (
+          <div
+            className={`mb-2.5 rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[10px] font-mono ${
+              isConflict
+                ? 'bg-amber-950/20 border-amber-500/35 text-amber-300'
+                : 'bg-rose-950/20 border-rose-500/35 text-rose-300'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-bold truncate">{lockBadge}</span>
+            </div>
+            <span className="text-[9px] text-slate-400 shrink-0">
+              {isConflict
+                ? `${symUpper} choppy dual-pass skipped`
+                : `Opposite side locked on ${symUpper}`}
+            </span>
+          </div>
+        );
+      })()}
+
+      {/* Search Bar */}
+      <div className="relative mb-2.5">
         <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search indicator name..."
-          className="w-full bg-[#0D151E] border border-slate-800/90 focus:border-emerald-500/50 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none transition-colors"
+          placeholder="Search indicator or step..."
+          className="w-full bg-[#0D151E] border border-slate-800/90 focus:border-slate-600 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white placeholder:text-slate-500 outline-none transition-colors"
         />
       </div>
 
-      {/* Category Filter Chips (Matches Mockup) */}
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {FILTER_CHIPS.map((chip) => {
-          const isActive = selectedChip === chip;
-          const label = chip === 'All' ? `All (${indicators.length})` : chip;
+      {/* Primary Sequence Tabs & Secondary Category Filter */}
+      <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none mb-2">
+        {PRIMARY_TABS.map((tab) => {
+          const isActive = primaryTab === tab;
+          const label =
+            tab === 'All'
+              ? `All (${indicators.length})`
+              : tab === 'LONG'
+              ? `LONG (${longTotalCount})`
+              : tab === 'SHORT'
+              ? `SHORT (${shortTotalCount})`
+              : tab;
           return (
             <button
-              key={chip}
+              key={tab}
               type="button"
-              onClick={() => setSelectedChip(chip)}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-bold cursor-pointer transition-all whitespace-nowrap ${
+              onClick={() => setPrimaryTab(tab)}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 isActive
-                  ? 'border border-emerald-400/80 bg-emerald-500/15 text-emerald-300'
-                  : 'border border-slate-800 bg-[#0F1821] text-slate-300 hover:border-slate-700 hover:text-white'
+                  ? tab === 'SHORT'
+                    ? 'bg-rose-500/20 border border-rose-400/70 text-rose-300'
+                    : 'bg-emerald-500/20 border border-emerald-400/70 text-emerald-300'
+                  : 'bg-[#0F1821] border border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
               }`}
             >
               {label}
@@ -934,117 +848,98 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         })}
       </div>
 
-      {/* Collapsible Indicator Groups & Sleek Card Rows */}
+      <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none mb-4">
+        {TAG_FILTERS.map((tag) => {
+          const isActive = tagFilter === tag;
+          return (
+            <button
+              key={tag}
+              type="button"
+              onClick={() => setTagFilter(tag)}
+              className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                isActive
+                  ? 'bg-slate-700/80 text-white'
+                  : 'bg-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {tag === 'All' ? 'All Categories' : tag}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Asymmetric Directional Sequences */}
       <div className="space-y-4">
         {UI_GROUPS.map((group) => {
-          const groupItems = filteredIndicators.filter((i) => i.uiGroup === group);
+          const isLongGroup = group === 'LONG SEQUENCE';
+          const groupItems = filteredIndicators
+            .filter((i) => i.uiGroup === group)
+            .sort((a, b) => a.seqOrder - b.seqOrder);
+
           if (groupItems.length === 0) return null;
+
           const activeInGroup = groupItems.filter((i) => {
             const pausedByRegime = regimeAutoPauseEnabled && isSidewaysRegime && i.category === 'Trend';
             return i.enabled && !pausedByRegime;
           }).length;
           const isCollapsed = Boolean(collapsedGroups[group]);
-
-          const isSuperTen = group === 'SUPER TEN';
-          const master = superTen?.master;
-          const risk = superTen?.risk;
-          const masterLabel = master?.status_label || 'NEUTRAL';
-          const masterScore = master ? master.score_pct : 0;
-          const agreeCount = master
-            ? Math.max(master.agree_long, master.agree_short)
-            : 0;
-          const masterBadgeClass =
-            masterLabel === 'LONG'
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-              : masterLabel === 'SHORT'
-              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-              : masterLabel === 'VETOED'
-              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-              : 'bg-slate-700/40 text-slate-300 border-slate-600/50';
+          const seqSummary = isLongGroup ? longSeqSummary : shortSeqSummary;
 
           return (
             <section key={group}>
-              {isSuperTen ? (
-                <div className="rounded-2xl border border-emerald-500/45 bg-gradient-to-r from-emerald-500/12 via-cyan-500/10 to-[#0F1821] p-2.5 mb-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
-                      }
-                      className="flex items-center gap-1.5 text-left min-w-0 flex-1 cursor-pointer"
-                    >
-                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-emerald-500/20 border border-emerald-400/40 shrink-0">
-                        <Zap className="w-3 h-3 text-emerald-300" />
-                      </span>
-                      <span className="text-[11px] font-extrabold tracking-wider uppercase text-emerald-200 truncate">
-                        CORE INDICATORS ({activeInGroup}/{groupItems.length} ON)
-                      </span>
-                      {isCollapsed ? (
-                        <ChevronDown className="w-4 h-4 text-emerald-300/80 shrink-0" />
-                      ) : (
-                        <ChevronUp className="w-4 h-4 text-emerald-300/80 shrink-0" />
-                      )}
-                    </button>
-                  </div>
-
-                  {/* Live Master Confluence Score & Dynamic Risk Preview */}
-                  <div className="mt-2 pt-2 border-t border-emerald-500/20 flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border ${masterBadgeClass}`}
-                      >
-                        {master
-                          ? masterLabel === 'VETOED'
-                            ? `VETOED (${masterScore >= 0 ? '+' : ''}${masterScore.toFixed(0)}%)`
-                            : `${masterScore >= 0 ? '+' : ''}${masterScore.toFixed(0)}% ${masterLabel}`
-                          : 'LOADING...'}
-                      </span>
-                      {master && (
-                        <span className="text-[10px] text-slate-300 font-semibold">
-                          {agreeCount}/{master.directional_total} agree
-                        </span>
-                      )}
-                      {master?.veto_reasons && master.veto_reasons.length > 0 && (
-                        <span className="text-[9px] text-amber-300 font-mono truncate max-w-[130px]">
-                          {master.veto_reasons[0]}
-                        </span>
-                      )}
-                    </div>
-
-                    {risk && risk.sl_price > 0 && (
-                      <div className="flex items-center gap-2 text-[9px] font-mono text-slate-300">
-                        <span className="text-rose-300">
-                          SL {formatDynamicPrice(risk.sl_price)}
-                        </span>
-                        <span className="text-emerald-300">
-                          TP (+10% Net) {formatDynamicPrice(risk.tp1_price)}
-                        </span>
-                      </div>
+              <div
+                className={`rounded-2xl border p-3 mb-2.5 ${
+                  isLongGroup
+                    ? 'border-emerald-500/35 bg-emerald-950/15'
+                    : 'border-rose-500/35 bg-rose-950/15'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+                    }
+                    className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
+                  >
+                    {isLongGroup ? (
+                      <ArrowUpRight className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <ArrowDownRight className="w-4 h-4 text-rose-400 shrink-0" />
                     )}
-                  </div>
+                    <div className="min-w-0">
+                      <div
+                        className={`text-xs font-extrabold tracking-wider uppercase truncate ${
+                          isLongGroup ? 'text-emerald-300' : 'text-rose-300'
+                        }`}
+                      >
+                        {group} · {groupItems.length} Steps
+                      </div>
+                      <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                        {activeInGroup}/{groupItems.length} ON · {seqSummary.scorePct}% Aligned · {seqSummary.passedCount} PASS
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
+                    }
+                    className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+                    aria-label={`Toggle ${group}`}
+                  >
+                    {isCollapsed ? (
+                      <ChevronDown className="w-4 h-4" />
+                    ) : (
+                      <ChevronUp className="w-4 h-4" />
+                    )}
+                  </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }))
-                  }
-                  className="w-full flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-slate-300 mb-2 cursor-pointer py-1"
-                >
-                  <span>
-                    {group} ({activeInGroup}/{groupItems.length} ON)
-                  </span>
-                  {isCollapsed ? (
-                    <ChevronDown className="w-4 h-4 text-slate-400" />
-                  ) : (
-                    <ChevronUp className="w-4 h-4 text-slate-400" />
-                  )}
-                </button>
-              )}
+              </div>
 
               {!isCollapsed && (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {groupItems.map((ind) => {
                     const perf = perIndicatorPerf[ind.id];
                     const reading = telemetry?.perIndicatorState[ind.id];
@@ -1052,10 +947,32 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                     const pausedByRegime =
                       regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
                     const isPaused = !ind.enabled || pausedByRegime;
-                    const liveConf = reading?.confidencePct !== null && reading?.confidencePct !== undefined
-                      ? Math.round(reading.confidencePct)
-                      : 0;
-                    const hasClosedTrades = perf?.allTimeWinRatePct !== null && perf?.allTimeWinRatePct !== undefined;
+
+                    const seqStatus = !ind.enabled
+                      ? 'PAUSED'
+                      : isUnavailable
+                      ? 'N/A'
+                      : pausedByRegime
+                      ? 'CHOP'
+                      : reading?.sequenceStatus || 'WAIT';
+
+                    const seqStatusColor =
+                      seqStatus === 'PASS'
+                        ? isLongGroup
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                        : seqStatus === 'VETO'
+                        ? 'text-rose-400'
+                        : seqStatus === 'CHOP' || seqStatus === 'N/A'
+                        ? 'text-amber-300'
+                        : 'text-slate-400';
+
+                    const liveConf =
+                      reading?.confidencePct !== null && reading?.confidencePct !== undefined
+                        ? Math.round(reading.confidencePct)
+                        : 0;
+                    const hasClosedTrades =
+                      perf?.allTimeWinRatePct !== null && perf?.allTimeWinRatePct !== undefined;
                     const ringPct = isUnavailable
                       ? 0
                       : hasClosedTrades
@@ -1065,86 +982,96 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                       perf?.todayWinRatePct !== null && perf?.todayWinRatePct !== undefined
                         ? `${perf.todayWinRatePct.toFixed(1)}% W/R`
                         : isUnavailable
-                        ? 'DATA_UNAVAILABLE'
+                        ? 'Feed Unavailable'
                         : `Conf ${liveConf}%`;
+
                     const tpCount = perf?.todayTp1Hit || 0;
                     const slCount = perf?.todaySlHit || 0;
                     const totalTriggered = perf?.allTimeTotalTrades || 0;
 
-                    const radius = 19;
+                    const radius = 17;
                     const circumference = 2 * Math.PI * radius;
-                    const offset = circumference * (1 - Math.min(100, Math.max(0, ringPct)) / 100);
-                    const ringColor = isPaused || isUnavailable
-                      ? '#64748B'
-                      : reading?.bias === 'BULLISH'
-                      ? '#10B981'
-                      : reading?.bias === 'BEARISH'
-                      ? '#F43F5E'
-                      : '#F59E0B';
+                    const offset =
+                      circumference * (1 - Math.min(100, Math.max(0, ringPct)) / 100);
+                    const ringColor =
+                      isPaused || isUnavailable
+                        ? '#64748B'
+                        : seqStatus === 'PASS'
+                        ? isLongGroup
+                          ? '#10B981'
+                          : '#F43F5E'
+                        : seqStatus === 'VETO'
+                        ? '#F43F5E'
+                        : '#F59E0B';
 
                     const cardFailures = postMortems.filter((pm) => pm.indicatorId === ind.id);
                     const isFailuresOpen = Boolean(expandedFailures[ind.id]);
+                    const stepNum = String(reading?.seqStep ?? ind.seqOrder).padStart(2, '0');
 
                     return (
                       <div
                         key={ind.id}
-                        className={`rounded-2xl border bg-[#0F1821] transition-all ${
+                        className={`rounded-xl border bg-[#0F1821] transition-colors ${
                           isPaused
                             ? 'opacity-55 border-slate-800/60'
-                            : 'border-slate-800/90 hover:border-emerald-500/45'
+                            : isLongGroup
+                            ? 'border-slate-800/90 hover:border-emerald-500/40'
+                            : 'border-slate-800/90 hover:border-rose-500/40'
                         }`}
                       >
                         <div
                           onClick={() => setSelectedDetailId(ind.id)}
                           className="flex items-center justify-between gap-2.5 px-3 py-2.5 cursor-pointer"
                         >
-                          {/* Left: Circular Confidence / Real Win-Rate Ring */}
-                          <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
-                            <svg className="w-12 h-12 -rotate-90" viewBox="0 0 48 48">
-                              <circle
-                                cx="24"
-                                cy="24"
-                                r={radius}
-                                fill="none"
-                                stroke="rgba(51,65,85,0.45)"
-                                strokeWidth="3.8"
-                              />
-                              <circle
-                                cx="24"
-                                cy="24"
-                                r={radius}
-                                fill="none"
-                                stroke={ringColor}
-                                strokeWidth="3.8"
-                                strokeLinecap="round"
-                                strokeDasharray={circumference}
-                                strokeDashoffset={offset}
-                              />
-                            </svg>
-                            <span className="absolute text-[10px] font-extrabold font-mono text-white tabular-nums">
-                              {isUnavailable ? 'N/A' : `${ringPct}%`}
+                          {/* Step Index + Circular Progress Ring */}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`text-[10px] font-mono font-bold tabular-nums w-4 text-right ${
+                                isLongGroup ? 'text-emerald-400/80' : 'text-rose-400/80'
+                              }`}
+                            >
+                              {stepNum}
                             </span>
+
+                            <div className="relative w-10 h-10 flex items-center justify-center">
+                              <svg className="w-10 h-10 -rotate-90" viewBox="0 0 42 42">
+                                <circle
+                                  cx="21"
+                                  cy="21"
+                                  r={radius}
+                                  fill="none"
+                                  stroke="rgba(51,65,85,0.45)"
+                                  strokeWidth="3.2"
+                                />
+                                <circle
+                                  cx="21"
+                                  cy="21"
+                                  r={radius}
+                                  fill="none"
+                                  stroke={ringColor}
+                                  strokeWidth="3.2"
+                                  strokeLinecap="round"
+                                  strokeDasharray={circumference}
+                                  strokeDashoffset={offset}
+                                />
+                              </svg>
+                              <span className="absolute text-[9px] font-extrabold font-mono text-white tabular-nums">
+                                {isUnavailable ? 'N/A' : `${ringPct}%`}
+                              </span>
+                            </div>
                           </div>
 
-                          {/* Middle: Indicator Name + Live Real Reading / Dynamic Weight */}
+                          {/* Indicator Name + Plain Verdict + Live Reading */}
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="text-[13px] font-extrabold text-white truncate">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <h3 className="text-[12.5px] font-extrabold text-white truncate">
                                 {ind.title}
                               </h3>
-                              {!ind.enabled ? (
-                                <span className="text-[9px] font-black text-slate-300 bg-slate-700/80 px-1.5 py-0.2 rounded uppercase shrink-0">
-                                  PAUSED
-                                </span>
-                              ) : isUnavailable ? (
-                                <span className="text-[8px] font-black text-amber-300 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.2 rounded uppercase shrink-0">
-                                  DATA_UNAVAILABLE
-                                </span>
-                              ) : pausedByRegime ? (
-                                <span className="text-[9px] font-black text-amber-300 bg-amber-500/15 px-1.5 py-0.2 rounded uppercase shrink-0">
-                                  CHOP
-                                </span>
-                              ) : null}
+                              <span
+                                className={`text-[10px] font-mono font-black tracking-wide shrink-0 ${seqStatusColor}`}
+                              >
+                                {seqStatus}
+                              </span>
                             </div>
 
                             <div className="text-[10px] text-slate-400 truncate mt-0.5">
@@ -1152,13 +1079,17 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             </div>
 
                             <div className="text-[10px] text-slate-400 font-mono tabular-nums truncate mt-0.5">
-                              {todayDisplay} · DynWt {(reading?.dynamicWeight ?? (ind.id === 'ml_obi_dom' ? 1.0 : 0.5)).toFixed(2)} · {tpCount} TP / {slCount} SL ({totalTriggered})
+                              {todayDisplay} · DynWt {(reading?.dynamicWeight ?? 0.5).toFixed(2)} · {tpCount} TP / {slCount} SL ({totalTriggered})
                             </div>
                           </div>
 
-                          {/* Right: Mini Dual-Line Sparkline + Master Toggle Switch */}
+                          {/* Mini Sparkline + Toggle Switch */}
                           <div className="flex items-center gap-2 shrink-0">
-                            <MiniSparkline sparkline={reading?.sparkline} paused={isPaused || isUnavailable} />
+                            <MiniSparkline
+                              sparkline={reading?.sparkline}
+                              paused={isPaused || isUnavailable}
+                              sequenceSide={ind.sequenceSide}
+                            />
 
                             <button
                               type="button"
@@ -1169,14 +1100,16 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                                 e.stopPropagation();
                                 handleToggleIndicator(ind.id);
                               }}
-                              className={`w-11 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer shrink-0 ${
+                              className={`w-10 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer shrink-0 ${
                                 ind.enabled
-                                  ? 'bg-emerald-400 shadow-sm shadow-emerald-400/40'
+                                  ? isLongGroup
+                                    ? 'bg-emerald-400'
+                                    : 'bg-rose-500'
                                   : 'bg-slate-700'
                               }`}
                             >
                               <div
-                                className={`w-5 h-5 rounded-full bg-white transition-transform shadow ${
+                                className={`w-4 h-4 rounded-full bg-white transition-transform shadow ${
                                   ind.enabled ? 'translate-x-5' : 'translate-x-0'
                                 }`}
                               />
@@ -1184,7 +1117,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                           </div>
                         </div>
 
-                        {/* Subtle Footer Action Row for Collapsible Failure Analysis & AI Tuning Note */}
                         {(cardFailures.length > 0 || ind.autoTunedStatus === 'TIGHTENED') && (
                           <div className="px-3 pb-2 pt-1 border-t border-slate-800/60 flex items-center justify-between text-[10px]">
                             <button
@@ -1199,7 +1131,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                               className="flex items-center gap-1 text-rose-300/90 hover:text-rose-200 font-semibold cursor-pointer"
                             >
                               <AlertTriangle className="w-3 h-3" />
-                              <span>Failed Signals &amp; Root Cause ({cardFailures.length})</span>
+                              <span>Post-Mortem ({cardFailures.length})</span>
                               {isFailuresOpen ? (
                                 <ChevronUp className="w-3 h-3" />
                               ) : (
@@ -1208,7 +1140,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                             </button>
 
                             <span className="text-slate-400 flex items-center gap-1 font-mono">
-                              <Sliders className="w-3 h-3 text-emerald-400" />
+                              <Sliders className="w-3 h-3 text-slate-400" />
                               {ind.voteMultiplier}x
                             </span>
                           </div>
@@ -1257,7 +1189,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
 
         {filteredIndicators.length === 0 && (
           <div className="bg-[#0F1821] border border-slate-800 rounded-2xl p-6 text-center text-xs text-slate-400">
-            No indicators match &ldquo;{searchQuery || selectedChip}&rdquo;.
+            No indicators match &ldquo;{searchQuery || primaryTab}&rdquo;.
           </div>
         )}
       </div>

@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Sliders,
   ShieldCheck,
+  ShieldAlert,
   Clock,
   AlertTriangle,
   TrendingUp,
@@ -40,6 +41,7 @@ interface CoinScanVerdict {
   passed: boolean;
   cooldownRemainingMs: number;
   statusLabel: string;
+  lockBadge?: string | null;
   blockReasons: string[];
   missingCriteria?: string[];
   evaluatedAt: number;
@@ -78,6 +80,8 @@ interface ScanFunnelDiagnostics {
   rejectedCooldown: number;
   rejectedMaxActiveCap: number;
   rejectedRrCooldownCap: number;
+  rejectedConflictSkipped?: number;
+  rejectedMutexLock?: number;
   passedCandidates: number;
   totalSignalsEmitted: number;
   cumulativeSignalsEmitted: number;
@@ -792,8 +796,16 @@ export const ForwardTestDashboard: React.FC = () => {
               {(diagnostics?.rejectedRr ?? 0) + (diagnostics?.rejectedCooldown ?? 0)}
             </span>
           </div>
-          <div className="bg-[#0B0E14] border border-emerald-500/30 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-            <span className="text-emerald-400 font-bold">Emitted</span>
+          <div className="bg-[#0B0E14] border border-amber-500/25 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-amber-300/90">Conflict Skip</span>
+            <span className="text-amber-300 font-bold">{diagnostics?.rejectedConflictSkipped ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-rose-500/25 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+            <span className="text-rose-300/90">Mutex Lock</span>
+            <span className="text-rose-300 font-bold">{diagnostics?.rejectedMutexLock ?? 0}</span>
+          </div>
+          <div className="bg-[#0B0E14] border border-emerald-500/30 rounded-lg px-2.5 py-1.5 flex items-center justify-between col-span-3">
+            <span className="text-emerald-400 font-bold">Emitted Signals (Telegram + Supabase)</span>
             <span className="text-emerald-400 font-extrabold">
               {diagnostics?.totalSignalsEmitted ?? 0}
               {(diagnostics?.passedCandidates ?? 0) > (diagnostics?.totalSignalsEmitted ?? 0)
@@ -1186,11 +1198,26 @@ export const ForwardTestDashboard: React.FC = () => {
             verdicts.slice(0, 30).map((v) => {
               const isBull = v.htfBias === 'BULLISH';
               const isBear = v.htfBias === 'BEARISH';
+              const lockLabel = v.lockBadge || (
+                v.statusLabel.startsWith('BLOCKED:') ||
+                v.statusLabel.startsWith('LOCKED:') ||
+                v.statusLabel === 'CONFLICT_SKIPPED'
+                  ? v.statusLabel
+                  : null
+              );
+              const isConflictSkip = lockLabel === 'CONFLICT_SKIPPED';
+              const isMutexLock = Boolean(lockLabel && !isConflictSkip);
               return (
                 <div
                   key={v.symbol}
                   className={`bg-[#0B0E14] border rounded-xl p-3 space-y-1.5 ${
-                    v.passed ? 'border-emerald-500/45' : 'border-slate-800/90'
+                    v.passed
+                      ? 'border-emerald-500/45'
+                      : isConflictSkip
+                      ? 'border-amber-500/45'
+                      : isMutexLock
+                      ? 'border-rose-500/40'
+                      : 'border-slate-800/90'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1222,13 +1249,17 @@ export const ForwardTestDashboard: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-400">
-                    <span>
+                    <span className="truncate">
                       ADX {v.adx14.toFixed(1)} · RSI {v.rsi14.toFixed(0)} · Vol {v.volumeRatio.toFixed(2)}x · RR 1:{v.rrRatio.toFixed(2)}
                     </span>
                     <span
                       className={`shrink-0 font-bold flex items-center gap-1 ${
                         v.passed
                           ? 'text-emerald-400'
+                          : isConflictSkip
+                          ? 'text-amber-300'
+                          : isMutexLock
+                          ? 'text-rose-400'
                           : v.cooldownRemainingMs > 0
                           ? 'text-amber-300'
                           : v.adx14 < minAdxCfg
@@ -1238,6 +1269,8 @@ export const ForwardTestDashboard: React.FC = () => {
                     >
                       {v.passed ? (
                         <CheckCircle2 className="w-3 h-3" />
+                      ) : lockLabel ? (
+                        <ShieldAlert className="w-3 h-3" />
                       ) : v.cooldownRemainingMs > 0 ? (
                         <Clock className="w-3 h-3" />
                       ) : v.adx14 < minAdxCfg ? (
@@ -1249,7 +1282,7 @@ export const ForwardTestDashboard: React.FC = () => {
                       ) : (
                         <ShieldCheck className="w-3 h-3" />
                       )}
-                      <span>{v.statusLabel}</span>
+                      <span>{lockLabel || v.statusLabel}</span>
                     </span>
                   </div>
                 </div>

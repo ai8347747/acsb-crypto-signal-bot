@@ -21,13 +21,8 @@ export type IndicatorId = QuantIndicator65Id;
 
 export type IndicatorCategory = 'Structure' | 'Momentum' | 'Trend' | 'Volume' | 'Volatility';
 export type IndicatorFilterTag = 'Trend' | 'Oscillators' | 'Orderflow' | 'SMC' | 'Quant ML';
-export type IndicatorUiGroup =
-  | 'SUPER TEN'
-  | 'TREND & MOVING AVERAGES'
-  | 'OSCILLATORS & VOLATILITY'
-  | 'VOLUME, VPVR & ORDERFLOW'
-  | 'SMC, PRICE ACTION & SESSION'
-  | 'QUANTITATIVE & STATISTICAL ML';
+export type IndicatorUiGroup = 'LONG SEQUENCE' | 'SHORT SEQUENCE';
+export type IndicatorSequenceSide = 'LONG' | 'SHORT';
 
 export const SUPER_TEN_IDS: IndicatorId[] = [
   'tr_supertrend',
@@ -68,6 +63,8 @@ export interface IndicatorConfig {
   category: IndicatorCategory;
   filterTag: IndicatorFilterTag;
   uiGroup: IndicatorUiGroup;
+  sequenceSide: IndicatorSequenceSide;
+  seqOrder: number;
   clusterName: QuantClusterName;
   description: string;
   enabled: boolean;
@@ -219,6 +216,9 @@ export interface SuperTenPayload {
 
 export interface PerIndicatorReadingState {
   bias: QuantSignalDirection;
+  sequenceSide?: IndicatorSequenceSide;
+  seqStep?: number;
+  sequenceStatus?: 'PASS' | 'WAIT' | 'VETO' | 'UNAVAILABLE';
   status: 'ACTIVE' | 'DATA_UNAVAILABLE';
   score: number | null;
   rawValue: number | null;
@@ -297,7 +297,7 @@ export interface PersistedIndicatorEngineState {
   updatedAt: number;
 }
 
-const STORAGE_KEY = 'acsb_indicator_engine_v5';
+const STORAGE_KEY = 'acsb_indicator_engine_v6';
 const FIRESTORE_COLLECTION = 'acsb_indicator_engine';
 
 function makeIndCfg(opts: {
@@ -307,15 +307,19 @@ function makeIndCfg(opts: {
   subtitle: string;
   category: IndicatorCategory;
   filterTag: IndicatorFilterTag;
-  uiGroup: IndicatorUiGroup;
+  sequenceSide: IndicatorSequenceSide;
+  seqOrder: number;
   clusterName: QuantClusterName;
   description: string;
   weight?: number;
   voteMultiplier?: number;
   lengthPeriod?: number;
+  rsiLow?: number;
+  rsiHigh?: number;
   note?: string;
 }): IndicatorConfig {
   const w = opts.weight ?? 8;
+  const uiGroup: IndicatorUiGroup = opts.sequenceSide === 'LONG' ? 'LONG SEQUENCE' : 'SHORT SEQUENCE';
   return {
     id: opts.id,
     title: opts.title,
@@ -323,7 +327,9 @@ function makeIndCfg(opts: {
     subtitle: opts.subtitle,
     category: opts.category,
     filterTag: opts.filterTag,
-    uiGroup: opts.uiGroup,
+    uiGroup,
+    sequenceSide: opts.sequenceSide,
+    seqOrder: opts.seqOrder,
     clusterName: opts.clusterName,
     description: opts.description,
     enabled: true,
@@ -333,11 +339,11 @@ function makeIndCfg(opts: {
     params: {
       lengthPeriod: opts.lengthPeriod ?? 14,
       smoothing: 5,
-      rsiLow: 43,
-      rsiHigh: 65,
-      minVolumeMultiplier: 1.5,
+      rsiLow: opts.rsiLow ?? (opts.sequenceSide === 'LONG' ? 43 : 38),
+      rsiHigh: opts.rsiHigh ?? (opts.sequenceSide === 'LONG' ? 62 : 55),
+      minVolumeMultiplier: 1.1,
       require4HTrend: true,
-      emaFast: 8,
+      emaFast: 9,
       emaSlow: 21,
       bbSqueezeThresholdPct: 3.0
     },
@@ -346,901 +352,844 @@ function makeIndCfg(opts: {
     baselineLosses: 0,
     consecutiveLosses: 0,
     autoTunedStatus: 'OPTIMAL',
-    lastTunedNote: opts.note || 'Real-time Z-score & dynamic regime weighting active'
+    lastTunedNote: opts.note || `${opts.sequenceSide} Sequence Step #${String(opts.seqOrder).padStart(2, '0')} active`
   };
 }
 
 export const DEFAULT_INDICATORS: IndicatorConfig[] = [
   // =========================================================================
-  // 1. TREND & MOVING AVERAGES (12)
+  // 1. DEDICATED LONG SEQUENCE (24 ordered indicators, #01..#24)
+  // Searches and confirms institutional LONG breakouts & pullbacks ONLY
   // =========================================================================
   makeIndCfg({
+    id: 'smc_mtf_align',
+    title: 'MTF 1H & 4H Bullish Lock',
+    shortName: 'MTF Bull Lock',
+    subtitle: '1H/4H EMA & 1H EMA200 Macro Gate',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'LONG',
+    seqOrder: 1,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Verifies 1H bullish EMA alignment, close above 1H EMA200, and non-bearish 4H macro regime before scanning LONG setups.',
+    weight: 13,
+    voteMultiplier: 5,
+    lengthPeriod: 21
+  }),
+  makeIndCfg({
+    id: 'ml_btc_dump_guard',
+    title: 'BTC Dump Guard & Tailwind',
+    shortName: 'BTC Dump Guard',
+    subtitle: 'Systemic Flush Shield for Longs',
+    category: 'Volatility',
+    filterTag: 'Quant ML',
+    sequenceSide: 'LONG',
+    seqOrder: 2,
+    clusterName: 'Quantitative & Statistical ML',
+    description: 'Blocks LONG entries during BTC 1-bar (>0.6%) or 4-bar (>1.25%) high-volume dumps while rewarding BTC bullish tailwinds.',
+    weight: 12,
+    voteMultiplier: 5,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
     id: 'tr_ema_ribbon',
-    title: 'EMA Ribbon (8/13/21/34/55/89/200)',
-    shortName: 'EMA Ribbon',
-    subtitle: '7-Horizon Trend Stack',
+    title: 'EMA Ribbon Bull Stack (9/21/50)',
+    shortName: 'EMA Bull Stack',
+    subtitle: 'Multi-Horizon Upward Stacking',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
+    sequenceSide: 'LONG',
+    seqOrder: 3,
     clusterName: 'Trend & Moving Averages',
-    description: 'Full 7-period Fibonacci EMA ribbon measuring multi-horizon alignment and ATR-normalized spread.',
+    description: 'Confirms bullish EMA alignment (8>13>21>34>55>89>200) and positive ATR-normalized ribbon expansion for LONG continuations.',
     weight: 12,
     voteMultiplier: 4,
     lengthPeriod: 21
   }),
   makeIndCfg({
-    id: 'tr_sma_stack',
-    title: 'SMA (20/50/200)',
-    shortName: 'SMA Stack',
-    subtitle: 'Institutional Benchmark Alignment',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Golden/Death cross structural stack across 20, 50, and 200 simple moving averages.',
-    weight: 9,
-    lengthPeriod: 50
-  }),
-  makeIndCfg({
-    id: 'tr_hull_ma',
-    title: 'Hull MA (14)',
-    shortName: 'Hull MA',
-    subtitle: 'Zero-Lag Weighted Slope',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Low-lag Hull moving average slope standardized against rolling ATR.',
-    weight: 9,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
     id: 'tr_supertrend',
-    title: 'Supertrend (ATR 10, 3)',
-    shortName: 'Supertrend',
-    subtitle: 'ATR Trailing Trend Filter',
+    title: 'Supertrend Bullish Filter (ATR 10, 3)',
+    shortName: 'Supertrend Bull',
+    subtitle: 'ATR Trailing Support Regime',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 4,
     clusterName: 'Trend & Moving Averages',
-    description: 'Dynamic ATR(10,3) trailing volatility stop separating bull and bear regimes.',
-    weight: 11,
+    description: 'Requires price above dynamic ATR(10,3) trailing support across 15m and 1H to qualify LONG setups.',
+    weight: 12,
     voteMultiplier: 4,
     lengthPeriod: 10
   }),
   makeIndCfg({
-    id: 'tr_ichimoku',
-    title: 'Ichimoku Cloud (9/26/52)',
-    shortName: 'Ichimoku',
-    subtitle: 'Tenkan / Kijun / Kumo & Chikou',
+    id: 'tr_hull_ma',
+    title: 'Hull MA (14) Upward Slope',
+    shortName: 'Hull MA Bull',
+    subtitle: 'Zero-Lag Turning Slope',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
+    sequenceSide: 'LONG',
+    seqOrder: 5,
     clusterName: 'Trend & Moving Averages',
-    description: 'Full 5-line Ichimoku equilibrium cloud breakout, TK cross, and lagging Chikou check.',
+    description: 'Low-lag Hull moving average rising slope standardized by ATR to catch early LONG continuation impulses.',
+    weight: 9,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
+    id: 'tr_ichimoku',
+    title: 'Ichimoku Kumo Bull Breakout',
+    shortName: 'Ichimoku Bull',
+    subtitle: 'Tenkan / Kijun & Kumo Cloud Support',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'LONG',
+    seqOrder: 6,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Tracks price above Ichimoku Kumo cloud with bullish Tenkan/Kijun cross and Chikou span clearance.',
     weight: 10,
     lengthPeriod: 26
   }),
   makeIndCfg({
-    id: 'tr_psar',
-    title: 'Parabolic SAR (0.02/0.2)',
-    shortName: 'Parabolic SAR',
-    subtitle: 'Stop & Reverse Trailing',
+    id: 'tr_linreg_slope',
+    title: 'Linear Regression Bull Drift (14)',
+    shortName: 'LinReg Drift',
+    subtitle: 'OLS Upward Price Velocity',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
+    sequenceSide: 'LONG',
+    seqOrder: 7,
     clusterName: 'Trend & Moving Averages',
-    description: 'Recursive acceleration-factor trailing stop detecting trend reversals.',
+    description: 'Ordinary least-squares 14-bar upward drift slope standardized by rolling ATR.',
     weight: 8,
     lengthPeriod: 14
   }),
   makeIndCfg({
     id: 'tr_adx',
-    title: 'ADX (14) +DI/-DI',
-    shortName: 'ADX +DI/-DI',
-    subtitle: 'Directional Impulse Strength',
+    title: 'ADX (14) +DI Sweet Spot (25-36)',
+    shortName: 'ADX +DI Sweet',
+    subtitle: 'Bullish Trend Impulse without Exhaustion',
     category: 'Trend',
     filterTag: 'Trend',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 8,
     clusterName: 'Trend & Moving Averages',
-    description: 'Wilder directional movement index quantifying trend strength and +DI/-DI dominance.',
-    weight: 9,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'tr_aroon',
-    title: 'Aroon (25) Oscillator',
-    shortName: 'Aroon (25)',
-    subtitle: 'High/Low Recency Differential',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Measures bars elapsed since 25-period high vs low to detect fresh trend starts.',
-    weight: 7,
-    lengthPeriod: 25
-  }),
-  makeIndCfg({
-    id: 'tr_vortex',
-    title: 'Vortex Indicator (14)',
-    shortName: 'Vortex (14)',
-    subtitle: 'VI+ / VI- Directional Flow',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Positive and negative vortex movement normalized by true range.',
-    weight: 7,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'tr_linreg_slope',
-    title: 'Linear Regression Slope (14)',
-    shortName: 'LinReg Slope',
-    subtitle: 'OLS Price Drift Velocity',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Ordinary least-squares 14-bar drift velocity standardized by ATR.',
-    weight: 8,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'tr_alligator',
-    title: 'Williams Alligator (13/8/5)',
-    shortName: 'Alligator',
-    subtitle: 'Jaw / Teeth / Lips Alignment',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Smoothed shifted median-price lines isolating trend awakenings vs consolidation.',
-    weight: 7,
-    lengthPeriod: 13
-  }),
-  makeIndCfg({
-    id: 'tr_chandelier_exit',
-    title: 'Chandelier Exit (ATR 22, 3.0)',
-    shortName: 'Chandelier Exit',
-    subtitle: 'Strict ATR Stop Flip Guard',
-    category: 'Trend',
-    filterTag: 'Trend',
-    uiGroup: 'TREND & MOVING AVERAGES',
-    clusterName: 'Trend & Moving Averages',
-    description: 'Strictly flips BEARISH whenever close drops below the 22-bar HighestHigh - 3.0x ATR stop.',
+    description: 'Measures bullish +DI > -DI dominance in the ADX 25–36 sweet spot while flagging overheating above 42.',
     weight: 11,
     voteMultiplier: 4,
-    lengthPeriod: 22,
-    note: 'Strictly flips BEARISH below Long Stop'
+    lengthPeriod: 14
   }),
-
-  // =========================================================================
-  // 2. OSCILLATORS & VOLATILITY (14)
-  // =========================================================================
   makeIndCfg({
-    id: 'osc_rsi_14',
-    title: 'RSI (14)',
-    shortName: 'RSI (14)',
-    subtitle: 'Wilder Relative Strength',
+    id: 'long_adx_exhaustion_guard',
+    title: 'ADX Peak Exhaustion & Anti-Chase Guard',
+    shortName: 'ADX Anti-Chase',
+    subtitle: 'Prevents Overextended LONG Tops',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'LONG',
+    seqOrder: 9,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Hard-vetoes overextended LONG chases when ADX(14) > 42 and price is stretched > 1.8x ATR above EMA21.',
+    weight: 12,
+    voteMultiplier: 5,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
+    id: 'osc_macd',
+    title: 'MACD (12, 26, 9) Bullish Expansion',
+    shortName: 'MACD Bull',
+    subtitle: 'Positive Expanding Histogram (81.8% WR)',
     category: 'Momentum',
     filterTag: 'Oscillators',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 10,
     clusterName: 'Oscillators & Volatility',
-    description: 'Standard Wilder 14-period RSI tracking bullish/bearish momentum balance.',
-    weight: 9,
-    lengthPeriod: 14
+    description: 'Confirms positive and expanding MACD(12,26,9) histogram momentum before approving LONG breakout entries.',
+    weight: 12,
+    voteMultiplier: 5,
+    lengthPeriod: 12
+  }),
+  makeIndCfg({
+    id: 'osc_rsi_14',
+    title: 'RSI (14) Long Sweet Spot (43-62)',
+    shortName: 'RSI Long Zone',
+    subtitle: '84.6% WR Non-Overbought Zone',
+    category: 'Momentum',
+    filterTag: 'Oscillators',
+    sequenceSide: 'LONG',
+    seqOrder: 11,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Targets healthy LONG momentum inside RSI 43–62 and vetoes overbought peaks (>72).',
+    weight: 11,
+    voteMultiplier: 4,
+    lengthPeriod: 14,
+    rsiLow: 43,
+    rsiHigh: 62
   }),
   makeIndCfg({
     id: 'osc_stoch_rsi',
-    title: 'Stochastic RSI (14,3,3)',
-    shortName: 'StochRSI',
-    subtitle: '%K / %D Cycle Oscillator',
+    title: 'Stochastic RSI Bullish Hook',
+    shortName: 'StochRSI Bull',
+    subtitle: '%K > %D Momentum Turn',
     category: 'Momentum',
     filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
+    sequenceSide: 'LONG',
+    seqOrder: 12,
     clusterName: 'Oscillators & Volatility',
-    description: 'Smoothed %K and %D stochastic percentile of RSI(14) for cycle timing.',
-    weight: 7,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'osc_mfi_14',
-    title: 'Money Flow Index (MFI 14)',
-    shortName: 'MFI (14)',
-    subtitle: 'Volume-Weighted RSI',
-    category: 'Momentum',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Dollar-volume money flow pressure ratio separating weak rallies from backed moves.',
+    description: 'Smoothed StochRSI(14,3,3) bullish %K/%D crossover timing LONG pullback recoveries.',
     weight: 8,
     lengthPeriod: 14
   }),
   makeIndCfg({
     id: 'osc_cci_20',
-    title: 'CCI (20)',
-    shortName: 'CCI (20)',
-    subtitle: 'Mean-Deviation Channel',
+    title: 'CCI (20) Pullback Recovery',
+    shortName: 'CCI Pullback',
+    subtitle: 'Mean-Deviation Bull Inflection',
     category: 'Momentum',
     filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
+    sequenceSide: 'LONG',
+    seqOrder: 13,
     clusterName: 'Oscillators & Volatility',
-    description: 'Commodity Channel Index measuring cyclical excursions from typical price SMA.',
+    description: 'Captures cyclic bull recovery when CCI(20) crosses upward above equilibrium without extreme chase.',
     weight: 7,
     lengthPeriod: 20
   }),
   makeIndCfg({
-    id: 'osc_williams_r',
-    title: 'Williams %R (14)',
-    shortName: 'Williams %R',
-    subtitle: '14-Bar Range Percentile',
-    category: 'Momentum',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Measures close relative to 14-bar high/low boundaries.',
-    weight: 6,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'osc_roc_12',
-    title: 'Rate of Change (ROC 12)',
-    shortName: 'ROC (12)',
-    subtitle: '12-Bar Percentage Velocity',
-    category: 'Momentum',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Standardized 12-bar percentage momentum velocity.',
-    weight: 7,
-    lengthPeriod: 12
-  }),
-  makeIndCfg({
-    id: 'osc_ultimate',
-    title: 'Ultimate Oscillator (7/14/28)',
-    shortName: 'Ultimate Osc',
-    subtitle: 'Multi-Horizon Buying Pressure',
-    category: 'Momentum',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Weighted 7, 14, and 28-bar buying pressure vs true range composite.',
-    weight: 7,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'osc_macd',
-    title: 'MACD (12, 26, 9)',
-    shortName: 'MACD',
-    subtitle: 'Histogram Z-Score Inflection',
-    category: 'Momentum',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Classic 12/26/9 MACD histogram Z-score momentum and signal slope.',
-    weight: 9,
-    lengthPeriod: 12
-  }),
-  makeIndCfg({
     id: 'osc_ttm_squeeze',
-    title: 'TTM Squeeze (BB vs KC)',
-    shortName: 'TTM Squeeze',
-    subtitle: 'Compression & Breakout Momentum',
+    title: 'TTM Squeeze Bullish Release',
+    shortName: 'TTM Bull Release',
+    subtitle: 'Volatility Compression Upward Fire',
     category: 'Volatility',
     filterTag: 'Oscillators',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 14,
     clusterName: 'Oscillators & Volatility',
-    description: 'Detects Bollinger Bands compressed inside Keltner Channels and breakout direction.',
+    description: 'Detects Bollinger-inside-Keltner compression releasing upward with rising momentum histogram.',
     weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 20
   }),
   makeIndCfg({
     id: 'vol_atr_pct',
-    title: 'ATR% Volatility Ratio',
-    shortName: 'ATR%',
-    subtitle: 'Normalized Volatility Regime',
+    title: 'ATR% 5x Long SL Cushion (0.15-0.85%)',
+    shortName: 'ATR 5x Cushion',
+    subtitle: 'Stops 5x Micro-Wick Shakeouts',
     category: 'Volatility',
     filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
+    sequenceSide: 'LONG',
+    seqOrder: 15,
     clusterName: 'Oscillators & Volatility',
-    description: 'Rolling Z-score of ATR/Price detecting volatility expansion breakouts.',
-    weight: 7,
+    description: 'Ensures 15m ATR% sits between 0.15% and 0.85% so a -5.0% Net SL at 5x leverage is not clipped by normal noise.',
+    weight: 10,
+    voteMultiplier: 4,
     lengthPeriod: 14
   }),
   makeIndCfg({
-    id: 'vol_hist_vol',
-    title: 'Historical Volatility (20)',
-    shortName: 'Hist Vol (20)',
-    subtitle: 'Annualized Log-Return Sigma',
-    category: 'Volatility',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Annualized 20-bar realized volatility expansion/contraction tracker.',
-    weight: 7,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'vol_donchian',
-    title: 'Donchian Channels (20)',
-    shortName: 'Donchian (20)',
-    subtitle: '20-Bar Breakout Envelope',
-    category: 'Volatility',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Tracks position within rolling 20-bar high/low turtle breakout channels.',
-    weight: 8,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'vol_keltner',
-    title: 'Keltner Channels (20, 1.5)',
-    shortName: 'Keltner (20)',
-    subtitle: 'ATR Mean Deviation Envelope',
-    category: 'Volatility',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Distance from 20-EMA scaled by 1.5x ATR20 envelopes.',
-    weight: 7,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'vol_mean_rev_z',
-    title: 'Mean-Reversion Z-Score (20)',
-    shortName: 'Mean-Rev Z',
-    subtitle: 'Anti-Chase > +2.0σ Guard',
-    category: 'Volatility',
-    filterTag: 'Oscillators',
-    uiGroup: 'OSCILLATORS & VOLATILITY',
-    clusterName: 'Oscillators & Volatility',
-    description: 'Explicitly flags Z > +2.0σ on high volume as OVEREXTENDED / ANTI-CHASE.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 20,
-    note: 'Flags Z > +2.0σ on high volume as OVEREXTENDED / ANTI-CHASE'
-  }),
-
-  // =========================================================================
-  // 3. VOLUME, VPVR & ORDERFLOW (12)
-  // =========================================================================
-  makeIndCfg({
     id: 'of_vol_sma20',
-    title: 'Volume vs 20-SMA',
-    shortName: 'Vol / SMA20',
-    subtitle: 'Directional Volume Ratio',
+    title: 'Volume vs 20-SMA Bull Sweet Spot',
+    shortName: 'Vol Sweet Spot',
+    subtitle: '1.1x - 2.2x Institutional Expansion',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
+    sequenceSide: 'LONG',
+    seqOrder: 16,
     clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Compares live bar volume against 20-bar rolling average weighted by bar direction.',
-    weight: 9,
+    description: 'Requires 1.1x–2.2x 20-bar average volume on bullish closes while rejecting >2.5x blow-off tops.',
+    weight: 10,
+    voteMultiplier: 4,
     lengthPeriod: 20
   }),
   makeIndCfg({
     id: 'of_session_vwap',
-    title: 'Session VWAP & ±2σ Bands',
-    shortName: 'VWAP ±2σ',
-    subtitle: 'Volume-Weighted Fair Value',
+    title: 'Session VWAP Support & Discount',
+    shortName: 'VWAP Bull',
+    subtitle: 'Above Fair Value Without Chase',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 17,
     clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Intraday session VWAP and volume-weighted ±2σ extreme mean-reversion bands.',
+    description: 'Confirms price holding above intraday session VWAP without excessive +2σ overextension.',
     weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 24
-  }),
-  makeIndCfg({
-    id: 'of_obv',
-    title: 'On-Balance Volume (OBV)',
-    shortName: 'OBV Flow',
-    subtitle: 'Cumulative Accumulation',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Z-scored spread between OBV and its 20-period EMA baseline.',
-    weight: 8,
-    lengthPeriod: 20
   }),
   makeIndCfg({
     id: 'of_cvd',
     title: 'Cumulative Volume Delta (CVD)',
-    shortName: 'CVD Stream',
-    subtitle: 'Real Taker Buy vs Sell Delta',
+    shortName: 'CVD Buy Flow',
+    subtitle: 'Taker Buy Flow w/ CLV Fallback',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'SUPER TEN',
+    sequenceSide: 'LONG',
+    seqOrder: 18,
     clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Cumulative net taker delta from live exchange taker volume / aggTrades.',
+    description: 'Tracks aggressive net buyer CVD using live taker volume (and close-location delta fallback on Bybit pairs).',
     weight: 11,
     voteMultiplier: 4,
     lengthPeriod: 14
   }),
   makeIndCfg({
-    id: 'of_delta_slope',
-    title: 'Net Delta 5-Bar Slope',
-    shortName: 'Delta Slope',
-    subtitle: 'Orderflow Acceleration',
+    id: 'of_obv',
+    title: 'On-Balance Volume (OBV) Accumulation',
+    shortName: 'OBV Bull Flow',
+    subtitle: 'Cumulative Volume Trend Slope',
     category: 'Volume',
     filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
+    sequenceSide: 'LONG',
+    seqOrder: 19,
     clusterName: 'Volume, VPVR & Orderflow',
-    description: '5-bar derivative of smoothed net taker delta confirming sustained aggression.',
-    weight: 9,
-    lengthPeriod: 5
-  }),
-  makeIndCfg({
-    id: 'of_footprint_300',
-    title: 'Footprint 300% Stacked Imbalance',
-    shortName: 'Footprint 300%',
-    subtitle: 'Live AggTrades Bid/Ask Diagonal',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Detects >=3x diagonal bid/ask imbalance stacks in real futures AggTrades (DATA_UNAVAILABLE if stream missing).',
-    weight: 11,
-    voteMultiplier: 4,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'of_vpvr',
-    title: 'VPVR (POC / VAH / VAL)',
-    shortName: 'VPVR POC',
-    subtitle: 'Value Area High/Low Profile',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: '24-bin Volume Profile computing Point of Control and 70% Value Area boundaries.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 48
-  }),
-  makeIndCfg({
-    id: 'of_cmf_20',
-    title: 'Chaikin Money Flow (20)',
-    shortName: 'CMF (20)',
-    subtitle: 'Close-Location Money Flow',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Accumulation/distribution volume weighted by close location within bar range.',
+    description: 'Measures sustained accumulation pressure via OBV minus its 20-EMA baseline.',
     weight: 8,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'of_force_index',
-    title: 'Force Index (13)',
-    shortName: 'Force Index',
-    subtitle: 'Price Change × Volume Impulse',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: '13-bar EMA of directional price change multiplied by real bar volume.',
-    weight: 7,
-    lengthPeriod: 13
-  }),
-  makeIndCfg({
-    id: 'of_eom_14',
-    title: 'Ease of Movement (14)',
-    shortName: 'EoM (14)',
-    subtitle: 'Price Travel per Unit Volume',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Quantifies liquidity ease of price displacement relative to bar volume.',
-    weight: 7,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'of_vpin',
-    title: 'VPIN Informed Flow',
-    shortName: 'VPIN Flow',
-    subtitle: 'Orderflow Toxicity Metric',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Volume-synchronized probability of informed trading across equal-volume AggTrade buckets.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'of_vol_climax',
-    title: 'Volume Climax Detector',
-    shortName: 'Vol Climax',
-    subtitle: '2.2x Institutional Volume Surge',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    uiGroup: 'VOLUME, VPVR & ORDERFLOW',
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Flags institutional >=2.2x 20-bar volume climaxes with directional candle polarity.',
-    weight: 8,
-    lengthPeriod: 20
-  }),
-
-  // =========================================================================
-  // 4. SMC, PRICE ACTION & SESSION (12)
-  // =========================================================================
-  makeIndCfg({
-    id: 'smc_bos_choch',
-    title: 'Swing BOS & CHoCH',
-    shortName: 'BOS / CHoCH',
-    subtitle: 'Pivot Structure Breaks',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Tracks 3-bar fractal swing highs/lows for confirmed Break of Structure & CHoCH.',
-    weight: 11,
-    voteMultiplier: 4,
     lengthPeriod: 20
   }),
   makeIndCfg({
     id: 'smc_order_blocks',
-    title: 'Unmitigated Order Blocks',
-    shortName: 'Order Blocks',
-    subtitle: 'Dynamic Active OB Supply/Demand',
+    title: 'Unmitigated Demand Order Blocks',
+    shortName: 'Demand OB',
+    subtitle: 'Fresh Bullish Institutional Zones',
     category: 'Structure',
     filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
+    sequenceSide: 'LONG',
+    seqOrder: 20,
     clusterName: 'SMC, Price Action & Session',
-    description: 'Tracks displacement Order Blocks strictly verifying zero mitigation up to current/hit candle.',
-    weight: 12,
+    description: 'Locates unmitigated bullish displacement demand blocks supporting LONG retest entries.',
+    weight: 11,
     voteMultiplier: 4,
     lengthPeriod: 30
   }),
   makeIndCfg({
-    id: 'smc_fvg',
-    title: 'Unmitigated Fair Value Gaps',
-    shortName: 'FVG Zones',
-    subtitle: '3-Candle Open Price Vacuums',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SUPER TEN',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Detects 3-candle imbalance gaps remaining unfilled up to the active evaluation bar.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'smc_pivots',
-    title: 'Daily Institutional Pivots',
-    shortName: 'Daily Pivots',
-    subtitle: 'PP / S1 / R1 Equilibrium',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Standard floor-trader pivots anchored to prior 24h high, low, and close.',
-    weight: 7,
-    lengthPeriod: 24
-  }),
-  makeIndCfg({
-    id: 'smc_pdh_pdl',
-    title: 'PDH / PDL Sweep Guard',
-    shortName: 'PDH / PDL',
-    subtitle: 'Prior Day High/Low Liquidity Sweep',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Identifies liquidity stop-runs and rejections at Previous Day High / Low.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 24
-  }),
-  makeIndCfg({
-    id: 'smc_wick_sweep',
-    title: 'Wick / Body Liquidity Ratio',
-    shortName: 'Wick Sweep',
-    subtitle: 'Stop-Hunt Tail Rejection',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Quantifies lower vs upper rejection wick asymmetry relative to candle body.',
-    weight: 8,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'smc_chop_14',
-    title: 'Choppiness Index (CHOP 14)',
-    shortName: 'CHOP (14)',
-    subtitle: '61.8 Sideways Chop Gate',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Measures market fractality; gates trend entries when CHOP(14) > 61.8.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'smc_weis_wave',
-    title: 'Weis Wave Volume',
-    shortName: 'Weis Wave',
-    subtitle: 'Cumulative Swing Wave Effort',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Accumulates directional wave volume across up/down price legs to detect effort vs result.',
-    weight: 8,
-    lengthPeriod: 20
-  }),
-  makeIndCfg({
     id: 'smc_wyckoff',
-    title: 'Wyckoff Spring / UTAD',
-    shortName: 'Wyckoff',
-    subtitle: 'Range Shakeout & Upthrust',
+    title: 'Wyckoff Spring & PDL Reclaim',
+    shortName: 'Wyckoff Spring',
+    subtitle: '5-Bar False Breakdown Reclaim',
     category: 'Structure',
     filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
+    sequenceSide: 'LONG',
+    seqOrder: 21,
     clusterName: 'SMC, Price Action & Session',
-    description: 'Detects Spring false breakdowns below 35-bar range support & UTAD upthrusts above resistance.',
-    weight: 9,
+    description: 'Detects 5-bar stop-run sweeps below 35-bar range support followed by strong close reclaim.',
+    weight: 10,
+    voteMultiplier: 4,
     lengthPeriod: 35
   }),
   makeIndCfg({
-    id: 'smc_ict_killzone',
-    title: 'ICT Killzone Session (UTC)',
-    shortName: 'ICT Killzone',
-    subtitle: 'London / NY Institutional Windows',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Weights liquidity quality across London Open (07-10 UTC) and NY Open Overlap (12-16 UTC).',
-    weight: 7,
-    lengthPeriod: 24
-  }),
-  makeIndCfg({
     id: 'smc_fib_gp',
-    title: 'Fibonacci Golden Pocket (0.618-0.65)',
-    shortName: 'Fib Golden Pocket',
-    subtitle: '50-Bar OTE Retracement',
+    title: 'Fibonacci OTE Pullback (0.382-0.65)',
+    shortName: 'Fib OTE Zone',
+    subtitle: 'Optimal Bull Pullback Value',
     category: 'Structure',
     filterTag: 'SMC',
-    uiGroup: 'SMC, PRICE ACTION & SESSION',
+    sequenceSide: 'LONG',
+    seqOrder: 22,
     clusterName: 'SMC, Price Action & Session',
-    description: 'Identifies Optimal Trade Entry pullbacks inside the 0.618–0.65 Fibonacci zone.',
+    description: 'Identifies discounted pullbacks into the 0.382–0.65 Fibonacci retracement window inside bullish swings.',
     weight: 9,
     lengthPeriod: 50
   }),
   makeIndCfg({
-    id: 'smc_mtf_align',
-    title: 'MTF 1H & 4H Alignment',
-    shortName: 'MTF 1H/4H',
-    subtitle: 'Higher Timeframe Macro Lock',
-    category: 'Structure',
-    filterTag: 'SMC',
-    uiGroup: 'SUPER TEN',
-    clusterName: 'SMC, Price Action & Session',
-    description: 'Enforces 1H and 4H EMA21/50/RSI alignment (DATA_UNAVAILABLE if HTF candles missing).',
-    weight: 12,
-    voteMultiplier: 5,
-    lengthPeriod: 21
-  }),
-
-  // =========================================================================
-  // 5. QUANTITATIVE & STATISTICAL ML MODELS (15)
-  // =========================================================================
-  makeIndCfg({
     id: 'ml_lorentzian_knn',
-    title: 'Lorentzian KNN Classifier',
+    title: 'Lorentzian KNN (P-Long)',
     shortName: 'Lorentzian KNN',
-    subtitle: 'Non-Euclidean K=8 ML Neighbors',
+    subtitle: 'Non-Euclidean Historical Twin Fit',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'LONG',
+    seqOrder: 23,
     clusterName: 'Quantitative & Statistical ML',
-    description: 'Classifies directional probability using Lorentzian metric sum ln(1 + |x_i - y_i|) over feature space.',
-    weight: 12,
+    description: 'K-Nearest Neighbors classifier in Lorentzian distance space projecting positive forward return odds.',
+    weight: 11,
     voteMultiplier: 4,
     lengthPeriod: 45
   }),
   makeIndCfg({
-    id: 'ml_kalman_filter',
-    title: 'Kalman Filter Trend',
-    shortName: 'Kalman Filter',
-    subtitle: '1D State-Space Noise Reduction',
+    id: 'ml_oi_regime',
+    title: 'Open Interest Long Buildup',
+    shortName: 'OI Buildup',
+    subtitle: 'Fresh Futures Flow + L/S Crowd Check',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'LONG',
+    seqOrder: 24,
     clusterName: 'Quantitative & Statistical ML',
-    description: 'Recursive state-space Kalman filter isolating true latent price drift from microstructure noise.',
+    description: 'Combines rising Binance/Bybit Open Interest with top-trader Long/Short balance to confirm healthy long flow.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 14
+  }),
+
+  // =========================================================================
+  // 2. DEDICATED SHORT SEQUENCE (32 ordered indicators, #01..#32)
+  // Searches and confirms institutional SHORT breakdowns & distribution ONLY
+  // =========================================================================
+  makeIndCfg({
+    id: 'short_htf_bear_lock',
+    title: 'HTF 1H & 4H Bearish Macro Lock',
+    shortName: 'HTF Bear Lock',
+    subtitle: '1H Bear + Below 1H EMA200 + 4H Guard',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 1,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Enforces 1H bearish structure, close below 1H EMA200, and non-bullish 4H trend before evaluating SHORT setups.',
+    weight: 13,
+    voteMultiplier: 5,
+    lengthPeriod: 21
+  }),
+  makeIndCfg({
+    id: 'ml_btc_beta',
+    title: 'BTC Beta Headwind & Pump Veto',
+    shortName: 'BTC Pump Veto',
+    subtitle: 'High-Beta Short Tailwind / Pump Shield',
+    category: 'Volatility',
+    filterTag: 'Quant ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 2,
+    clusterName: 'Quantitative & Statistical ML',
+    description: 'Shields SHORT entries from BTC squeeze pumps while boosting high-beta downside continuation when BTC weakens.',
+    weight: 12,
+    voteMultiplier: 5,
+    lengthPeriod: 40
+  }),
+  makeIndCfg({
+    id: 'short_ema_ribbon_bear',
+    title: 'EMA Ribbon Bear Stack (9<21<50)',
+    shortName: 'EMA Bear Stack',
+    subtitle: 'Proven 75% WR Downside Structure',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'SHORT',
+    seqOrder: 3,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Requires strictly inverted EMA 9 < 21 < 50 stack with close beneath EMA21 (proven 75% forward-test WR).',
+    weight: 13,
+    voteMultiplier: 5,
+    lengthPeriod: 21
+  }),
+  makeIndCfg({
+    id: 'short_supertrend_bear',
+    title: 'Supertrend Bearish Filter (15m+1H)',
+    shortName: 'Supertrend Bear',
+    subtitle: 'Dual Trailing Resistance Lock',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'SHORT',
+    seqOrder: 4,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Enforces bearish ATR(10,3) trailing resistance overhead across 15m and 1H.',
+    weight: 12,
+    voteMultiplier: 4,
+    lengthPeriod: 10
+  }),
+  makeIndCfg({
+    id: 'tr_chandelier_exit',
+    title: 'Chandelier Exit Short Flip (ATR 22, 3.0)',
+    shortName: 'Chandelier Exit',
+    subtitle: 'ATR Stop Flip Breakdown Signal',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'SHORT',
+    seqOrder: 5,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Strictly flips BEARISH whenever close breaks below the 22-bar HighestHigh - 3.0x ATR long trailing stop.',
+    weight: 11,
+    voteMultiplier: 4,
+    lengthPeriod: 22
+  }),
+  makeIndCfg({
+    id: 'ml_kalman_filter',
+    title: 'Kalman Filter Negative Drift',
+    shortName: 'Kalman Drift',
+    subtitle: 'State-Space Bear Slope Filter',
+    category: 'Volatility',
+    filterTag: 'Quant ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 6,
+    clusterName: 'Quantitative & Statistical ML',
+    description: '1D Kalman filter removing microstructure noise to reveal downward latent price drift.',
     weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 20
   }),
   makeIndCfg({
     id: 'ml_hmm_regime',
-    title: 'Hidden Markov Model (3-State HMM)',
+    title: '3-State Gaussian HMM Bear Regime',
     shortName: '3-State HMM',
-    subtitle: 'Bull / Chop / Bear Posterior',
+    subtitle: 'Posterior Bear Probability Engine',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 7,
     clusterName: 'Quantitative & Statistical ML',
-    description: '3-state Gaussian emission regime model computing posterior Bull/Sideways/Bear probabilities.',
+    description: 'Sharpened 3-state Gaussian Hidden Markov model computing posterior Bear/Chop/Bull regime likelihoods.',
     weight: 11,
     voteMultiplier: 4,
     lengthPeriod: 50
   }),
   makeIndCfg({
     id: 'ml_hurst_exponent',
-    title: 'Hurst Exponent (R/S)',
+    title: 'Hurst Exponent Persistence (R/S)',
     shortName: 'Hurst (R/S)',
-    subtitle: 'Trend vs Mean-Reversion Memory',
+    subtitle: 'Separates Clean Down-Trends from Chop',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 8,
     clusterName: 'Quantitative & Statistical ML',
-    description: 'Rescaled Range analysis: H > 0.55 persistent trend, H < 0.45 mean-reverting, 0.45-0.55 random walk.',
-    weight: 11,
+    description: 'Rescaled Range analysis confirming H > 0.52 directional trend persistence before shorting breakdowns.',
+    weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 100
   }),
   makeIndCfg({
-    id: 'ml_fractal_dim',
-    title: 'Fractal Dimension (FD)',
-    shortName: 'Fractal Dim',
-    subtitle: '2 - H Path Smoothness',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Estimates trajectory roughness (FD = 2 - H); FD < 1.45 flags clean trend efficiency.',
-    weight: 8,
-    lengthPeriod: 100
-  }),
-  makeIndCfg({
-    id: 'ml_spectral_fft',
-    title: 'Spectral Cycle (FFT)',
-    shortName: 'FFT Cycle',
-    subtitle: 'Dominant Frequency Phase',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Discrete Fourier Transform on detrended closes extracting dominant cycle period and phase projection.',
-    weight: 8,
-    lengthPeriod: 64
-  }),
-  makeIndCfg({
     id: 'ml_wavelet_mom',
-    title: 'Haar Wavelet Momentum',
+    title: 'Haar Wavelet Downside Momentum',
     shortName: 'Haar Wavelet',
-    subtitle: 'DWT Signal-to-Noise Momentum',
+    subtitle: 'Denoised DWT Sell Acceleration',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 9,
     clusterName: 'Quantitative & Statistical ML',
-    description: '1-level Haar Discrete Wavelet Transform separating approximation trend from high-freq detail noise.',
+    description: '1-level Haar Discrete Wavelet approximation isolating clean multi-bar downside impulse.',
     weight: 8,
     lengthPeriod: 32
   }),
   makeIndCfg({
-    id: 'ml_btc_beta',
-    title: 'Cross-Asset Beta vs BTC',
-    shortName: 'BTC Beta',
-    subtitle: 'Covariance Sensitivity Ratio',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Rolling return covariance / variance beta against live BTCUSDT benchmark candles.',
-    weight: 8,
-    lengthPeriod: 40
-  }),
-  makeIndCfg({
-    id: 'ml_btc_dump_guard',
-    title: 'BTC Dump Guard Veto',
-    shortName: 'BTC Guard',
-    subtitle: 'Systemic Flush Circuit Breaker',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'SUPER TEN',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Activates altcoin BUY veto on sharp BTC 1-bar (>1.5%) or 4-bar (>2.2%) downward shocks.',
+    id: 'short_adx_bear_impulse',
+    title: 'ADX Bearish Impulse & Capitulation Guard',
+    shortName: 'ADX Bear Guard',
+    subtitle: 'ADX >= 25 (-DI > +DI) & Exhaustion Veto',
+    category: 'Trend',
+    filterTag: 'Trend',
+    sequenceSide: 'SHORT',
+    seqOrder: 10,
+    clusterName: 'Trend & Moving Averages',
+    description: 'Requires ADX >= 25 rising with -DI > +DI while blocking late capitulation shorts (ADX > 44 & >2.2 ATR below EMA21).',
     weight: 12,
     voteMultiplier: 5,
     lengthPeriod: 14
   }),
   makeIndCfg({
-    id: 'ml_spot_perp_basis',
-    title: 'Spot-Perp Basis Spread',
-    shortName: 'Basis Spread',
-    subtitle: 'Contango vs Backwardation Caution',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Computes (Perp - Spot)/Spot %; flags Basis < -0.05% as Backwardation Caution.',
-    weight: 9,
+    id: 'osc_macd_bear',
+    title: 'MACD Bearish Expansion (100% WR Edge)',
+    shortName: 'MACD Bear',
+    subtitle: 'Negative Expanding Histogram (7W/0L)',
+    category: 'Momentum',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 11,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Enforces negative and expanding MACD(12,26,9) histogram momentum validated at 7W/0L (100% WR) on SHORT signals.',
+    weight: 13,
+    voteMultiplier: 5,
+    lengthPeriod: 12
+  }),
+  makeIndCfg({
+    id: 'short_rsi_zone',
+    title: 'RSI Short Sweet Spot (36-56)',
+    shortName: 'RSI Short Zone',
+    subtitle: 'Rejects Oversold Bounce Traps (<34)',
+    category: 'Momentum',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 12,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Keeps SHORT entries strictly inside RSI 36–56 and vetoes oversold capitulation (<34) or bullish surges (>60).',
+    weight: 11,
+    voteMultiplier: 4,
+    lengthPeriod: 14,
+    rsiLow: 36,
+    rsiHigh: 56
+  }),
+  makeIndCfg({
+    id: 'osc_mfi_14',
+    title: 'Money Flow Index (MFI 14) Distribution',
+    shortName: 'MFI Bear Flow',
+    subtitle: 'Dollar-Volume Outflow Pressure',
+    category: 'Momentum',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 13,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Volume-weighted RSI confirming capital outflow and buyer exhaustion below 48.',
+    weight: 8,
     lengthPeriod: 14
   }),
   makeIndCfg({
-    id: 'ml_funding_skew',
-    title: 'Funding Rate Z & Skew',
-    shortName: 'Funding Z',
-    subtitle: '30-Interval Crowd Positioning',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Standardizes 30-interval perpetual funding rates and skewness to veto crowded retail traps.',
-    weight: 9,
-    lengthPeriod: 30
+    id: 'osc_roc_12',
+    title: 'Rate of Change (ROC 12) Down Velocity',
+    shortName: 'ROC (12) Bear',
+    subtitle: '12-Bar Negative Return Impulse',
+    category: 'Momentum',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 14,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Standardized 12-bar negative return rate confirming accelerating sell-side displacement.',
+    weight: 7,
+    lengthPeriod: 12
   }),
   makeIndCfg({
-    id: 'ml_oi_regime',
-    title: 'Open Interest Regime',
-    shortName: 'OI Regime',
-    subtitle: 'Buildup vs Short-Squeeze Matrix',
+    id: 'vol_donchian',
+    title: 'Donchian Channels Breakdown (20)',
+    shortName: 'Donchian Bear',
+    subtitle: 'Lower Channel Structural Compression',
     category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Classifies Price vs Open Interest delta into Long Buildup, Short Buildup, or Short-Squeeze trap.',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 15,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Tracks breakdown acceptance near lower 20-bar Donchian boundaries.',
+    weight: 8,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'vol_keltner',
+    title: 'Keltner Channels Breakdown (20, 1.5)',
+    shortName: 'Keltner Bear',
+    subtitle: 'ATR Mean Deviation Lower Band',
+    category: 'Volatility',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 16,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Measures sustained trade beneath 20-EMA scaled by 1.5x ATR20 Keltner lower envelope.',
+    weight: 7,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'vol_mean_rev_z',
+    title: 'Mean-Reversion Z-Score (20) Parabolic Top',
+    shortName: 'Mean-Rev Z',
+    subtitle: 'Overextended Top / Short Entry Guard',
+    category: 'Volatility',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 17,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Detects Z > +2.0σ parabolic overextension tops while blocking panic bottom shorts below -2.2σ.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'short_atr_cushion',
+    title: 'Short ATR% 5x SL Cushion (0.15-0.85%)',
+    shortName: 'Short ATR Guard',
+    subtitle: 'Protects -5.0% Net SL on 5x Leverage',
+    category: 'Volatility',
+    filterTag: 'Oscillators',
+    sequenceSide: 'SHORT',
+    seqOrder: 18,
+    clusterName: 'Oscillators & Volatility',
+    description: 'Blocks dead (<0.15%) or wild (>0.85%) volatility pairs to protect 5x SHORT positions from whip SL sweeps.',
     weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 14
   }),
   makeIndCfg({
-    id: 'ml_obi_dom',
-    title: 'Orderbook Imbalance (OBI)',
-    shortName: 'OBI Top-20',
-    subtitle: 'Distance-Weighted L2 • Spoof Guard • OFI',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'SUPER TEN',
-    clusterName: 'Quantitative & Statistical ML',
-    description:
-      'Dual-layer Node.js + Python AccurateOBIEngine: top-20 spoofing wall detector (>40% / 5s), spread guard (>0.05%), exp(-0.15·i) weighted OBI, EMA(5) smoothing, Z-Score (20w, 1.5x threshold), OFI, micro-price, 3-tick persistence, BTC/basis veto, and dynamic weight scaling.',
-    weight: 10,
-    voteMultiplier: 1,
-    lengthPeriod: 20,
-    note: 'Defaults: Z-Score 1.5x · EMA 5 · DynWt 1.0x until ≥5 live outcomes'
-  }),
-  makeIndCfg({
-    id: 'ml_hawkes_intensity',
-    title: 'Hawkes Process Intensity λ(t)',
-    shortName: 'Hawkes λ(t)',
-    subtitle: 'Self-Exciting Trade Clustering',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Exponential-decay self-exciting Hawkes intensity computed from real AggTrade inter-arrival times.',
+    id: 'of_vol_climax',
+    title: 'Distribution Volume Climax',
+    shortName: 'Vol Climax Bear',
+    subtitle: 'High-Volume Downside Surge Filter',
+    category: 'Volume',
+    filterTag: 'Orderflow',
+    sequenceSide: 'SHORT',
+    seqOrder: 19,
+    clusterName: 'Volume, VPVR & Orderflow',
+    description: 'Confirms institutional sell volume expansion while avoiding extreme >2.5x capitulation bottom spikes.',
     weight: 9,
     lengthPeriod: 20
   }),
   makeIndCfg({
-    id: 'ml_hybrid_weighting',
-    title: 'Dynamic Hybrid Weighting',
-    shortName: 'Hybrid Weight',
-    subtitle: '0.6*Hist_WR + 0.4*Regime_Fit',
+    id: 'of_delta_slope',
+    title: 'Net Delta 5-Bar Slope (Negative Flow)',
+    shortName: 'Delta Slope Bear',
+    subtitle: 'Orderflow Sell Acceleration',
+    category: 'Volume',
+    filterTag: 'Orderflow',
+    sequenceSide: 'SHORT',
+    seqOrder: 20,
+    clusterName: 'Volume, VPVR & Orderflow',
+    description: '5-bar derivative of smoothed net taker delta (with CLV fallback) tracking sustained sell-side aggression.',
+    weight: 10,
+    lengthPeriod: 5
+  }),
+  makeIndCfg({
+    id: 'of_cmf_20',
+    title: 'Chaikin Money Flow (CMF 20) Distribution',
+    shortName: 'CMF (20) Bear',
+    subtitle: 'Close-Location Supply Pressure',
+    category: 'Volume',
+    filterTag: 'Orderflow',
+    sequenceSide: 'SHORT',
+    seqOrder: 21,
+    clusterName: 'Volume, VPVR & Orderflow',
+    description: 'Detects persistent bearish close-location distribution across rolling 20-bar volume.',
+    weight: 8,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'of_vpvr',
+    title: 'VPVR Value Area Rejection',
+    shortName: 'VPVR Reject',
+    subtitle: 'POC / VAH Overhead Supply',
+    category: 'Volume',
+    filterTag: 'Orderflow',
+    sequenceSide: 'SHORT',
+    seqOrder: 22,
+    clusterName: 'Volume, VPVR & Orderflow',
+    description: '24-bin Volume Profile showing overhead Point of Control & VAH resistance suppressing bounces.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 48
+  }),
+  makeIndCfg({
+    id: 'of_force_index',
+    title: 'Force Index (13) Downside Impulse',
+    shortName: 'Force Index Bear',
+    subtitle: 'Price Drop × Volume Magnitude',
+    category: 'Volume',
+    filterTag: 'Orderflow',
+    sequenceSide: 'SHORT',
+    seqOrder: 23,
+    clusterName: 'Volume, VPVR & Orderflow',
+    description: '13-bar EMA of negative price displacement multiplied by real bar volume.',
+    weight: 8,
+    lengthPeriod: 13
+  }),
+  makeIndCfg({
+    id: 'smc_bos_choch',
+    title: 'Swing BOS & CHoCH Bearish Break',
+    shortName: 'Bear BOS/CHoCH',
+    subtitle: 'Lower-Low Pivot Break Confirmation',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 24,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Detects bearish Break of Structure & CHoCH below validated 3-bar fractal swing lows.',
+    weight: 11,
+    voteMultiplier: 4,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'smc_fvg',
+    title: 'Unmitigated Bear Fair Value Gaps',
+    shortName: 'Bear FVG',
+    subtitle: 'Overhead 3-Candle Supply Vacuums',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 25,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Tracks unmitigated bearish Fair Value Gaps overhead acting as institutional sell-side magnets.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'smc_pdh_pdl',
+    title: 'PDH / PDL Sweep Rejection',
+    shortName: 'PDH Sweep Bear',
+    subtitle: '5-Bar Liquidity Grab Rejection',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 26,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Flags prior-day high liquidity sweeps over the last 5 bars that reject firmly back below PDH.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 24
+  }),
+  makeIndCfg({
+    id: 'smc_wick_sweep',
+    title: 'Wick / Body Upper Rejection',
+    shortName: 'Upper Wick Bear',
+    subtitle: 'Overhead Liquidity Tail Absorption',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 27,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Measures long upper rejection wicks showing aggressive supply absorption against buyers.',
+    weight: 8,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
+    id: 'smc_chop_14',
+    title: 'Choppiness Index (CHOP 14) Gate',
+    shortName: 'CHOP (14) Gate',
+    subtitle: '61.8 Sideways Chop Veto',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 28,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Prevents sideways range stop-outs by muting directional breakouts when CHOP(14) exceeds 61.8.',
+    weight: 10,
+    voteMultiplier: 4,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
+    id: 'smc_weis_wave',
+    title: 'Weis Wave Selling Effort',
+    shortName: 'Weis Wave Bear',
+    subtitle: 'Cumulative Down-Leg Volume Effort',
+    category: 'Structure',
+    filterTag: 'SMC',
+    sequenceSide: 'SHORT',
+    seqOrder: 29,
+    clusterName: 'SMC, Price Action & Session',
+    description: 'Compares active downside wave volume against prior rally wave effort to verify seller dominance.',
+    weight: 8,
+    lengthPeriod: 20
+  }),
+  makeIndCfg({
+    id: 'ml_spot_perp_basis',
+    title: 'Spot-Perp Basis Backwardation',
+    shortName: 'Basis Spread',
+    subtitle: 'Perp Discount vs Spot Equilibrium',
     category: 'Volatility',
     filterTag: 'Quant ML',
-    uiGroup: 'QUANTITATIVE & STATISTICAL ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 30,
     clusterName: 'Quantitative & Statistical ML',
-    description: 'Combines historical win rate (60%) with real-time regime fitness (40%) across all 65 indicators.',
+    description: 'Tracks live perp vs spot spread; negative basis (< -0.025%) flags active perpetual hedging pressure.',
+    weight: 9,
+    lengthPeriod: 14
+  }),
+  makeIndCfg({
+    id: 'ml_funding_skew',
+    title: 'Funding Crowd & Squeeze Shield',
+    shortName: 'Funding Shield',
+    subtitle: '30-Interval Funding Squeeze Guard',
+    category: 'Volatility',
+    filterTag: 'Quant ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 31,
+    clusterName: 'Quantitative & Statistical ML',
+    description: 'Vetoes crowded SHORT entries (funding <= -0.04% or Z < -1.8) to avoid violent short squeezes.',
+    weight: 11,
+    voteMultiplier: 4,
+    lengthPeriod: 30
+  }),
+  makeIndCfg({
+    id: 'ml_obi_dom',
+    title: 'L2 Orderbook Ask Wall Pressure (OBI)',
+    shortName: 'OBI Top-20',
+    subtitle: 'Distance-Weighted L2 Ask/Bid Skew',
+    category: 'Volatility',
+    filterTag: 'Quant ML',
+    sequenceSide: 'SHORT',
+    seqOrder: 32,
+    clusterName: 'Quantitative & Statistical ML',
+    description: 'Measures top-20 Binance/Bybit L2 orderbook ask wall supply pressure and bid depth exhaustion.',
     weight: 10,
-    lengthPeriod: 50
+    voteMultiplier: 2,
+    lengthPeriod: 20
   })
 ];
 
@@ -1254,6 +1203,8 @@ function mergeWithDefaults(list: Partial<IndicatorConfig>[] | undefined): Indica
       ...def,
       ...found,
       uiGroup: def.uiGroup,
+      sequenceSide: def.sequenceSide,
+      seqOrder: def.seqOrder,
       filterTag: def.filterTag,
       clusterName: def.clusterName,
       baselineTotalTrades: 0,
@@ -1266,12 +1217,12 @@ function mergeWithDefaults(list: Partial<IndicatorConfig>[] | undefined): Indica
 
 export function loadLocalIndicatorState(): PersistedIndicatorEngineState {
   try {
-    const rawV5 = localStorage.getItem(STORAGE_KEY);
-    if (rawV5) {
-      const parsed = JSON.parse(rawV5) as Partial<PersistedIndicatorEngineState>;
+    const rawV6 = localStorage.getItem(STORAGE_KEY);
+    if (rawV6) {
+      const parsed = JSON.parse(rawV6) as Partial<PersistedIndicatorEngineState>;
       if (Array.isArray(parsed.indicators) && parsed.indicators.length > 0) {
         return {
-          version: 5,
+          version: 6,
           regimeAutoPauseEnabled: parsed.regimeAutoPauseEnabled ?? true,
           indicators: mergeWithDefaults(parsed.indicators),
           autoTuneLogs: Array.isArray(parsed.autoTuneLogs) ? parsed.autoTuneLogs : [],
@@ -1283,7 +1234,7 @@ export function loadLocalIndicatorState(): PersistedIndicatorEngineState {
     // Ignore localStorage read failure
   }
   return {
-    version: 5,
+    version: 6,
     regimeAutoPauseEnabled: true,
     indicators: DEFAULT_INDICATORS,
     autoTuneLogs: [],
@@ -1310,7 +1261,7 @@ export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndica
     const data = snap.data() as Partial<PersistedIndicatorEngineState>;
     if (!Array.isArray(data.indicators) || data.indicators.length === 0) return null;
     return {
-      version: 5,
+      version: 6,
       regimeAutoPauseEnabled: data.regimeAutoPauseEnabled ?? true,
       indicators: mergeWithDefaults(data.indicators),
       autoTuneLogs: Array.isArray(data.autoTuneLogs) ? data.autoTuneLogs : [],
@@ -1616,9 +1567,9 @@ export function computeIndicatorTelemetryFromKlines(
     pocPrice = minLow + (bestIdx + 0.5) * step;
   }
 
-  // Evaluate full 65 indicators (either from server hybrid endpoint or live local math fallback)
+  // Evaluate full asymmetric 56-indicator pipeline (server or live local math fallback)
   const quant65 =
-    quant65Override && Array.isArray(quant65Override.indicators) && quant65Override.indicators.length === 65
+    quant65Override && Array.isArray(quant65Override.indicators) && quant65Override.indicators.length > 0
       ? quant65Override
       : evaluateAll65({
           symbol,
@@ -1655,22 +1606,28 @@ export function computeIndicatorTelemetryFromKlines(
   const deltaSmooth = calcEmaSeries(deltaSeries, 5);
 
   const pickSparkline = (id: IndicatorId): IndicatorSparkline => {
-    if (id === 'tr_supertrend' || id === 'tr_psar' || id === 'tr_chandelier_exit') {
+    if (id === 'tr_supertrend' || id === 'short_supertrend_bear' || id === 'tr_chandelier_exit') {
       return { primary: tail24, secondary: stTail };
     }
-    if (id.startsWith('tr_')) {
+    if (
+      id.startsWith('tr_') ||
+      id.startsWith('short_ema') ||
+      id.startsWith('short_adx') ||
+      id === 'long_adx_exhaustion_guard' ||
+      id === 'short_htf_bear_lock'
+    ) {
       return { primary: ema9Tail, secondary: ema21Tail };
     }
-    if (id === 'osc_macd' || id === 'osc_ttm_squeeze' || id === 'osc_roc_12') {
+    if (id === 'osc_macd' || id === 'osc_macd_bear' || id === 'osc_ttm_squeeze' || id === 'osc_roc_12') {
       return { primary: macdTail, secondary: sigTail };
     }
-    if (id.startsWith('osc_')) {
+    if (id.startsWith('osc_') || id === 'short_rsi_zone') {
       return { primary: rsiTail, secondary: new Array(rsiTail.length).fill(50) };
     }
     if (id === 'of_cvd' || id === 'of_delta_slope' || id === 'of_cmf_20') {
       return { primary: deltaSmooth, secondary: new Array(deltaSmooth.length).fill(0) };
     }
-    if (id.startsWith('of_')) {
+    if (id.startsWith('of_') || id === 'short_atr_cushion') {
       return { primary: volTail, secondary: avgVolTail };
     }
     if (id.startsWith('smc_')) {
@@ -1684,6 +1641,9 @@ export function computeIndicatorTelemetryFromKlines(
     const conf = ind.confidencePct ?? 0;
     perIndicatorState[ind.id] = {
       bias: ind.signal,
+      sequenceSide: ind.sequenceSide,
+      seqStep: ind.seqStep,
+      sequenceStatus: ind.sequenceStatus,
       status: ind.status,
       score: ind.score,
       rawValue: ind.rawValue,
@@ -2016,28 +1976,36 @@ function getLocalDateStr(ms: number): string {
 }
 
 export function mapSignalToIndicatorIds(sig: SyncedSignalItem): IndicatorId[] {
+  const isShort = sig.direction === 'SHORT';
   const text = (sig.reasonBreakdown || '').toLowerCase();
   const matched: IndicatorId[] = [];
   if (text.includes('ob') || text.includes('support') || text.includes('resistance') || text.includes('smc') || text.includes('fvg')) {
-    matched.push('smc_order_blocks', 'smc_fvg', 'smc_bos_choch', 'smc_pdh_pdl', 'smc_wick_sweep');
+    if (isShort) matched.push('smc_bos_choch', 'smc_fvg', 'smc_pdh_pdl', 'smc_wick_sweep');
+    else matched.push('smc_order_blocks', 'smc_wyckoff', 'smc_fib_gp');
   }
   if (text.includes('rsi') || text.includes('momentum') || text.includes('div')) {
-    matched.push('osc_rsi_14', 'osc_stoch_rsi', 'osc_mfi_14', 'osc_cci_20');
+    if (isShort) matched.push('short_rsi_zone', 'osc_mfi_14', 'osc_roc_12');
+    else matched.push('osc_rsi_14', 'osc_stoch_rsi', 'osc_cci_20');
   }
-  if (text.includes('ema') || text.includes('trend') || text.includes('mtf')) {
-    matched.push('tr_ema_ribbon', 'tr_supertrend', 'tr_adx', 'tr_ichimoku', 'tr_chandelier_exit', 'smc_mtf_align');
+  if (text.includes('ema') || text.includes('trend') || text.includes('supertrend') || text.includes('mtf')) {
+    if (isShort) matched.push('short_htf_bear_lock', 'short_ema_ribbon_bear', 'short_supertrend_bear', 'short_adx_bear_impulse', 'tr_chandelier_exit');
+    else matched.push('smc_mtf_align', 'tr_ema_ribbon', 'tr_supertrend', 'tr_adx', 'long_adx_exhaustion_guard', 'tr_ichimoku');
   }
   if (text.includes('macd')) {
-    matched.push('osc_macd');
+    matched.push(isShort ? 'osc_macd_bear' : 'osc_macd');
   }
   if (text.includes('vol') || text.includes('taker') || text.includes('cvd') || text.includes('delta') || text.includes('obi') || text.includes('vwap') || text.includes('oi')) {
-    matched.push('of_cvd', 'of_delta_slope', 'of_vpvr', 'of_session_vwap', 'ml_obi_dom', 'ml_oi_regime');
+    if (isShort) matched.push('of_delta_slope', 'of_vpvr', 'of_vol_climax', 'ml_obi_dom');
+    else matched.push('of_vol_sma20', 'of_session_vwap', 'of_cvd', 'ml_oi_regime');
   }
   if (text.includes('atr') || text.includes('squeeze') || text.includes('bb') || text.includes('hurst') || text.includes('chop') || text.includes('funding') || text.includes('kalman') || text.includes('hmm')) {
-    matched.push('osc_ttm_squeeze', 'ml_hurst_exponent', 'smc_chop_14', 'ml_funding_skew', 'ml_kalman_filter', 'ml_hmm_regime');
+    if (isShort) matched.push('short_atr_cushion', 'ml_hurst_exponent', 'smc_chop_14', 'ml_funding_skew', 'ml_kalman_filter', 'ml_hmm_regime');
+    else matched.push('vol_atr_pct', 'osc_ttm_squeeze', 'ml_btc_dump_guard');
   }
   if (matched.length === 0) {
-    return ['tr_ema_ribbon', 'tr_supertrend', 'of_cvd', 'smc_order_blocks', 'osc_rsi_14', 'ml_lorentzian_knn', 'ml_hurst_exponent'];
+    return isShort
+      ? ['short_htf_bear_lock', 'short_ema_ribbon_bear', 'short_supertrend_bear', 'short_adx_bear_impulse', 'osc_macd_bear', 'short_rsi_zone', 'ml_hurst_exponent']
+      : ['smc_mtf_align', 'tr_ema_ribbon', 'tr_supertrend', 'tr_adx', 'osc_macd', 'osc_rsi_14', 'of_cvd', 'smc_order_blocks'];
   }
   return Array.from(new Set(matched));
 }
