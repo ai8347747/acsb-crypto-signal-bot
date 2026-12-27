@@ -155,6 +155,14 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         <div className="flex items-center gap-1.5 shrink-0 ml-2">
           <button
             type="button"
+            onClick={() => setCurrentScreen('pro-terminal')}
+            className="bg-sky-500/20 border border-sky-400/40 text-sky-300 text-xs px-2.5 py-1.5 rounded-xl font-bold hover:bg-sky-500/30 transition-all cursor-pointer whitespace-nowrap"
+            title="Open Bookmap Global+ & CoinGlass Pro Desk"
+          >
+            Bookmap+
+          </button>
+          <button
+            type="button"
             onClick={() => setCurrentScreen('forensics')}
             className="bg-blue-600/20 border border-blue-500/40 text-blue-300 text-xs px-2.5 py-1.5 rounded-xl font-bold hover:bg-blue-600/30 transition-all cursor-pointer"
             title="Open Full Trade Forensics & Indicator Audit"

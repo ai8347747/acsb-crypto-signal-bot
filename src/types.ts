@@ -19,7 +19,8 @@ export type ScreenType =
   | 'support'
   | 'leaderboard'
   | 'deltariver'
-  | 'forensics';
+  | 'forensics'
+  | 'pro-terminal';
 
 export interface CryptoSignal {
   id: string;

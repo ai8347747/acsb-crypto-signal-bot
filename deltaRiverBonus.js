@@ -476,7 +476,173 @@ export function computeDeltaRiverBonusFromSnapshot({
     }
   }
 
-  // Compute Bonus Score (0 to +15 max, 3 buckets × 5 pts)
+  // 6B. Bookmap Global+ Layer: Iceberg Absorption, Stop-Run Cascades & MBO Near-Entry Walls
+  const bmBookLevels = [];
+  if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
+    for (const [p, q] of depth.bids.slice(0, 20)) {
+      if (toNum(p) > 0 && toNum(q) > 0) bmBookLevels.push(toNum(p) * toNum(q));
+    }
+    for (const [p, q] of depth.asks.slice(0, 20)) {
+      if (toNum(p) > 0 && toNum(q) > 0) bmBookLevels.push(toNum(p) * toNum(q));
+    }
+  }
+  bmBookLevels.sort((a, b) => a - b);
+  const bmMedianLevelUsd = bmBookLevels.length > 0 ? bmBookLevels[Math.floor(bmBookLevels.length / 2)] : 1000;
+  const bmWallThresholdUsd = Math.max(bmMedianLevelUsd * 3.8, 3500);
+
+  let majorBidWallNear = false;
+  let majorAskWallNear = false;
+  let majorBidWallUsd = 0;
+  let majorAskWallUsd = 0;
+  if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
+    for (const [p, q] of depth.bids.slice(0, 12)) {
+      const px = toNum(p);
+      const usd = px * toNum(q);
+      if (px > 0 && px <= price && (price - px) / price <= 0.0065 && usd >= bmWallThresholdUsd) {
+        majorBidWallNear = true;
+        if (usd > majorBidWallUsd) majorBidWallUsd = usd;
+      }
+    }
+    for (const [p, q] of depth.asks.slice(0, 12)) {
+      const px = toNum(p);
+      const usd = px * toNum(q);
+      if (px > 0 && px >= price && (px - price) / price <= 0.0065 && usd >= bmWallThresholdUsd) {
+        majorAskWallNear = true;
+        if (usd > majorAskWallUsd) majorAskWallUsd = usd;
+      }
+    }
+  }
+
+  let buyIcebergCount = 0;
+  let sellIcebergCount = 0;
+  let hasBuyIcebergNear = false;
+  let hasSellIcebergNear = false;
+  let upStopRunCount = 0;
+  let downStopRunCount = 0;
+
+  if (Array.isArray(trades) && trades.length >= 12) {
+    const recentBmTrades = trades.slice(-250);
+    const bmTickStep = Math.max(price * 0.00018, 1e-8);
+    const bmDepthMap = new Map();
+    if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
+      for (const [p, q] of [...depth.bids.slice(0, 20), ...depth.asks.slice(0, 20)]) {
+        const k = String(Math.round(toNum(p) / bmTickStep));
+        bmDepthMap.set(k, (bmDepthMap.get(k) || 0) + toNum(p) * toNum(q));
+      }
+    }
+    const avgTrUsd =
+      recentBmTrades.reduce((s, t) => s + (toNum(t.quoteQty) || toNum(t.price) * toNum(t.qty)), 0) /
+      Math.max(1, recentBmTrades.length);
+    const byTick = new Map();
+    for (const tr of recentBmTrades) {
+      const px = toNum(tr.price);
+      if (px <= 0) continue;
+      const k = String(Math.round(px / bmTickStep));
+      const cur = byTick.get(k) || { price: px, buyUsd: 0, sellUsd: 0, fills: 0 };
+      const usd = toNum(tr.quoteQty) || px * toNum(tr.qty);
+      if (tr.side === 'BUY') cur.buyUsd += usd;
+      else cur.sellUsd += usd;
+      cur.fills += 1;
+      byTick.set(k, cur);
+    }
+    for (const [k, row] of byTick.entries()) {
+      const visUsd = bmDepthMap.get(k) || bmWallThresholdUsd * 0.75;
+      const isSellIceberg = row.buyUsd > row.sellUsd * 1.25 && price <= row.price * 1.0015;
+      const isBuyIceberg = row.sellUsd > row.buyUsd * 1.25 && price >= row.price * 0.9985;
+      if (!isSellIceberg && !isBuyIceberg) continue;
+      const execUsd = Math.max(row.buyUsd, row.sellUsd);
+      const ratio = visUsd > 0 ? execUsd / visUsd : 0;
+      if (row.fills >= 5 && execUsd >= Math.max(avgTrUsd * 5, 3500) && ratio >= 1.35) {
+        const nearEntry = Math.abs(row.price - price) / price <= 0.0065;
+        if (isBuyIceberg) {
+          buyIcebergCount += 1;
+          if (nearEntry) hasBuyIcebergNear = true;
+        } else {
+          sellIcebergCount += 1;
+          if (nearEntry) hasSellIcebergNear = true;
+        }
+      }
+    }
+
+    // Stop-Run Cascade detector (>=4 progressive sweeps within 2500ms)
+    let streak = [];
+    const flushBmStreak = () => {
+      if (streak.length >= 4) {
+        const p0 = toNum(streak[0].price);
+        const p1 = toNum(streak[streak.length - 1].price);
+        const movePct = p0 > 0 ? Math.abs(p1 - p0) / p0 : 0;
+        const sweepUsd = streak.reduce((s, t) => s + (toNum(t.quoteQty) || toNum(t.price) * toNum(t.qty)), 0);
+        if (movePct >= 0.00025 && sweepUsd >= Math.max(avgTrUsd * 5, 2500)) {
+          if (streak[0].side === 'BUY') upStopRunCount += 1;
+          else downStopRunCount += 1;
+        }
+      }
+      streak = [];
+    };
+    for (const tr of recentBmTrades) {
+      if (streak.length === 0) {
+        streak.push(tr);
+        continue;
+      }
+      const prev = streak[streak.length - 1];
+      const sameDir = tr.side === prev.side;
+      const withinWin = toNum(tr.time) - toNum(streak[0].time) <= 2500;
+      const prog = tr.side === 'BUY' ? toNum(tr.price) >= toNum(prev.price) : toNum(tr.price) <= toNum(prev.price);
+      if (sameDir && withinWin && prog) streak.push(tr);
+      else {
+        flushBmStreak();
+        streak.push(tr);
+      }
+    }
+    flushBmStreak();
+  }
+
+  // Bookmap SL-Protection Vetoes (only when dominant opposing resting wall + absorption/delta trap confirm directly at entry)
+  if (!hardVeto && trades.length >= 12 && depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
+    if (
+      isLong &&
+      majorAskWallNear &&
+      majorAskWallUsd > majorBidWallUsd * 1.35 &&
+      ((clusterDelta < 0 && domImbalancePct < 5) || (hasSellIcebergNear && domImbalancePct < -5))
+    ) {
+      hardVeto = true;
+      vetoCode = 'BM_VETO_LONG_ASK_WALL_ICEBERG';
+      vetoReason = `Bookmap blocked LONG: Dominant Ask Wall ($${Math.round(majorAskWallUsd)}) + selling pressure right above entry`;
+    } else if (
+      !isLong &&
+      majorBidWallNear &&
+      majorBidWallUsd > majorAskWallUsd * 1.35 &&
+      ((clusterDelta > 0 && domImbalancePct > -5) || (hasBuyIcebergNear && domImbalancePct > 5))
+    ) {
+      hardVeto = true;
+      vetoCode = 'BM_VETO_SHORT_BID_WALL_ICEBERG';
+      vetoReason = `Bookmap blocked SHORT: Dominant Bid Wall ($${Math.round(majorBidWallUsd)}) + buy absorption right below entry`;
+    }
+  }
+
+  let bookmapBonusPoints = 0;
+  const bookmapTags = [];
+  if (isLong) {
+    if (buyIcebergCount > 0 || downStopRunCount > 0) {
+      bookmapBonusPoints += 3;
+      bookmapTags.push(buyIcebergCount > 0 ? 'BM Buy Iceberg' : 'BM Stop Sweep');
+    }
+    if (majorBidWallNear && !majorAskWallNear) {
+      bookmapBonusPoints += 2;
+      bookmapTags.push('BM Bid Wall');
+    }
+  } else {
+    if (sellIcebergCount > 0 || upStopRunCount > 0) {
+      bookmapBonusPoints += 3;
+      bookmapTags.push(sellIcebergCount > 0 ? 'BM Sell Iceberg' : 'BM Stop Sweep');
+    }
+    if (majorAskWallNear && !majorBidWallNear) {
+      bookmapBonusPoints += 2;
+      bookmapTags.push('BM Ask Wall');
+    }
+  }
+
+  // Compute Bonus Score (0 to +15 max: DeltaRiver 0..15 + Bookmap 0..5 clamped cleanly to 15)
   let bonusPoints = 0;
   const matchedTags = [];
 
@@ -524,12 +690,17 @@ export function computeDeltaRiverBonusFromSnapshot({
     }
   }
 
-  const clampedBonus = Math.max(0, Math.min(15, bonusPoints));
+  for (const bt of bookmapTags) {
+    if (!matchedTags.includes(bt)) matchedTags.push(bt);
+  }
+  const drCoreBonus = bonusPoints;
+  const clampedBonus = Math.max(0, Math.min(15, drCoreBonus + bookmapBonusPoints));
   const feedMode = stale ? 'STALE' : trades.length >= 10 ? 'LIVE' : 'TAKER';
   const tagsLabel = matchedTags.length > 0 ? matchedTags.join(', ') : 'No bonus confluence';
 
   return {
     bonusPoints: clampedBonus,
+    drCoreBonus,
     maxBonus: 15,
     matchedTags,
     feedMode,
@@ -553,6 +724,18 @@ export function computeDeltaRiverBonusFromSnapshot({
     shortConfirmed,
     clusterDelta: Number(clusterDelta.toFixed(2)),
     domImbalancePct: Number(domImbalancePct.toFixed(1)),
+    bookmap: {
+      buyIcebergCount,
+      sellIcebergCount,
+      upStopRunCount,
+      downStopRunCount,
+      majorBidWallNear,
+      majorAskWallNear,
+      majorBidWallUsd: Math.round(majorBidWallUsd),
+      majorAskWallUsd: Math.round(majorAskWallUsd),
+      bookmapBonusPoints,
+      bookmapTags
+    },
     volumeProfile: {
       pocPrice,
       vahPrice,
@@ -648,3 +831,375 @@ export async function fetchBybitFuturesSentimentFallback(symbol, timeoutMs = 450
   }
   return out;
 }
+
+/**
+ * CoinGlass Pro Multi-Venue Live Derivatives Collector (Binance Futures + Bybit Linear + OKX Swaps).
+ * Pure public APIs with strict per-venue timeout and fail-open behavior inside geo-restricted runners.
+ */
+export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
+  const cleanSym = String(symbol || '').trim().toUpperCase();
+  const baseAsset = cleanSym.replace(/USDT$/, '');
+  const okxSwapId = `${baseAsset}-USDT-SWAP`;
+  const empty = {
+    symbol: cleanSym,
+    avgFundingPct: null,
+    binanceFundingPct: null,
+    bybitFundingPct: null,
+    okxFundingPct: null,
+    aggregatedOiUsd: 0,
+    oiChangePct: null,
+    topLongShortRatio: null,
+    takerBuySellRatio: null,
+    sources: []
+  };
+  if (!/^[A-Z0-9]{4,20}$/.test(cleanSym)) return empty;
+
+  const [
+    bnPremRes,
+    bnOiHistRes,
+    bnTopLsRes,
+    bnTakerRes,
+    bybTickerRes,
+    bybOiRes,
+    bybLsRes,
+    okxOiRes,
+    okxFundRes
+  ] = await Promise.allSettled([
+    fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`, timeoutMs),
+    fetchJsonTimeout(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(cleanSym)}&period=15m&limit=6`, timeoutMs),
+    fetchJsonTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(cleanSym)}&period=15m&limit=1`, timeoutMs),
+    fetchJsonTimeout(`https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(cleanSym)}&period=15m&limit=2`, timeoutMs),
+    fetchJsonTimeout(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(cleanSym)}`, timeoutMs),
+    fetchJsonTimeout(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${encodeURIComponent(cleanSym)}&intervalTime=15min&limit=6`, timeoutMs),
+    fetchJsonTimeout(`https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(cleanSym)}&period=15min&limit=1`, timeoutMs),
+    fetchJsonTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, timeoutMs),
+    fetchJsonTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, timeoutMs)
+  ]);
+
+  const sources = [];
+  const bnPrem = bnPremRes.status === 'fulfilled' ? bnPremRes.value : null;
+  const binanceFundingPct =
+    bnPrem?.lastFundingRate !== undefined && Number.isFinite(Number(bnPrem.lastFundingRate))
+      ? Number((Number(bnPrem.lastFundingRate) * 100).toFixed(4))
+      : null;
+  if (binanceFundingPct !== null) sources.push('Binance');
+
+  const bybTicker = bybTickerRes.status === 'fulfilled' ? bybTickerRes.value?.result?.list?.[0] : null;
+  const bybitFundingPct =
+    bybTicker?.fundingRate !== undefined && Number.isFinite(Number(bybTicker.fundingRate))
+      ? Number((Number(bybTicker.fundingRate) * 100).toFixed(4))
+      : null;
+  const bybitOiUsd = bybTicker?.openInterestValue ? toNum(bybTicker.openInterestValue, 0) : 0;
+  if (bybitFundingPct !== null || bybitOiUsd > 0) sources.push('Bybit');
+
+  const okxFundRow = okxFundRes.status === 'fulfilled' ? okxFundRes.value?.data?.[0] : null;
+  const okxFundingPct =
+    okxFundRow?.fundingRate !== undefined && Number.isFinite(Number(okxFundRow.fundingRate))
+      ? Number((Number(okxFundRow.fundingRate) * 100).toFixed(4))
+      : null;
+  const okxOiRow = okxOiRes.status === 'fulfilled' ? okxOiRes.value?.data?.[0] : null;
+  const okxOiUsd = okxOiRow?.oiUsd ? toNum(okxOiRow.oiUsd, 0) : 0;
+  if (okxFundingPct !== null || okxOiUsd > 0) sources.push('OKX');
+
+  const fVals = [binanceFundingPct, bybitFundingPct, okxFundingPct].filter((v) => v !== null && Number.isFinite(v));
+  const avgFundingPct = fVals.length > 0 ? Number((fVals.reduce((s, x) => s + x, 0) / fVals.length).toFixed(4)) : null;
+
+  let bnOiUsd = 0;
+  let oiChangePct = null;
+  const bnOiHist = bnOiHistRes.status === 'fulfilled' && Array.isArray(bnOiHistRes.value) ? bnOiHistRes.value : [];
+  if (bnOiHist.length >= 2) {
+    const first = toNum(bnOiHist[0]?.sumOpenInterestValue || bnOiHist[0]?.sumOpenInterest, 0);
+    const last = toNum(bnOiHist[bnOiHist.length - 1]?.sumOpenInterestValue || bnOiHist[bnOiHist.length - 1]?.sumOpenInterest, 0);
+    bnOiUsd = toNum(bnOiHist[bnOiHist.length - 1]?.sumOpenInterestValue, 0);
+    if (first > 0 && last > 0) oiChangePct = Number((((last - first) / first) * 100).toFixed(2));
+  }
+  if (oiChangePct === null && bybOiRes.status === 'fulfilled' && Array.isArray(bybOiRes.value?.result?.list)) {
+    const list = bybOiRes.value.result.list;
+    if (list.length >= 2) {
+      const newest = toNum(list[0]?.openInterest, 0);
+      const oldest = toNum(list[list.length - 1]?.openInterest, 0);
+      if (oldest > 0 && newest > 0) oiChangePct = Number((((newest - oldest) / oldest) * 100).toFixed(2));
+    }
+  }
+
+  let topLongShortRatio = null;
+  const bnTopLs = bnTopLsRes.status === 'fulfilled' && Array.isArray(bnTopLsRes.value) ? bnTopLsRes.value[0] : null;
+  if (bnTopLs?.longShortRatio && Number(bnTopLs.longShortRatio) > 0) {
+    topLongShortRatio = Number(Number(bnTopLs.longShortRatio).toFixed(3));
+  } else if (bybLsRes.status === 'fulfilled' && Array.isArray(bybLsRes.value?.result?.list) && bybLsRes.value.result.list[0]) {
+    const row = bybLsRes.value.result.list[0];
+    const b = toNum(row.buyRatio, 0);
+    const s = toNum(row.sellRatio, 0);
+    if (s > 0) topLongShortRatio = Number((b / s).toFixed(3));
+  }
+
+  let takerBuySellRatio = null;
+  const bnTaker = bnTakerRes.status === 'fulfilled' && Array.isArray(bnTakerRes.value) ? bnTakerRes.value : [];
+  if (bnTaker.length > 0) {
+    const latest = bnTaker[bnTaker.length - 1];
+    const r = toNum(latest?.buySellRatio, 0);
+    if (r > 0) takerBuySellRatio = Number(r.toFixed(3));
+  }
+
+  return {
+    symbol: cleanSym,
+    avgFundingPct,
+    binanceFundingPct,
+    bybitFundingPct,
+    okxFundingPct,
+    aggregatedOiUsd: Math.round(bnOiUsd + bybitOiUsd + okxOiUsd),
+    oiChangePct,
+    topLongShortRatio,
+    takerBuySellRatio,
+    sources
+  };
+}
+
+/**
+ * CoinGlass Pro Unswept Liquidation Map Magnet & SL-Trap Evaluator.
+ */
+export function evaluateCoinGlassLiqAndDerivatives({
+  direction,
+  livePrice,
+  klines,
+  intel = null
+}) {
+  const isLong = String(direction || '').toUpperCase() === 'LONG';
+  const bars = normalizeDeltaRiverKlines(klines).slice(-96);
+  const px = toNum(livePrice, bars[bars.length - 1]?.close || 0);
+
+  if (bars.length < 10 || px <= 0) {
+    return {
+      magnetBias: 'BALANCED',
+      totalLongLiqUsd: 0,
+      totalShortLiqUsd: 0,
+      longSlZoneUsd: 0,
+      shortSlZoneUsd: 0,
+      bonusPoints: 0,
+      hardVeto: false,
+      vetoCode: null,
+      vetoReason: null,
+      tags: []
+    };
+  }
+
+  const tierDefs = [
+    { dist: 0.0095, weight: 0.16 },
+    { dist: 0.019, weight: 0.28 },
+    { dist: 0.038, weight: 0.34 },
+    { dist: 0.095, weight: 0.22 }
+  ];
+  const ls = intel?.topLongShortRatio > 0 ? intel.topLongShortRatio : 1.05;
+  const longShare = Math.min(0.75, Math.max(0.25, ls / (1 + ls)));
+  const shortShare = 1 - longShare;
+  const effectiveOi = Math.max(
+    toNum(intel?.aggregatedOiUsd, 0),
+    bars.reduce((s, b) => s + b.volume * b.close, 0) * 0.25
+  );
+  const totVol = Math.max(1e-9, bars.reduce((s, b) => s + b.volume, 0));
+
+  let totalLongLiqUsd = 0;
+  let totalShortLiqUsd = 0;
+  let longSlZoneUsd = 0;
+  let shortSlZoneUsd = 0;
+
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const barShare = b.volume / totVol;
+    const isPivotLow = i >= 2 && i < bars.length - 2 && b.low <= bars[i - 1].low && b.low <= bars[i + 1].low;
+    const isPivotHigh = i >= 2 && i < bars.length - 2 && b.high >= bars[i - 1].high && b.high >= bars[i + 1].high;
+    const poolCap = effectiveOi * 0.38 * barShare * (isPivotLow || isPivotHigh ? 1.55 : 0.85);
+    const anchor = (b.open + b.close + b.high + b.low) / 4;
+
+    for (const td of tierDefs) {
+      const longLiqPx = anchor * (1 - td.dist);
+      if (longLiqPx < px) {
+        let swept = false;
+        for (let j = i + 1; j < bars.length; j++) {
+          if (bars[j].low <= longLiqPx) {
+            swept = true;
+            break;
+          }
+        }
+        if (!swept) {
+          const usd = poolCap * longShare * td.weight;
+          totalLongLiqUsd += usd;
+          const distPct = ((px - longLiqPx) / px) * 100;
+          if (distPct >= 0.35 && distPct <= 1.25) longSlZoneUsd += usd;
+        }
+      }
+
+      const shortLiqPx = anchor * (1 + td.dist);
+      if (shortLiqPx > px) {
+        let swept = false;
+        for (let j = i + 1; j < bars.length; j++) {
+          if (bars[j].high >= shortLiqPx) {
+            swept = true;
+            break;
+          }
+        }
+        if (!swept) {
+          const usd = poolCap * shortShare * td.weight;
+          totalShortLiqUsd += usd;
+          const distPct = ((shortLiqPx - px) / px) * 100;
+          if (distPct >= 0.35 && distPct <= 1.25) shortSlZoneUsd += usd;
+        }
+      }
+    }
+  }
+
+  let magnetBias = 'BALANCED';
+  if (totalShortLiqUsd > totalLongLiqUsd * 1.18) magnetBias = 'SHORT_SQUEEZE_MAGNET';
+  else if (totalLongLiqUsd > totalShortLiqUsd * 1.18) magnetBias = 'LONG_FLUSH_MAGNET';
+
+  let hardVeto = false;
+  let vetoCode = null;
+  let vetoReason = null;
+  const avgFund = intel?.avgFundingPct ?? null;
+  const takerRatio = intel?.takerBuySellRatio ?? null;
+  const oiChg = intel?.oiChangePct ?? null;
+
+  if (avgFund !== null) {
+    if (isLong && avgFund >= 0.035) {
+      hardVeto = true;
+      vetoCode = 'CG_VETO_CROWDED_FUNDING';
+      vetoReason = `CoinGlass blocked LONG: Multi-venue funding +${avgFund}% crowded`;
+    } else if (!isLong && avgFund <= -0.035) {
+      hardVeto = true;
+      vetoCode = 'CG_VETO_CROWDED_FUNDING';
+      vetoReason = `CoinGlass blocked SHORT: Multi-venue funding ${avgFund}% crowded`;
+    }
+  }
+
+  if (!hardVeto && isLong && magnetBias === 'LONG_FLUSH_MAGNET' && longSlZoneUsd > shortSlZoneUsd * 1.85) {
+    if ((takerRatio !== null && takerRatio < 0.92) && (avgFund !== null && avgFund > 0.012)) {
+      hardVeto = true;
+      vetoCode = 'CG_VETO_LONG_FLUSH_TRAP';
+      vetoReason = `CoinGlass blocked LONG: Heavy -0.9% Long-Flush SL pool + weak taker (${takerRatio}) & +${avgFund}% funding`;
+    }
+  } else if (!hardVeto && !isLong && magnetBias === 'SHORT_SQUEEZE_MAGNET' && shortSlZoneUsd > longSlZoneUsd * 1.85) {
+    if ((takerRatio !== null && takerRatio > 1.08) && (avgFund !== null && avgFund < -0.012)) {
+      hardVeto = true;
+      vetoCode = 'CG_VETO_SHORT_SQUEEZE_TRAP';
+      vetoReason = `CoinGlass blocked SHORT: Heavy +0.9% Short-Squeeze SL pool + strong taker (${takerRatio}) & ${avgFund}% funding`;
+    }
+  }
+
+  let bonusPoints = 0;
+  const tags = [];
+  if (isLong && magnetBias === 'SHORT_SQUEEZE_MAGNET') {
+    bonusPoints += 4;
+    tags.push('CG Squeeze Magnet');
+  } else if (!isLong && magnetBias === 'LONG_FLUSH_MAGNET') {
+    bonusPoints += 4;
+    tags.push('CG Flush Magnet');
+  }
+
+  if (oiChg !== null && oiChg >= 0.35) {
+    bonusPoints += 2;
+    tags.push(`OI +${oiChg.toFixed(1)}%`);
+  }
+
+  if (takerRatio !== null) {
+    if (isLong && takerRatio >= 1.05) {
+      bonusPoints += 2;
+      tags.push(`Taker ${takerRatio.toFixed(2)}`);
+    } else if (!isLong && takerRatio <= 0.95) {
+      bonusPoints += 2;
+      tags.push(`Taker ${takerRatio.toFixed(2)}`);
+    }
+  }
+
+  return {
+    magnetBias,
+    totalLongLiqUsd: Math.round(totalLongLiqUsd),
+    totalShortLiqUsd: Math.round(totalShortLiqUsd),
+    longSlZoneUsd: Math.round(longSlZoneUsd),
+    shortSlZoneUsd: Math.round(shortSlZoneUsd),
+    avgFundingPct: avgFund,
+    oiChangePct: oiChg,
+    takerBuySellRatio: takerRatio,
+    topLongShortRatio: intel?.topLongShortRatio ?? null,
+    aggregatedOiUsd: intel?.aggregatedOiUsd ?? 0,
+    sources: intel?.sources || [],
+    bonusPoints,
+    hardVeto,
+    vetoCode,
+    vetoReason,
+    tags
+  };
+}
+
+/**
+ * Full Triad Finalist Verification (DeltaRiver + Bookmap Global+ + CoinGlass Pro)
+ * Runs parallel public exchange fetches for candidate pairs and returns unified bonus + veto guard.
+ */
+export async function evaluateTriadFinalistSafe({
+  symbol,
+  direction,
+  livePrice,
+  klines,
+  timeoutMs = 3500
+}) {
+  const [marketRes, cgIntelRes] = await Promise.allSettled([
+    fetchLightweightDeltaRiverMarketData(symbol, { timeoutMs }),
+    fetchCoinglassFinalistIntel(symbol, timeoutMs)
+  ]);
+
+  const market =
+    marketRes.status === 'fulfilled'
+      ? marketRes.value
+      : { trades: [], depth: null, tradesSource: 'TAKER', depthSource: 'NONE', stale: true };
+  const cgIntel = cgIntelRes.status === 'fulfilled' ? cgIntelRes.value : null;
+
+  const drAndBm = computeDeltaRiverBonusFromSnapshot({
+    direction,
+    livePrice,
+    klines,
+    trades: market.trades,
+    depth: market.depth,
+    tradesSource: market.tradesSource,
+    depthSource: market.depthSource,
+    stale: market.stale
+  });
+
+  const cg = evaluateCoinGlassLiqAndDerivatives({
+    direction,
+    livePrice,
+    klines,
+    intel: cgIntel
+  });
+
+  const hardVeto = Boolean(drAndBm.hardVeto || cg.hardVeto);
+  const vetoCode = drAndBm.hardVeto ? drAndBm.vetoCode : cg.hardVeto ? cg.vetoCode : null;
+  const vetoReason = drAndBm.hardVeto ? drAndBm.vetoReason : cg.hardVeto ? cg.vetoReason : null;
+
+  const combinedTags = [...drAndBm.matchedTags];
+  for (const t of cg.tags) {
+    if (!combinedTags.includes(t)) combinedTags.push(t);
+  }
+
+  const triadBonusPoints = Math.max(0, Math.min(20, (drAndBm.bonusPoints || 0) + (cg.bonusPoints || 0)));
+  const clampedDisplayBonus = Math.max(0, Math.min(15, triadBonusPoints));
+
+  const drConfirmed = (drAndBm.drCoreBonus || 0) >= 5;
+  const bmConfirmed = (drAndBm.bookmap?.bookmapBonusPoints || 0) >= 2;
+  const cgConfirmed = (cg.bonusPoints || 0) >= 2;
+  const confirmedPillars = (drConfirmed ? 1 : 0) + (bmConfirmed ? 1 : 0) + (cgConfirmed ? 1 : 0);
+
+  return {
+    ...drAndBm,
+    bonusPoints: clampedDisplayBonus,
+    triadBonusPoints,
+    confirmedPillars,
+    matchedTags: combinedTags.slice(0, 6),
+    hardVeto,
+    vetoCode,
+    vetoReason,
+    coinglass: cg,
+    summaryLine: hardVeto
+      ? `${vetoCode}: ${vetoReason}`
+      : `Triad +${triadBonusPoints} (${drAndBm.feedMode}, ${confirmedPillars}/3) · ${combinedTags.slice(0, 5).join(', ') || 'Verified'}`
+  };
+}
+

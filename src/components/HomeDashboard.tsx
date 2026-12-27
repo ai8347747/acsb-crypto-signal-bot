@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, History,
-  Activity, Search, Send, TrendingUp, TrendingDown, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight
+  Activity, Search, Send, TrendingUp, TrendingDown, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight, Layers
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
@@ -142,6 +142,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     { id: 'journal' as ScreenType, label: 'Journal', icon: BookOpen, color: 'from-blue-500 to-indigo-500' },
     { id: 'indicators' as ScreenType, label: 'Indicators', icon: Activity, color: 'from-amber-600 to-orange-500' },
     { id: 'deltariver' as ScreenType, label: 'DeltaRiver', icon: Radio, color: 'from-sky-500 to-cyan-400' },
+    { id: 'pro-terminal' as ScreenType, label: 'Bookmap+', icon: Layers, color: 'from-cyan-500 to-blue-600' },
     { id: 'forensics' as ScreenType, label: 'Forensics', icon: Activity, color: 'from-blue-500 to-indigo-600' },
     { id: 'telegram' as ScreenType, label: 'Telegram', icon: Send, color: 'from-sky-400 to-blue-600' },
     { id: 'history' as ScreenType, label: 'History', icon: History, color: 'from-cyan-500 via-teal-400 to-emerald-500' },

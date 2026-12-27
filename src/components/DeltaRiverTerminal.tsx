@@ -463,6 +463,14 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('pro-terminal')}
+            className="px-2 py-1 rounded-lg bg-[#0F1622] border border-sky-500/40 text-sky-300 hover:text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+            title="Open Bookmap Global+ & CoinGlass Pro Desk"
+          >
+            Bookmap+
+          </button>
           <span className={`px-2 py-0.5 rounded border text-[9px] font-mono font-bold ${statusTone}`}>
             {feed.feedStatus}
           </span>

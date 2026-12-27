@@ -23,7 +23,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
   const activeNavId: ScreenType =
     currentScreen === 'signal-detail'
       ? 'signals'
-      : currentScreen === 'history' || currentScreen === 'deltariver' || currentScreen === 'forensics'
+      : currentScreen === 'history' || currentScreen === 'deltariver' || currentScreen === 'forensics' || currentScreen === 'pro-terminal'
       ? 'analytics'
       : ['settings', 'telegram', 'vip', 'payment', 'support', 'leaderboard', 'notifications'].includes(currentScreen)
       ? 'profile'

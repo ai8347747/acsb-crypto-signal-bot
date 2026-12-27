@@ -33,6 +33,7 @@ import {
 } from '../telegramDeepLinks.js';
 import {
   evaluateDeltaRiverBonusSafe,
+  evaluateTriadFinalistSafe,
   type DeltaRiverBonusResult
 } from '../deltaRiverBonus.js';
 import { renderDeltaRiverSignalPng } from '../deltaRiverChartPng.js';
@@ -1421,8 +1422,10 @@ export class AcsbScannerService {
     const extraLines: string[] = [];
     if (dr) {
       const tags = dr.matchedTags.length > 0 ? dr.matchedTags.join(', ') : 'Neutral';
+      const triadPts = Number(dr.triadBonusPoints ?? dr.bonusPoints ?? 0);
+      const pillarsTxt = Number(dr.confirmedPillars || 0) > 0 ? ` · ${dr.confirmedPillars}/3 DR+BM+CG` : '';
       extraLines.push(
-        `🌊 <b>DeltaRiver Bonus:</b> +${dr.bonusPoints} pts (${dr.feedMode}) | Base ${trade.baseScore ?? trade.confluenceScore}% → ${trade.confluenceScore}%`,
+        `🌊 <b>Triad Bonus:</b> +${triadPts} pts (${dr.feedMode}${pillarsTxt}) | Base ${trade.baseScore ?? trade.confluenceScore}% → ${trade.confluenceScore}%`,
         `📌 <b>Order Flow:</b> ${escapeHtml(tags)} | CVD ${dr.cvd.toFixed(1)} | DOM ${dr.domImbalancePct.toFixed(1)}%`
       );
     }
@@ -1452,12 +1455,14 @@ export class AcsbScannerService {
 
     const dirIcon = trade.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
     const tagsTxt = dr && dr.matchedTags.length > 0 ? dr.matchedTags.join(', ') : 'Neutral';
+    const triadPtsCap = Number(dr?.triadBonusPoints ?? dr?.bonusPoints ?? 0);
+    const pillarsCapTxt = Number(dr?.confirmedPillars || 0) > 0 ? ` · ${dr?.confirmedPillars}/3 Triad` : '';
     const pocTxt = dr && dr.volumeProfile.pocPrice > 0
       ? `POC $${formatPrice(dr.volumeProfile.pocPrice)} | VAH $${formatPrice(dr.volumeProfile.vahPrice)} | VAL $${formatPrice(dr.volumeProfile.valPrice)}`
       : '';
     const captionHtml = [
       `🤖 <b>ACSB · ${escapeHtml(trade.pair)}</b> (${escapeHtml(trade.timeframe)} • ${dirIcon} ${levNum}x)`,
-      `📊 <b>Confidence:</b> ${trade.confluenceScore}% (Base ${trade.baseScore ?? trade.confluenceScore}% + DR +${dr?.bonusPoints ?? 0} pts · ${dr?.feedMode ?? 'TAKER'})`,
+      `📊 <b>Confidence:</b> ${trade.confluenceScore}% (Base ${trade.baseScore ?? trade.confluenceScore}% + Triad +${triadPtsCap} pts · ${dr?.feedMode ?? 'TAKER'}${pillarsCapTxt})`,
       `🌊 <b>Order Flow:</b> ${escapeHtml(tagsTxt)}`,
       pocTxt ? `📐 ${pocTxt}` : null,
       `📍 <b>Entry:</b> <code>$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}</code>`,
@@ -1900,6 +1905,8 @@ export class AcsbScannerService {
       }
       const candidateResults: StrategyEvaluationResult[] = [];
       const candidateCandlesBySymbol = new Map<string, QuantCandleBar[]>();
+      const promotedNearMissPool: Array<{ evalResult: StrategyEvaluationResult; candlesPrimary: QuantCandleBar[] }> = [];
+      const promotedSymbolsSet = new Set<string>();
 
       // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Live Forming-Bar Dump/Pump Guard
       const [btcPRes, btc1hRes] = await Promise.all([
@@ -1996,7 +2003,13 @@ export class AcsbScannerService {
                 evalResult = resolution.winner;
               } else {
                 const preferred =
-                  longEval.confluenceScore >= shortEval.confluenceScore ? longEval : shortEval;
+                  longEval.triadNearMissEligible && !shortEval.triadNearMissEligible
+                    ? longEval
+                    : shortEval.triadNearMissEligible && !longEval.triadNearMissEligible
+                    ? shortEval
+                    : longEval.confluenceScore >= shortEval.confluenceScore
+                    ? longEval
+                    : shortEval;
                 evalResult = {
                   ...preferred,
                   conflictSkipped: false,
@@ -2129,11 +2142,20 @@ export class AcsbScannerService {
               candidateCandlesBySymbol.set(item.symbol.toUpperCase(), item.candlesPrimary);
             }
           } else {
-            if (evalResult.rejectionStage === 'HTF_MISALIGNED') rejectedHtf += 1;
-            else if (evalResult.rejectionStage === 'ADX_LOW') rejectedAdx += 1;
-            else if (evalResult.rejectionStage === 'VOLUME_VWAP') rejectedVolumeVwap += 1;
-            else if (evalResult.rejectionStage === 'RR_LOW') rejectedRr += 1;
-            else rejectedConfluence += 1;
+            if (
+              !alreadyActive &&
+              flipRemainingMs === 0 &&
+              cooldownRemainingMs === 0 &&
+              evalResult.triadNearMissEligible
+            ) {
+              promotedNearMissPool.push({ evalResult, candlesPrimary: item.candlesPrimary });
+            } else {
+              if (evalResult.rejectionStage === 'HTF_MISALIGNED') rejectedHtf += 1;
+              else if (evalResult.rejectionStage === 'ADX_LOW') rejectedAdx += 1;
+              else if (evalResult.rejectionStage === 'VOLUME_VWAP') rejectedVolumeVwap += 1;
+              else if (evalResult.rejectionStage === 'RR_LOW') rejectedRr += 1;
+              else rejectedConfluence += 1;
+            }
 
             nearMissPool.push({
               symbol: evalResult.symbol,
@@ -2158,8 +2180,19 @@ export class AcsbScannerService {
         }
       }
 
-      // Rank qualifying setups highest Confluence Score first (Unlimited active trades by default)
+      // Rank standard passing setups highest Confluence Score first, then up to 12 Triad near-miss candidates
       candidateResults.sort((a, b) => b.confluenceScore - a.confluenceScore);
+      promotedNearMissPool.sort((a, b) => b.evalResult.confluenceScore - a.evalResult.confluenceScore);
+      const promoSlice = promotedNearMissPool.slice(0, 12);
+      for (const p of promoSlice) {
+        promotedSymbolsSet.add(p.evalResult.symbol.toUpperCase());
+        candidateResults.push(p.evalResult);
+        candidateCandlesBySymbol.set(p.evalResult.symbol.toUpperCase(), p.candlesPrimary);
+      }
+      for (const skippedPromo of promotedNearMissPool.slice(12)) {
+        if (skippedPromo.evalResult.triadPromoMissingStage === 'VOL') rejectedVolumeVwap += 1;
+        else rejectedConfluence += 1;
+      }
 
       for (const setup of candidateResults) {
         if (this.config.maxActiveSignals > 0) {
@@ -2264,13 +2297,14 @@ export class AcsbScannerService {
           continue;
         }
 
-        const drBonus = await evaluateDeltaRiverBonusSafe({
+        const drBonus = await evaluateTriadFinalistSafe({
           symbol: setup.symbol,
           direction: setup.direction,
           livePrice: freshEntryPrice,
           klines: primaryCandles,
           timeoutMs: 3500
         });
+        const isPromotedCandidate = promotedSymbolsSet.has(setup.symbol.toUpperCase());
         if (drBonus?.hardVeto) {
           rejectedMutexLock += 1;
           const vetoBadge = `VETO: ${drBonus.vetoCode || 'ORDER_FLOW'}`;
@@ -2282,13 +2316,30 @@ export class AcsbScannerService {
               this.state.latestVerdicts[setup.symbol].blockReasons = [drBonus.vetoReason];
             }
           }
-          console.log(`[DeltaRiver Veto] ${setup.symbol} ${setup.direction} -> ${vetoBadge}: ${drBonus.vetoReason || 'blocked'} — Telegram suppressed.`);
+          console.log(`[Triad Veto] ${setup.symbol} ${setup.direction} -> ${vetoBadge}: ${drBonus.vetoReason || 'blocked'} — Telegram suppressed.`);
           continue;
         }
+        const triadBonusPts = Math.max(0, Math.min(20, Number(drBonus?.triadBonusPoints ?? drBonus?.bonusPoints ?? 0)));
         const baseScore = setup.confluenceScore;
-        const finalScore = Math.min(100, Math.round(baseScore + drBonus.bonusPoints));
+        const finalScore = Math.min(100, Math.round(baseScore + triadBonusPts));
+
+        if (isPromotedCandidate) {
+          const minPromotedScore = setup.direction === 'SHORT' ? 85 : 83;
+          const pillarsOk = Number(drBonus?.confirmedPillars || 0) >= 2;
+          if (!pillarsOk || finalScore < minPromotedScore) {
+            if (setup.triadPromoMissingStage === 'VOL') rejectedVolumeVwap += 1;
+            else rejectedConfluence += 1;
+            continue;
+          }
+          console.log(
+            `[Triad Promotion] Qualified ${setup.symbol} ${setup.direction}: Base ${baseScore}% + Triad +${triadBonusPts} = ${finalScore}% (${drBonus.confirmedPillars}/3 pillars)`
+          );
+        }
 
         const feeRoiPct = Number((this.config.roundTripFeePct * DEFAULT_TRADE_LEVERAGE).toFixed(4));
+        const tradeReasoning = isPromotedCandidate
+          ? `Triad (${drBonus.confirmedPillars}/3 DR+BM+CG) | ${setup.reasoningSummary}`
+          : setup.reasoningSummary;
         const trade: ForwardTestTrade = {
           id: `ft-${setup.symbol.toLowerCase()}-${now}`,
           symbol: setup.symbol,
@@ -2303,7 +2354,7 @@ export class AcsbScannerService {
           autoExecution: false,
           pillars: setup.pillars,
           alignedIndicators: setup.alignedIndicators,
-          reasoning: setup.reasoningSummary,
+          reasoning: tradeReasoning,
           entryPrice: setup.entryPrice,
           entryLow: setup.entryLow,
           entryHigh: setup.entryHigh,
@@ -2342,6 +2393,8 @@ export class AcsbScannerService {
         emittedCount += 1;
 
         if (this.state.latestVerdicts[setup.symbol]) {
+          this.state.latestVerdicts[setup.symbol].passed = true;
+          this.state.latestVerdicts[setup.symbol].confluenceScore = finalScore;
           this.state.latestVerdicts[setup.symbol].statusLabel = `ACTIVE ${setup.direction}`;
           this.state.latestVerdicts[setup.symbol].lockBadge = null;
           this.state.latestVerdicts[setup.symbol].cooldownRemainingMs = dedupWindowMs;

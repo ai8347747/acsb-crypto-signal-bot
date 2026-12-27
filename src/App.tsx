@@ -7,6 +7,7 @@ import { MarketScannerScreen } from './components/MarketScannerScreen';
 import { IndicatorsScreen } from './components/IndicatorsScreen';
 import { DeltaRiverTerminal } from './components/DeltaRiverTerminal';
 import { TradeForensicsDashboard } from './components/TradeForensicsDashboard';
+import { BookmapCoinglassTerminal } from './components/BookmapCoinglassTerminal';
 import { AiAnalysisScreen } from './components/AiAnalysisScreen';
 import { AIBotScreen } from './components/AIBotScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
@@ -42,7 +43,11 @@ const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   settings: 'settings',
   notifications: 'notifications',
   deltariver: 'deltariver',
-  forensics: 'forensics'
+  forensics: 'forensics',
+  bookmap: 'pro-terminal',
+  coinglass: 'pro-terminal',
+  proterminal: 'pro-terminal',
+  'pro-terminal': 'pro-terminal'
 };
 
 function matchesSignalDeepLink(sig: SyncedSignalItem, rawQuery: string): boolean {
@@ -240,8 +245,8 @@ function AppContent() {
         </div>
       )}
 
-      {/* Responsive container: wide workbench for Trade Forensics, mobile-first simulator for standard tabs */}
-      <div className={`${currentScreen === 'forensics' ? 'max-w-[1440px]' : 'max-w-md'} mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden`}>
+      {/* Responsive container: wide workbench for Trade Forensics & Pro Terminal, mobile-first simulator for standard tabs */}
+      <div className={`${currentScreen === 'forensics' || currentScreen === 'pro-terminal' ? 'max-w-[1440px]' : 'max-w-md'} mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden`}>
         {currentScreen === 'home' && (
           <HomeDashboard
             setCurrentScreen={setCurrentScreen}
@@ -283,6 +288,16 @@ function AppContent() {
           <TradeForensicsDashboard
             setCurrentScreen={setCurrentScreen}
             initialTradeId={focusedSignalId}
+          />
+        )}
+        {currentScreen === 'pro-terminal' && (
+          <BookmapCoinglassTerminal
+            setCurrentScreen={setCurrentScreen}
+            initialSymbol={deltaRiverInit.symbol}
+            onOpenDeltaRiver={(symbol) => {
+              setDeltaRiverInit({ symbol });
+              setCurrentScreen('deltariver');
+            }}
           />
         )}
         {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}

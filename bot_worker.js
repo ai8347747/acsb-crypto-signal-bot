@@ -29,6 +29,7 @@ import {
 } from './telegramDeepLinks.js';
 import {
   evaluateDeltaRiverBonusSafe,
+  evaluateTriadFinalistSafe,
   fetchBybitFuturesSentimentFallback
 } from './deltaRiverBonus.js';
 import { renderDeltaRiverSignalPng } from './deltaRiverChartPng.js';
@@ -1344,7 +1345,8 @@ function evaluateShortSequence(symbol, k15m, k1h, k4h, livePrice, precomputed = 
   return evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, livePrice, 'SHORT');
 }
 
-function evaluateSpecialistGateSet(analysis, symbol, btcGuard) {
+function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
+  const allowTriadPromotion = Boolean(options?.allowTriadPromotion);
   // Strict 4H HTF Gate: block MIXED and any non-aligned 4H bias
   const htfAligned =
     (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend === 'BULLISH' && analysis.ema200Aligned1h) ||
@@ -1394,7 +1396,8 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard) {
     return 'BtcGuard';
   }
 
-  if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < MIN_VOLUME_RATIO || analysis.volumeRatio > MAX_VOLUME_RATIO) {
+  const minVol = allowTriadPromotion ? 0.90 : MIN_VOLUME_RATIO;
+  if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
 
@@ -1407,8 +1410,10 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard) {
     return 'Atr';
   }
 
-  const requiredScore = analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG;
-  if (analysis.score < requiredScore || !analysis.isVerifiedInstitutional) {
+  const requiredScore = allowTriadPromotion
+    ? (analysis.direction === 'SHORT' ? 76 : 74)
+    : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
+  if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
     return 'Confluence';
   }
 
@@ -1419,14 +1424,22 @@ async function evaluateLongSpecialist(snapshot) {
   const { symbol, k15m, k1h, k4h, livePrice, tf15m, tf1h, tf4h, btcGuard } = snapshot;
   const candidate = evaluateLongSequence(symbol, k15m, k1h, k4h, livePrice, { tf15m, tf1h, tf4h });
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
-  return { candidate, rejectedReason, passed: rejectedReason === null };
+  const triadNearMissOk =
+    Boolean(btcGuard) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence') &&
+    evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
+  return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
 
 async function evaluateShortSpecialist(snapshot) {
   const { symbol, k15m, k1h, k4h, livePrice, tf15m, tf1h, tf4h, btcGuard } = snapshot;
   const candidate = evaluateShortSequence(symbol, k15m, k1h, k4h, livePrice, { tf15m, tf1h, tf4h });
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
-  return { candidate, rejectedReason, passed: rejectedReason === null };
+  const triadNearMissOk =
+    Boolean(btcGuard) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence') &&
+    evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
+  return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
 
 function resolveSameCycleSpecialistConflict(longSpec, shortSpec, mode = CONFLICT_RESOLUTION_MODE, scoreMargin = CONFLICT_SCORE_MARGIN) {
@@ -2039,8 +2052,10 @@ function formatTelegramNewSignalHtml(sig) {
     const tags = Array.isArray(dr.matchedTags) && dr.matchedTags.length > 0
       ? dr.matchedTags.join(', ')
       : 'None (neutral flow)';
+    const triadPts = Number(dr.triadBonusPoints ?? dr.bonusPoints ?? 0);
+    const pillarsTxt = Number(dr.confirmedPillars || 0) > 0 ? ` · ${dr.confirmedPillars}/3 DR+BM+CG` : '';
     extraLines.push(
-      `🌊 <b>DeltaRiver Bonus:</b> +${dr.bonusPoints} pts (${dr.feedMode}) | Base ${sig.baseScore ?? sig.score}% → ${sig.score}%`,
+      `🌊 <b>Triad Bonus:</b> +${triadPts} pts (${dr.feedMode}${pillarsTxt}) | Base ${sig.baseScore ?? sig.score}% → ${sig.score}%`,
       `📌 <b>Order Flow:</b> ${tags} | CVD ${Number(dr.cvd || 0).toFixed(1)} | DOM ${Number(dr.domImbalancePct || 0).toFixed(1)}%`
     );
   }
@@ -2072,7 +2087,8 @@ function buildDeltaRiverCaptionHtml(sig) {
   const dirIcon = sig.direction === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
   const tp = sig.targets?.[0]?.priceFormatted || formatDynamicPrice(sig.targets?.[0]?.price || 0);
   const base = sig.baseScore ?? sig.score;
-  const bonus = Number(dr?.bonusPoints || 0);
+  const bonus = Number(dr?.triadBonusPoints ?? dr?.bonusPoints ?? 0);
+  const pillarsTxt = Number(dr?.confirmedPillars || 0) > 0 ? ` · ${dr.confirmedPillars}/3 Triad` : '';
   const tags = Array.isArray(dr?.matchedTags) && dr.matchedTags.length > 0
     ? dr.matchedTags.join(', ')
     : 'Neutral';
@@ -2081,7 +2097,7 @@ function buildDeltaRiverCaptionHtml(sig) {
     : '';
   return [
     `🤖 <b>ACSB · ${sig.pair}</b> (${sig.timeframe || ENTRY_TIMEFRAME} • ${dirIcon} ${sig.leverageNum}x)`,
-    `📊 <b>Confidence:</b> ${sig.score}% (Base ${base}% + DR +${bonus} pts · ${dr?.feedMode || 'TAKER'})`,
+    `📊 <b>Confidence:</b> ${sig.score}% (Base ${base}% + Triad +${bonus} pts · ${dr?.feedMode || 'TAKER'}${pillarsTxt})`,
     `🌊 <b>Order Flow:</b> ${tags}`,
     pocLine ? `📐 ${pocLine}` : null,
     `📍 <b>Entry:</b> <code>${sig.entryRange}</code>`,
@@ -2682,6 +2698,8 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
     }
 
     // Scan dynamic 350+ USDT pair universe in small rate-safe batches with parallel LONG & SHORT Specialists + Mutual Exclusion Lock
+    let triadPromoChecked = 0;
+    const MAX_TRIAD_PROMOS_PER_CYCLE = 12;
     for (let i = 0; i < activeUniverse.length; i += SCAN_BATCH_SIZE) {
       if (shutdownRequested) break;
       const batch = activeUniverse.slice(i, i + SCAN_BATCH_SIZE);
@@ -2743,19 +2761,35 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
             sequenceUsed: primarySpec.candidate.sequenceUsed,
             score: normalizeScorePct(primarySpec.candidate.score)
           });
-          if (primarySpec.rejectedReason && rejectCounts[primarySpec.rejectedReason] !== undefined) {
-            rejectCounts[primarySpec.rejectedReason]++;
+          // Triad Finalist Fast-Track: allow top structural near-misses (only missed score 74-79 or vol 0.90-1.09x)
+          // to be evaluated by DeltaRiver + Bookmap + CoinGlass below before rejecting!
+          const promoSpec =
+            longSpec.triadNearMissOk && !shortSpec.triadNearMissOk
+              ? longSpec
+              : shortSpec.triadNearMissOk && !longSpec.triadNearMissOk
+              ? shortSpec
+              : null;
+          if (!promoSpec) {
+            if (primarySpec.rejectedReason && rejectCounts[primarySpec.rejectedReason] !== undefined) {
+              rejectCounts[primarySpec.rejectedReason]++;
+            }
+            continue;
           }
-          continue;
+          promoSpec.candidate._promotedViaTriad = true;
+          promoSpec.candidate._promoOrigReject = promoSpec.rejectedReason;
+          resolution.winner = promoSpec.candidate;
         }
 
         const analysis = resolution.winner;
-        topCandidates.push({
-          symbol,
-          direction: analysis.direction,
-          sequenceUsed: analysis.sequenceUsed,
-          score: normalizeScorePct(analysis.score)
-        });
+        const promotedViaTriad = Boolean(analysis._promotedViaTriad);
+        if (!promotedViaTriad) {
+          topCandidates.push({
+            symbol,
+            direction: analysis.direction,
+            sequenceUsed: analysis.sequenceUsed,
+            score: normalizeScorePct(analysis.score)
+          });
+        }
 
         // 2. Active Position Mutual Exclusion Lock (In-Memory across ALL timeframes)
         const activeDir = activeDirectionBySymbol.get(symbol);
@@ -2867,7 +2901,9 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
         analysis.livePrice = freshPrice;
-        const vpReGate = evaluateSpecialistGateSet(analysis, symbol, btcGuard);
+        const vpReGate = evaluateSpecialistGateSet(analysis, symbol, btcGuard, {
+          allowTriadPromotion: promotedViaTriad
+        });
         if (vpReGate) {
           if (rejectCounts[vpReGate] !== undefined) rejectCounts[vpReGate]++;
           continue;
@@ -2911,8 +2947,17 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
 
-        // Unified Parallel Data Hub Finalist Step: DeltaRiver Order Flow Hard Vetoes & Bonus (+0 to +15 pts)
-        const deltaRiverBonus = await evaluateDeltaRiverBonusSafe({
+        if (promotedViaTriad) {
+          if (triadPromoChecked >= MAX_TRIAD_PROMOS_PER_CYCLE) {
+            const origKey = analysis._promoOrigReject || 'Confluence';
+            if (rejectCounts[origKey] !== undefined) rejectCounts[origKey]++;
+            continue;
+          }
+          triadPromoChecked++;
+        }
+
+        // Unified Parallel Data Hub Finalist Step: DeltaRiver + Bookmap Global+ + CoinGlass Pro Triad Vetoes & Bonus
+        const deltaRiverBonus = await evaluateTriadFinalistSafe({
           symbol: newSig.symbol,
           direction: newSig.direction,
           livePrice: freshPrice,
@@ -2927,20 +2972,39 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
             pair: newSig.pair,
             direction: newSig.direction,
             badge: vetoBadge,
-            reason: deltaRiverBonus.vetoReason || `DeltaRiver hard veto blocked ${newSig.direction}`,
+            reason: deltaRiverBonus.vetoReason || `Triad hard veto blocked ${newSig.direction}`,
             score: normalizeScorePct(analysis.score),
             blockedAtMs: Date.now()
           });
           console.log(
-            `[DeltaRiver Veto] ${symbol} ${newSig.direction} -> ${vetoBadge}: ${deltaRiverBonus.vetoReason || 'blocked'} (no Telegram sent)`
+            `[Triad Veto] ${symbol} ${newSig.direction} -> ${vetoBadge}: ${deltaRiverBonus.vetoReason || 'blocked'} (no Telegram sent)`
           );
           continue;
         }
+        const triadBonusPts = Math.max(0, Math.min(20, Number(deltaRiverBonus?.triadBonusPoints ?? deltaRiverBonus?.bonusPoints ?? 0)));
         const bonusPts = Math.max(0, Math.min(15, Number(deltaRiverBonus?.bonusPoints || 0)));
         newSig.baseScore = normalizeScorePct(analysis.score);
-        newSig.score = Math.min(100, Math.round(newSig.baseScore + bonusPts));
+        newSig.score = Math.min(100, Math.round(newSig.baseScore + triadBonusPts));
+
+        // Near-Miss Triad Promotion check: must confirm >= 2 of 3 pillars (DR/BM/CG) and reach >=83% LONG / >=85% SHORT
+        if (promotedViaTriad) {
+          const minPromotedScore = newSig.direction === 'SHORT' ? 85 : 83;
+          const pillarsOk = Number(deltaRiverBonus?.confirmedPillars || 0) >= 2;
+          if (!pillarsOk || newSig.score < minPromotedScore) {
+            const origKey = analysis._promoOrigReject || 'Confluence';
+            if (rejectCounts[origKey] !== undefined) rejectCounts[origKey]++;
+            continue;
+          }
+          newSig.reasonBreakdown = `Triad (${deltaRiverBonus.confirmedPillars}/3 DR+BM+CG) | ${newSig.reasonBreakdown}`;
+          console.log(
+            `[Triad Promotion] Qualified ${symbol} ${newSig.direction}: Base ${newSig.baseScore}% + Triad +${triadBonusPts} = ${newSig.score}% (${deltaRiverBonus.confirmedPillars}/3 pillars)`
+          );
+        }
+
         newSig.deltaRiverBonus = {
           bonusPoints: bonusPts,
+          triadBonusPoints: triadBonusPts,
+          confirmedPillars: Number(deltaRiverBonus?.confirmedPillars || 0),
           maxBonus: 15,
           matchedTags: Array.isArray(deltaRiverBonus.matchedTags) ? deltaRiverBonus.matchedTags : [],
           feedMode: deltaRiverBonus.feedMode || 'TAKER',
@@ -2955,6 +3019,8 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           stackedSellImbalance: Boolean(deltaRiverBonus.stackedSellImbalance),
           hasBidWall: Boolean(deltaRiverBonus.hasBidWall),
           hasAskWall: Boolean(deltaRiverBonus.hasAskWall),
+          bookmap: deltaRiverBonus.bookmap || null,
+          coinglass: deltaRiverBonus.coinglass || null,
           hardVeto: false,
           vetoCode: null,
           vetoReason: null,

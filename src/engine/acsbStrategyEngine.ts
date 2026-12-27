@@ -126,6 +126,8 @@ export interface StrategyEvaluationResult {
     shortScore: number;
     conflictResolutionMode: ConflictResolutionMode;
   };
+  triadNearMissEligible?: boolean;
+  triadPromoMissingStage?: 'VOL' | 'SCORE' | null;
 }
 
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
@@ -796,7 +798,9 @@ function evaluateDirectionalSequenceInternal(
       rrTp3Ratio: 0,
       leverage: MAX_NEW_SIGNAL_LEVERAGE,
       alignedIndicators: [],
-      reasoningSummary: 'Insufficient market history'
+      reasoningSummary: 'Insufficient market history',
+      triadNearMissEligible: false,
+      triadPromoMissingStage: null
     };
   }
 
@@ -1116,6 +1120,28 @@ function evaluateDirectionalSequenceInternal(
     ? alignedIndicators.slice(0, 4).join(' · ')
     : blockReasons.join(' · ') || `Awaiting ${seqLabel} +10% Net setup`;
 
+  const triadNearMissEligible =
+    !passed &&
+    !opposingBlocked &&
+    !ribbonVeto &&
+    !htfBlocked &&
+    !adxBlocked &&
+    !macdBlocked &&
+    !btcBlocked &&
+    safeRsi &&
+    !atrBlocked &&
+    !fundingBlocked &&
+    !rrBlocked &&
+    volumeRatio >= 0.9 &&
+    volumeRatio <= MAX_VOLUME_RATIO &&
+    confluenceScore >= (isLong ? 74 : 76);
+
+  const triadPromoMissingStage: 'VOL' | 'SCORE' | null = triadNearMissEligible
+    ? volumeBlocked
+      ? 'VOL'
+      : 'SCORE'
+    : null;
+
   return {
     symbol,
     pair,
@@ -1162,7 +1188,9 @@ function evaluateDirectionalSequenceInternal(
     rrTp3Ratio: rrRatio,
     leverage: effectiveLeverage,
     alignedIndicators,
-    reasoningSummary
+    reasoningSummary,
+    triadNearMissEligible,
+    triadPromoMissingStage
   };
 }
 

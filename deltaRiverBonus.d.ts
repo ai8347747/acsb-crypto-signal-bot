@@ -7,6 +7,9 @@ export interface DeltaRiverBonusProfileRow {
 
 export interface DeltaRiverBonusResult {
   bonusPoints: number;
+  drCoreBonus?: number;
+  triadBonusPoints?: number;
+  confirmedPillars?: number;
   maxBonus: number;
   matchedTags: string[];
   feedMode: 'LIVE' | 'TAKER' | 'STALE';
@@ -27,8 +30,39 @@ export interface DeltaRiverBonusResult {
   vetoCode?: string | null;
   vetoReason?: string | null;
   shortConfirmed?: boolean;
+  longConfirmed?: boolean;
   clusterDelta: number;
   domImbalancePct: number;
+  bookmap?: {
+    buyIcebergCount: number;
+    sellIcebergCount: number;
+    upStopRunCount: number;
+    downStopRunCount: number;
+    majorBidWallNear: boolean;
+    majorAskWallNear: boolean;
+    majorBidWallUsd: number;
+    majorAskWallUsd: number;
+    bookmapBonusPoints: number;
+    bookmapTags: string[];
+  };
+  coinglass?: {
+    magnetBias: 'SHORT_SQUEEZE_MAGNET' | 'LONG_FLUSH_MAGNET' | 'BALANCED';
+    totalLongLiqUsd: number;
+    totalShortLiqUsd: number;
+    longSlZoneUsd: number;
+    shortSlZoneUsd: number;
+    avgFundingPct: number | null;
+    oiChangePct: number | null;
+    takerBuySellRatio: number | null;
+    topLongShortRatio: number | null;
+    aggregatedOiUsd: number;
+    sources: string[];
+    bonusPoints: number;
+    hardVeto: boolean;
+    vetoCode: string | null;
+    vetoReason: string | null;
+    tags: string[];
+  };
   volumeProfile: {
     pocPrice: number;
     vahPrice: number;
@@ -72,6 +106,37 @@ export function computeDeltaRiverBonusFromSnapshot(params: {
 }): DeltaRiverBonusResult;
 
 export function evaluateDeltaRiverBonusSafe(params: {
+  symbol: string;
+  direction: string;
+  livePrice: number;
+  klines: any[];
+  timeoutMs?: number;
+}): Promise<DeltaRiverBonusResult>;
+
+export function fetchCoinglassFinalistIntel(
+  symbol: string,
+  timeoutMs?: number
+): Promise<{
+  symbol: string;
+  avgFundingPct: number | null;
+  binanceFundingPct: number | null;
+  bybitFundingPct: number | null;
+  okxFundingPct: number | null;
+  aggregatedOiUsd: number;
+  oiChangePct: number | null;
+  topLongShortRatio: number | null;
+  takerBuySellRatio: number | null;
+  sources: string[];
+}>;
+
+export function evaluateCoinGlassLiqAndDerivatives(params: {
+  direction: string;
+  livePrice: number;
+  klines: any[];
+  intel?: any;
+}): NonNullable<DeltaRiverBonusResult['coinglass']>;
+
+export function evaluateTriadFinalistSafe(params: {
   symbol: string;
   direction: string;
   livePrice: number;
