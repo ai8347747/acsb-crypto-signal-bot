@@ -6,6 +6,7 @@ import { SignalDetailsScreen } from './components/SignalDetailsScreen';
 import { MarketScannerScreen } from './components/MarketScannerScreen';
 import { IndicatorsScreen } from './components/IndicatorsScreen';
 import { DeltaRiverTerminal } from './components/DeltaRiverTerminal';
+import { TradeForensicsDashboard } from './components/TradeForensicsDashboard';
 import { AiAnalysisScreen } from './components/AiAnalysisScreen';
 import { AIBotScreen } from './components/AIBotScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
@@ -40,7 +41,8 @@ const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   telegram: 'telegram',
   settings: 'settings',
   notifications: 'notifications',
-  deltariver: 'deltariver'
+  deltariver: 'deltariver',
+  forensics: 'forensics'
 };
 
 function matchesSignalDeepLink(sig: SyncedSignalItem, rawQuery: string): boolean {
@@ -238,8 +240,8 @@ function AppContent() {
         </div>
       )}
 
-      {/* Mobile container wrapper for stunning mobile UX simulation */}
-      <div className="max-w-md mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden">
+      {/* Responsive container: wide workbench for Trade Forensics, mobile-first simulator for standard tabs */}
+      <div className={`${currentScreen === 'forensics' ? 'max-w-[1440px]' : 'max-w-md'} mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden`}>
         {currentScreen === 'home' && (
           <HomeDashboard
             setCurrentScreen={setCurrentScreen}
@@ -275,6 +277,12 @@ function AppContent() {
             setCurrentScreen={setCurrentScreen}
             initialSymbol={deltaRiverInit.symbol}
             initialSide={deltaRiverInit.side}
+          />
+        )}
+        {currentScreen === 'forensics' && (
+          <TradeForensicsDashboard
+            setCurrentScreen={setCurrentScreen}
+            initialTradeId={focusedSignalId}
           />
         )}
         {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}

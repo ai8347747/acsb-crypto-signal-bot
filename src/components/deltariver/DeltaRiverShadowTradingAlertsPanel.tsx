@@ -21,7 +21,8 @@ import {
   type DeltaRiverAlertRule,
   type DeltaRiverAlertType,
   type DeltaRiverTriggeredAlert,
-  calculateRiskBasedPositionSize
+  calculateRiskBasedPositionSize,
+  playDeltaRiverAlertChime
 } from '../../engine/deltaRiverEngine';
 
 interface DeltaRiverShadowTradingAlertsPanelProps {
@@ -41,6 +42,8 @@ interface DeltaRiverShadowTradingAlertsPanelProps {
   onChangeAlertRules: (next: DeltaRiverAlertRule[]) => void;
   triggeredAlerts: DeltaRiverTriggeredAlert[];
   onClearTriggeredAlerts: () => void;
+  audioEnabled?: boolean;
+  onToggleAudio?: () => void;
 }
 
 const ALERT_TYPE_LABELS: Record<DeltaRiverAlertType, string> = {
@@ -76,7 +79,9 @@ export const DeltaRiverShadowTradingAlertsPanel: React.FC<DeltaRiverShadowTradin
   alertRules,
   onChangeAlertRules,
   triggeredAlerts,
-  onClearTriggeredAlerts
+  onClearTriggeredAlerts,
+  audioEnabled = false,
+  onToggleAudio
 }) => {
   // Shadow Order Ticket state
   const [side, setSide] = useState<'LONG' | 'SHORT'>(prefillSide);
@@ -741,7 +746,23 @@ export const DeltaRiverShadowTradingAlertsPanel: React.FC<DeltaRiverShadowTradin
           <span className="text-[11px] font-bold text-white uppercase tracking-wider">
             Triggered Alerts ({triggeredAlerts.length})
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            {onToggleAudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleAudio();
+                  if (!audioEnabled) playDeltaRiverAlertChime('BUY');
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                  audioEnabled
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-[#080C12] border-slate-700 text-slate-400'
+                }`}
+              >
+                Sound {audioEnabled ? 'ON' : 'OFF'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleSendTestTelegram(`Test ping for ${symbol} @ $${fmtPrice(livePrice)}`)}

@@ -22,22 +22,33 @@ import {
   analyzeDomSnapshot,
   evaluateDeltaRiverSideSignals,
   evaluateDeltaRiverAlerts,
-  stepShadowPositions
+  stepShadowPositions,
+  computeBasementOscillators,
+  evaluateGoshaProBlock,
+  computeAutoZonerFib,
+  scanClusterAnomalies,
+  computeSessionProfilesAndNpoc,
+  analyzeTimeAndSalesTape,
+  playDeltaRiverAlertChime,
+  DEFAULT_GOSHA_CONFIG,
+  type GoshaBlockConfig
 } from '../engine/deltaRiverEngine';
 import { useDeltaRiverFeed, intervalToMsClient } from '../hooks/useDeltaRiverFeed';
 import { DeltaRiverClusterProfilePanel } from './deltariver/DeltaRiverClusterProfilePanel';
 import { DeltaRiverOrderFlowDomPanel } from './deltariver/DeltaRiverOrderFlowDomPanel';
 import { DeltaRiverMultiViewDrawPanel } from './deltariver/DeltaRiverMultiViewDrawPanel';
 import { DeltaRiverShadowTradingAlertsPanel } from './deltariver/DeltaRiverShadowTradingAlertsPanel';
+import { DeltaRiverGoshaProPanel } from './deltariver/DeltaRiverGoshaProPanel';
 import { formatDynamicPrice } from '../context/SignalSyncContext';
 
-type TerminalTab = 'flow' | 'cluster' | 'orderflow' | 'multiview' | 'trading' | 'alerts';
+type TerminalTab = 'flow' | 'gosha' | 'cluster' | 'orderflow' | 'multiview' | 'trading' | 'alerts';
 
 const PRESET_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'SUIUSDT'];
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const FLAGS_KEY = 'deltariver_flags_v1';
 const SHADOW_KEY = 'deltariver_shadow_positions_v1';
 const ALERTS_KEY = 'deltariver_alert_rules_v1';
+const GOSHA_KEY = 'deltariver_gosha_cfg_v1';
 
 interface DeltaRiverTerminalProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -56,18 +67,24 @@ function loadStorage<T>(key: string, fallback: T): T {
 }
 
 const FLAG_LABELS: Array<{ key: keyof DeltaRiverFeatureFlags; label: string }> = [
+  { key: 'goshaProBlock', label: 'Gosha PRO' },
+  { key: 'basementOscillators', label: 'Oscillator Divs' },
   { key: 'clusterAnalysis', label: 'Cluster Chart' },
+  { key: 'clusterSearch', label: 'Cluster Search' },
   { key: 'volumeProfile', label: 'Volume Profile' },
   { key: 'autoProfile', label: 'Auto Profile' },
   { key: 'localProfile', label: 'Local Profile' },
+  { key: 'sessionProfilesNpoc', label: 'Session/nPOC' },
   { key: 'hvnLvn', label: 'HVN / LVN' },
   { key: 'cumulativeDelta', label: 'CVD' },
-  { key: 'divergences', label: 'Divergences' },
+  { key: 'divergences', label: 'Delta/Vol Div' },
   { key: 'bigTrades', label: 'Big Trades' },
-  { key: 'impulseLevels', label: 'Impulse Levels' },
+  { key: 'timeAndSalesTape', label: 'Time & Sales' },
+  { key: 'impulseLevels', label: 'Impulse FVG' },
   { key: 'imbalanceDetection', label: 'Imbalance' },
   { key: 'zigZag', label: 'ZigZag' },
-  { key: 'zoner', label: 'Zoner' },
+  { key: 'zoner', label: 'Zoner S/D' },
+  { key: 'autoZonerFib', label: 'Auto-Zoner Fib' },
   { key: 'domLadder', label: 'DOM Ladder' },
   { key: 'heatmap', label: 'Heatmap' },
   { key: 'voloTracker', label: 'VoLO' },
@@ -102,6 +119,12 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
   const [profileMode, setProfileMode] = useState<'AUTO' | 'LOCAL'>('AUTO');
   const [zigZagReversalPct, setZigZagReversalPct] = useState(0.9);
   const [bigTradeMinUsd, setBigTradeMinUsd] = useState(0);
+  const [tapeMinUsd, setTapeMinUsd] = useState(0);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [goshaConfig, setGoshaConfig] = useState<GoshaBlockConfig>(() => ({
+    ...DEFAULT_GOSHA_CONFIG,
+    ...loadStorage<Partial<GoshaBlockConfig>>(GOSHA_KEY, {})
+  }));
 
   // Persistent Shadow Orders & Alerts
   const [shadowPositions, setShadowPositions] = useState<ShadowOrderPosition[]>(() =>
@@ -115,6 +138,10 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
   useEffect(() => {
     try { localStorage.setItem(FLAGS_KEY, JSON.stringify(flags)); } catch { /* ignore */ }
   }, [flags]);
+
+  useEffect(() => {
+    try { localStorage.setItem(GOSHA_KEY, JSON.stringify(goshaConfig)); } catch { /* ignore */ }
+  }, [goshaConfig]);
 
   useEffect(() => {
     try { localStorage.setItem(SHADOW_KEY, JSON.stringify(shadowPositions.slice(0, 80))); } catch { /* ignore */ }
@@ -188,6 +215,45 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
     [feed.livePrice, cluster, profile, orderFlow, dom]
   );
 
+  const oscillators = useMemo(
+    () => computeBasementOscillators(feed.klines, orderFlow.zigZagPivots),
+    [feed.klines, orderFlow.zigZagPivots]
+  );
+
+  const gosha = useMemo(
+    () =>
+      evaluateGoshaProBlock({
+        klines: feed.klines,
+        timeframe,
+        cluster,
+        orderFlow,
+        dom,
+        oscillators,
+        config: goshaConfig
+      }),
+    [feed.klines, timeframe, cluster, orderFlow, dom, oscillators, goshaConfig]
+  );
+
+  const autoZonerFib = useMemo(
+    () => computeAutoZonerFib(feed.klines, orderFlow.zigZagPivots, feed.livePrice),
+    [feed.klines, orderFlow.zigZagPivots, feed.livePrice]
+  );
+
+  const clusterSearch = useMemo(
+    () => scanClusterAnomalies(cluster, 2.4),
+    [cluster]
+  );
+
+  const sessionProfiles = useMemo(
+    () => computeSessionProfilesAndNpoc(feed.klines, feed.livePrice),
+    [feed.klines, feed.livePrice]
+  );
+
+  const timeAndSales = useMemo(
+    () => analyzeTimeAndSalesTape(feed.trades, tapeMinUsd),
+    [feed.trades, tapeMinUsd]
+  );
+
   // Step simulated local positions on live price updates (Exchange Auto Exec strictly OFF)
   useEffect(() => {
     if (!flags.shadowTradingPanel || feed.livePrice <= 0) return;
@@ -212,6 +278,9 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
       });
       if (hits.length === 0) return prevRules;
       setTriggeredAlerts((prev) => [...hits, ...prev].slice(0, 40));
+      if (audioEnabled) {
+        playDeltaRiverAlertChime('BUY');
+      }
       const now = Date.now();
       const hitRuleIds = new Set(hits.map((h) => h.ruleId));
       // Optional silent Telegram relay for rules opted-in by the user
@@ -231,7 +300,7 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
       });
       return prevRules.map((r) => (hitRuleIds.has(r.id) ? { ...r, lastTriggeredAt: now } : r));
     });
-  }, [feed.livePrice, cluster.totalVolume, orderFlow.currentCvd, symbol, flags.alertsEngine]);
+  }, [feed.livePrice, cluster.totalVolume, orderFlow.currentCvd, symbol, flags.alertsEngine, audioEnabled]);
 
   const handleApplyTemplate = (tpl: ChartTemplate) => {
     setFlags({ ...DEFAULT_DELTARIVER_FLAGS, ...tpl.flags });
@@ -261,10 +330,11 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
 
   const tabs: Array<{ id: TerminalTab; label: string }> = [
     { id: 'flow', label: 'S & L Flow' },
+    { id: 'gosha', label: 'Gosha PRO' },
     { id: 'cluster', label: 'Cluster & VP' },
-    { id: 'orderflow', label: 'OrderFlow/DOM' },
+    { id: 'orderflow', label: 'DOM & Tape' },
     { id: 'multiview', label: 'MultiView' },
-    { id: 'trading', label: 'Shadow Panel' },
+    { id: 'trading', label: 'Shadow' },
     { id: 'alerts', label: 'Alerts' }
   ];
 
@@ -421,7 +491,7 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           <Lock className="w-3 h-3" />
           BOT: LIVE SIGNALS
         </span>
-        <span>No Extra Indicators · Exchange Auto: OFF</span>
+        <span>Official + Gosha PRO · Exchange Auto: OFF</span>
       </div>
 
       {/* Symbol & Timeframe Bar */}
@@ -524,13 +594,13 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
       )}
 
       {/* Navigation Tabs */}
-      <div className="grid grid-cols-3 gap-1 mb-3">
+      <div className="flex flex-wrap gap-1 mb-3">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setActiveTab(t.id)}
-            className={`py-1.5 px-1 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer truncate ${
+            className={`py-1.5 px-2.5 rounded-lg border text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === t.id
                 ? 'bg-sky-500/20 border-sky-400/60 text-sky-200'
                 : 'bg-[#0F1622] border-slate-800 text-slate-400 hover:text-white'
@@ -566,6 +636,27 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
             </div>
           </div>
 
+          {/* Paid GOSHA PRO Quick Summary Card */}
+          {flags.goshaProBlock && (
+            <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold text-white">Gosha PRO Block</div>
+                <div className="text-[10px] font-mono truncate text-slate-300">
+                  {gosha.latestSignal
+                    ? gosha.latestSignal.formattedLabel
+                    : `Scanning ${goshaConfig.minCalcDepth} bars · CCI ${oscillators.latest.cci.toFixed(0)} · RSI ${oscillators.latest.rsi.toFixed(0)}`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('gosha')}
+                className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[10px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Open PRO
+              </button>
+            </div>
+          )}
+
           {/* BOTH LONG (L) and SHORT (S) Official DeltaRiver Native Alignments */}
           {renderSideBreakdown(sideSignals.long)}
           {renderSideBreakdown(sideSignals.short)}
@@ -573,10 +664,27 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-2.5 flex items-start gap-2 text-[10px] text-slate-400">
             <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
             <span>
-              Official DeltaRiver native order flow only (Cluster, Volume Profile, CVD, Divergences, Big Trades, Zoner, DOM). No RSI, MACD, CCI, ATR, or Stochastic added.
+              Complete DeltaRiver Official Suite (Free + Paid Gosha PRO Block, Basement MACD/CCI/RSI/Stoch Divergences, Auto-Zoner Fib, Cluster Search, Session nPOC, Time &amp; Sales Tape). Bot live risk core remains unchanged.
             </span>
           </div>
         </div>
+      )}
+
+      {activeTab === 'gosha' && (
+        <DeltaRiverGoshaProPanel
+          symbol={symbol}
+          timeframe={timeframe}
+          livePrice={feed.livePrice}
+          flags={flags}
+          gosha={gosha}
+          goshaConfig={goshaConfig}
+          onChangeGoshaConfig={setGoshaConfig}
+          oscillators={oscillators}
+          onOpenTicket={(s) => {
+            setPrefillSide(s);
+            setActiveTab('trading');
+          }}
+        />
       )}
 
       {activeTab === 'cluster' && (
@@ -596,6 +704,8 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           onChangeProfileMode={setProfileMode}
           rowsPerBar={rowsPerBar}
           onChangeRowsPerBar={setRowsPerBar}
+          clusterSearch={clusterSearch}
+          sessionProfiles={sessionProfiles}
         />
       )}
 
@@ -612,6 +722,10 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           onChangeZigZagPct={setZigZagReversalPct}
           bigTradeMinUsd={bigTradeMinUsd}
           onChangeBigTradeMinUsd={setBigTradeMinUsd}
+          autoZonerFib={autoZonerFib}
+          timeAndSales={timeAndSales}
+          tapeMinUsd={tapeMinUsd}
+          onChangeTapeMinUsd={setTapeMinUsd}
         />
       )}
 
@@ -624,6 +738,10 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           rowsPerBar={rowsPerBar}
           imbalanceRatio={imbalanceRatio}
           onApplyTemplate={handleApplyTemplate}
+          volumeProfile={profile}
+          orderFlow={orderFlow}
+          autoZonerFib={autoZonerFib}
+          gosha={gosha}
         />
       )}
 
@@ -645,6 +763,8 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           onChangeAlertRules={setAlertRules}
           triggeredAlerts={triggeredAlerts}
           onClearTriggeredAlerts={() => setTriggeredAlerts([])}
+          audioEnabled={audioEnabled}
+          onToggleAudio={() => setAudioEnabled((v) => !v)}
         />
       )}
 
@@ -666,6 +786,8 @@ export const DeltaRiverTerminal: React.FC<DeltaRiverTerminalProps> = ({
           onChangeAlertRules={setAlertRules}
           triggeredAlerts={triggeredAlerts}
           onClearTriggeredAlerts={() => setTriggeredAlerts([])}
+          audioEnabled={audioEnabled}
+          onToggleAudio={() => setAudioEnabled((v) => !v)}
         />
       )}
     </div>

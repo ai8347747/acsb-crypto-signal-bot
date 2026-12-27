@@ -152,18 +152,28 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                 : 'Connecting to live Binance 24hr ticker feed...'}
           </p>
         </div>
-        {activeView === 'top50' && (
+        <div className="flex items-center gap-1.5 shrink-0 ml-2">
           <button
             type="button"
-            onClick={handleRescan}
-            disabled={isScanning}
-            className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1.5 hover:bg-emerald-500/25 transition-all cursor-pointer shrink-0 ml-2 disabled:opacity-60"
-            title="Run live Binance market rescan"
+            onClick={() => setCurrentScreen('forensics')}
+            className="bg-blue-600/20 border border-blue-500/40 text-blue-300 text-xs px-2.5 py-1.5 rounded-xl font-bold hover:bg-blue-600/30 transition-all cursor-pointer"
+            title="Open Full Trade Forensics & Indicator Audit"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
-            <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
+            Forensics
           </button>
-        )}
+          {activeView === 'top50' && (
+            <button
+              type="button"
+              onClick={handleRescan}
+              disabled={isScanning}
+              className="bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs px-2.5 py-1.5 rounded-xl font-bold flex items-center gap-1.5 hover:bg-emerald-500/25 transition-all cursor-pointer disabled:opacity-60"
+              title="Run live Binance market rescan"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? 'animate-spin' : ''}`} />
+              <span>{isScanning ? 'Scanning...' : 'Rescan'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Mode Switcher */}

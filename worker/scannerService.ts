@@ -1901,13 +1901,18 @@ export class AcsbScannerService {
       const candidateResults: StrategyEvaluationResult[] = [];
       const candidateCandlesBySymbol = new Map<string, QuantCandleBar[]>();
 
-      // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Dump/Pump Guard
+      // Pre-fetch BTC 15m + 1H bars once per cycle for Completed-Candle BTC Trend & Live Forming-Bar Dump/Pump Guard
       const [btcPRes, btc1hRes] = await Promise.all([
         this.exchange.fetchKlinesWithDiagnostics('BTCUSDT', this.config.entryTimeframe, 120),
         this.exchange.fetchKlinesWithDiagnostics('BTCUSDT', '1h', 120)
       ]);
       const btcCandlesPrimary = btcPRes.candles;
       const btcCandles1h = btc1hRes.candles;
+      const btcLastClosedClose = btcCandlesPrimary.at(-1)?.close || 0;
+      const btcLiveMovePct =
+        btcLastClosedClose > 0 && Number.isFinite(livePrices['BTCUSDT']) && livePrices['BTCUSDT'] > 0
+          ? ((livePrices['BTCUSDT'] - btcLastClosedClose) / btcLastClosedClose) * 100
+          : 0;
 
       // Chunked concurrency (5 pairs per batch with inter-batch cooldown) to avoid exchange 429s
       for (let idx = 0; idx < universe.length; idx += BATCH_CONCURRENCY) {
@@ -2228,12 +2233,41 @@ export class AcsbScannerService {
           }
         }
 
-        // Unified Parallel Data Hub Finalist Step: DeltaRiver Order Flow Hard Vetoes & Bonus (+0 to +15 pts)
+        // Unified Parallel Data Hub Finalist Step: Live BTC Forming-Bar Guard, Anti-Slippage Refresh & DeltaRiver Vetoes
         const primaryCandles = candidateCandlesBySymbol.get(setup.symbol.toUpperCase()) || [];
+        let freshEntryPrice = setup.entryPrice;
+        let freshBtcMovePct = btcLiveMovePct;
+        try {
+          const freshPriceRes = await this.exchange.fetchLivePrices([setup.symbol, 'BTCUSDT']);
+          const freshMap = freshPriceRes?.prices || {};
+          if (Number.isFinite(freshMap[setup.symbol]) && freshMap[setup.symbol] > 0) {
+            freshEntryPrice = freshMap[setup.symbol];
+          }
+          if (btcLastClosedClose > 0 && Number.isFinite(freshMap['BTCUSDT']) && freshMap['BTCUSDT'] > 0) {
+            freshBtcMovePct = ((freshMap['BTCUSDT'] - btcLastClosedClose) / btcLastClosedClose) * 100;
+          }
+        } catch {
+          // Keep cycle live price if fresh ticker lookup fails
+        }
+        if ((setup.direction === 'LONG' && freshBtcMovePct <= -0.35) || (setup.direction === 'SHORT' && freshBtcMovePct >= 0.35)) {
+          rejectedHtf += 1;
+          console.log(`[BTC Live Guard] Skipped ${setup.symbol} ${setup.direction}: BTC live move ${freshBtcMovePct.toFixed(2)}%`);
+          continue;
+        }
+        const lastPrimaryClose = primaryCandles.at(-1)?.close || freshEntryPrice;
+        const entryDriftPct = setup.symbol !== 'BTCUSDT' && lastPrimaryClose > 0
+          ? Math.abs(freshEntryPrice - lastPrimaryClose) / lastPrimaryClose
+          : 0;
+        if (entryDriftPct > 0.0055) {
+          rejectedConfluence += 1;
+          console.log(`[Slippage Guard] Skipped ${setup.symbol} ${setup.direction}: live price drifted ${(entryDriftPct * 100).toFixed(2)}% from 15m close`);
+          continue;
+        }
+
         const drBonus = await evaluateDeltaRiverBonusSafe({
           symbol: setup.symbol,
           direction: setup.direction,
-          livePrice: setup.entryPrice,
+          livePrice: freshEntryPrice,
           klines: primaryCandles,
           timeoutMs: 3500
         });

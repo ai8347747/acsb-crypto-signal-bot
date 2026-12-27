@@ -1,9 +1,11 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   OrderFlowAnalysisResult,
   DomAnalysisResult,
   ClusterAnalysisResult,
-  DeltaRiverFeatureFlags
+  DeltaRiverFeatureFlags,
+  type AutoZonerFibResult,
+  type TimeAndSalesSummary
 } from '../../engine/deltaRiverEngine';
 import type { DomHistoryFrame } from '../../hooks/useDeltaRiverFeed';
 import { formatDynamicPrice } from '../../context/SignalSyncContext';
@@ -20,6 +22,10 @@ interface Props {
   onChangeZigZagPct: (v: number) => void;
   bigTradeMinUsd: number;
   onChangeBigTradeMinUsd: (v: number) => void;
+  autoZonerFib?: AutoZonerFibResult | null;
+  timeAndSales?: TimeAndSalesSummary;
+  tapeMinUsd?: number;
+  onChangeTapeMinUsd?: (v: number) => void;
 }
 
 export const DeltaRiverOrderFlowDomPanel: React.FC<Props> = ({
@@ -33,10 +39,15 @@ export const DeltaRiverOrderFlowDomPanel: React.FC<Props> = ({
   zigZagReversalPct,
   onChangeZigZagPct,
   bigTradeMinUsd,
-  onChangeBigTradeMinUsd
+  onChangeBigTradeMinUsd,
+  autoZonerFib,
+  timeAndSales,
+  tapeMinUsd = 0,
+  onChangeTapeMinUsd
 }) => {
   const heatmapRef = useRef<HTMLCanvasElement | null>(null);
   const cvdRef = useRef<HTMLCanvasElement | null>(null);
+  const [tapeExpanded, setTapeExpanded] = useState(true);
 
   // Render Cumulative Delta (CVD) Canvas
   useEffect(() => {
@@ -319,6 +330,35 @@ export const DeltaRiverOrderFlowDomPanel: React.FC<Props> = ({
               ))}
             </div>
           </div>
+
+          {flags.autoZonerFib && autoZonerFib && (
+            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-slate-300">
+                  Auto-Zoner Fib ({autoZonerFib.direction === 'UP_SWING' ? 'Upswing Retrace' : 'Downswing Retrace'})
+                </span>
+                {autoZonerFib.nearestLevel && (
+                  <span className="font-mono text-amber-300">
+                    Near {autoZonerFib.nearestLevel.label} ({autoZonerFib.nearestLevel.distancePct >= 0 ? '+' : ''}
+                    {autoZonerFib.nearestLevel.distancePct.toFixed(2)}%)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1 font-mono tabular-nums text-[9px]">
+                {autoZonerFib.levels.map((lvl) => (
+                  <div
+                    key={lvl.label}
+                    className={`bg-[#080C12] border rounded px-1.5 py-1 flex items-center justify-between ${
+                      lvl.isGoldenPocket ? 'border-amber-500/40 text-amber-200' : 'border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <span className="font-semibold">{lvl.label}</span>
+                    <span>${formatDynamicPrice(lvl.price)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -448,6 +488,70 @@ export const DeltaRiverOrderFlowDomPanel: React.FC<Props> = ({
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Time & Sales (Tick Tape) & Aggressive Sweep Detector */}
+      {flags.timeAndSalesTape && timeAndSales && (
+        <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setTapeExpanded((v) => !v)}
+              className="font-semibold text-white cursor-pointer text-left"
+            >
+              Time & Sales Tape ({tapeExpanded ? 'Hide' : 'Show'})
+            </button>
+            <div className="flex items-center gap-2">
+              {onChangeTapeMinUsd && (
+                <input
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={tapeMinUsd}
+                  onChange={(e) => onChangeTapeMinUsd(Math.max(0, Number(e.target.value) || 0))}
+                  placeholder="Min $"
+                  title="Minimum fill USD filter"
+                  className="w-20 bg-[#080C12] border border-slate-800 rounded px-1.5 py-0.5 text-[10px] font-mono text-white"
+                />
+              )}
+              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                {timeAndSales.tradesPerSec} t/s · ${Math.round(timeAndSales.usdPerSec).toLocaleString()}/s
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums bg-[#080C12] border border-slate-800 rounded-lg px-2 py-1">
+            <span>
+              Buy Share <strong className={timeAndSales.buyRatioPct >= 50 ? 'text-emerald-400' : 'text-rose-400'}>{timeAndSales.buyRatioPct}%</strong>
+            </span>
+            {timeAndSales.sweepDetected ? (
+              <span className={timeAndSales.sweepDetected.side === 'BUY' ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                {timeAndSales.sweepDetected.side} SWEEP {timeAndSales.sweepDetected.count} fills (${Math.round(timeAndSales.sweepDetected.burstUsd).toLocaleString()})
+              </span>
+            ) : (
+              <span className="text-slate-500">No active multi-level sweep</span>
+            )}
+          </div>
+
+          {tapeExpanded && (
+            <div className="max-h-44 overflow-y-auto space-y-0.5 font-mono tabular-nums text-[10px]">
+              {timeAndSales.recentTrades.length === 0 ? (
+                <div className="py-4 text-center text-slate-500">Awaiting live aggTrade stream...</div>
+              ) : (
+                timeAndSales.recentTrades.slice(0, 24).map((t) => (
+                  <div key={t.id} className="grid grid-cols-[54px_38px_1fr_68px] gap-1 px-1.5 py-0.5 rounded bg-[#080C12]/80">
+                    <span className="text-slate-500">{new Date(t.time).toISOString().slice(11, 19)}</span>
+                    <span className={t.side === 'BUY' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                      {t.side}
+                    </span>
+                    <span className="text-slate-200">${formatDynamicPrice(t.price)}</span>
+                    <span className="text-right text-slate-300">${Math.round(t.quoteQty).toLocaleString()}</span>
+                  </div>
+                ))
+              )}
             </div>
           )}
         </div>

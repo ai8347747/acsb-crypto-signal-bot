@@ -49,6 +49,13 @@ import {
   appendPermanentSettings
 } from './permanentLog.js';
 
+import {
+  buildForensicsOverviewPayload,
+  investigateSingleTrade,
+  loadUnifiedHistoricalTrades,
+  runBatchForensicsAudit
+} from './worker/forensicsServer';
+
 dotenv.config();
 
 const DEFAULT_PYTHON_FASTAPI_URL = 'https://acsb-crypto-signal-bot.onrender.com';
@@ -3318,6 +3325,47 @@ $${live.fmt(tp3Price)}
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Failed closing active trade' });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // DeltaRiver Complete Trade Forensics & Full Indicator Audit Endpoints
+  // -------------------------------------------------------------------------
+  app.get('/api/forensics/overview', async (_req, res) => {
+    try {
+      const payload = await buildForensicsOverviewPayload();
+      res.json(payload);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed loading forensics overview' });
+    }
+  });
+
+  app.post('/api/forensics/investigate', async (req, res) => {
+    try {
+      const tradeId = String(req.body?.tradeId || '').trim();
+      if (!tradeId) {
+        return res.status(400).json({ ok: false, error: 'tradeId is required' });
+      }
+      const loaded = await loadUnifiedHistoricalTrades();
+      const target = loaded.trades.find((t) => t.tradeId === tradeId);
+      if (!target) {
+        return res.status(404).json({ ok: false, error: `Trade ${tradeId} not found in Supabase or local logs` });
+      }
+      const result = await investigateSingleTrade(target);
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(502).json({ ok: false, error: err?.message || 'Failed investigating trade' });
+    }
+  });
+
+  app.post('/api/forensics/batch-audit', async (req, res) => {
+    try {
+      const limit = Math.max(5, Math.min(60, Number(req.body?.limit || 28)));
+      const loaded = await loadUnifiedHistoricalTrades();
+      const batchAudit = await runBatchForensicsAudit(loaded.trades, limit);
+      res.json({ ok: true, batchAudit });
+    } catch (err: any) {
+      res.status(502).json({ ok: false, error: err?.message || 'Failed running batch forensics audit' });
     }
   });
 

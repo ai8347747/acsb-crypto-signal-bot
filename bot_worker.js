@@ -87,7 +87,7 @@ const ROUND_TRIP_FEE_RATE = 0.001; // 0.10% notional round-trip trading fees
 const DEFAULT_MARGIN_USD = 50.0;
 
 // Classic Scanner Quality Thresholds (positive 0-100 scale for BOTH LONG and SHORT)
-// Backtest-tuned for 5x leverage with +10% Net ROI TP / -5% Net ROI SL (~0.90% spot cushion)
+// Quant-tuned for 5x leverage with +10% Net ROI TP / -5% Net ROI SL (~0.90% spot cushion)
 const SHADOW_MODE = false;
 const SIGNAL_MODE = 'LIVE';
 const STRICT_SCORE_THRESHOLD = 80;
@@ -95,15 +95,17 @@ const MIN_SCORE_LONG = 80;
 const MIN_SCORE_SHORT = 82;
 const MIN_ADX_TREND = 18;
 const MAX_ADX_TREND = 30;
+const MAX_LONG_EMA21_DIST_ATR = 2.0;
 const MAX_SHORT_EMA21_DIST_ATR = 1.3;
 const MIN_VOLUME_RATIO = 1.1;
 const MAX_VOLUME_RATIO = 2.2;
-const MIN_ATR14_PCT_FOR_5X = 0.15;
-const MAX_ATR14_PCT_FOR_5X = 0.85; // Matches -5% Net SL room (~0.85% spot at 5x) without over-filtering Dual SuperTrend trends
-const MIN_RSI_LONG = 43;
-const MAX_RSI_LONG = 65;
-const MIN_RSI_SHORT = 36;
+const MIN_ATR14_PCT_FOR_5X = 0.35;
+const MAX_ATR14_PCT_FOR_5X = 0.80; // Empirical sweet spot: enough volatility for +2.1% TP without random -0.9% wick stopouts
+const MIN_RSI_LONG = 44;
+const MAX_RSI_LONG = 62;
+const MIN_RSI_SHORT = 40.5;
 const MAX_RSI_SHORT = 56;
+const MIN_24H_QUOTE_VOL_USDT = Math.max(1_000_000, Number(process.env.MIN_24H_QUOTE_VOL_USDT || 5_000_000));
 const MAX_ABS_FUNDING_RATE_PCT = 0.04; // Block crowded perp funding (>= +0.04% LONG / <= -0.04% SHORT)
 const MAX_TOP_LS_LONG = 2.8;
 const MIN_TOP_LS_SHORT = 0.35;
@@ -401,12 +403,23 @@ async function getAllUsdtPairs() {
     return pairsCache.pairs;
   }
 
-  // 1. Primary: Binance Spot /api/v3/exchangeInfo (via data-api.binance.vision first)
+  // 1. Primary: Binance Spot /api/v3/exchangeInfo + /api/v3/ticker/24hr liquidity filter (excludes illiquid <$2M zombie pairs)
   try {
-    const info = await fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 });
+    const [info, tickers24h] = await Promise.all([
+      fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 }),
+      fetchBinanceJson('/api/v3/ticker/24hr', { timeoutMs: 15_000 }).catch(() => null)
+    ]);
     const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
+    const quoteVolMap = new Map();
+    if (Array.isArray(tickers24h)) {
+      for (const t of tickers24h) {
+        const sym = String(t?.symbol || '').toUpperCase().trim();
+        const qv = parseFloat(t?.quoteVolume);
+        if (sym && Number.isFinite(qv) && qv >= 0) quoteVolMap.set(sym, qv);
+      }
+    }
     const seen = new Set();
-    const binancePairs = [];
+    const candidates = [];
     for (const s of rawSymbols) {
       if (s?.status !== 'TRADING' || s?.quoteAsset !== 'USDT' || s?.isSpotTradingAllowed === false) continue;
       const sym = String(s.symbol || '').toUpperCase().trim();
@@ -415,22 +428,38 @@ async function getAllUsdtPairs() {
       if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
       if (!seen.has(sym)) {
         seen.add(sym);
-        binancePairs.push(sym);
+        candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
       }
     }
-    if (binancePairs.length >= 100) {
+    let binancePairs = candidates
+      .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_24H_QUOTE_VOL_USDT)
+      .sort((a, b) => b.qv - a.qv)
+      .map((c) => c.sym);
+
+    // If overall spot market is very quiet (< 20 pairs >= $5M), step down to >= $2M top 60
+    if (quoteVolMap.size > 0 && binancePairs.length < 20) {
+      binancePairs = candidates
+        .filter((c) => c.qv >= 2_000_000)
+        .sort((a, b) => b.qv - a.qv)
+        .slice(0, 60)
+        .map((c) => c.sym);
+    }
+
+    if (binancePairs.length >= 25) {
       pairsCache.pairs = binancePairs;
       pairsCache.fetchedAtMs = Date.now();
       pairsCache.source = 'binance';
       workerMetrics.universeSize = binancePairs.length;
-      console.log(`[Classic Worker] Universe refreshed: ${binancePairs.length} active USDT pairs (Binance)`);
+      console.log(
+        `[Classic Worker] Universe refreshed: ${binancePairs.length} liquid USDT pairs (Binance >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+      );
       return binancePairs;
     }
   } catch (err) {
     console.warn(`[Classic Worker] Binance exchangeInfo unavailable (${err?.message || err}); falling back to Bybit Linear...`);
   }
 
-  // 2. Fallback: Bybit Linear Tickers API
+  // 2. Fallback: Bybit Linear Tickers API (filter >= $5M 24h linear turnover)
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -444,25 +473,30 @@ async function getAllUsdtPairs() {
       const json = await res.json();
       const rows = Array.isArray(json?.result?.list) ? json.result.list : [];
       const seen = new Set();
-      const bybitPairs = [];
+      const bybitCandidates = [];
       for (const row of rows) {
         const sym = String(row?.symbol || '').toUpperCase().trim();
         const lastPx = parseFloat(row?.lastPrice);
+        const turnover24h = parseFloat(row?.turnover24h || '0');
         if (!sym.endsWith('USDT') || sym.includes('-') || !/^[A-Z0-9]+USDT$/.test(sym)) continue;
         if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
         const base = sym.replace(/USDT$/, '');
         if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
         if (!seen.has(sym)) {
           seen.add(sym);
-          bybitPairs.push(sym);
+          bybitCandidates.push({ sym, qv: Number.isFinite(turnover24h) ? turnover24h : 0 });
         }
       }
-      if (bybitPairs.length >= 100) {
+      const bybitPairs = bybitCandidates
+        .filter((c) => c.qv >= Math.max(MIN_24H_QUOTE_VOL_USDT, 5_000_000))
+        .sort((a, b) => b.qv - a.qv)
+        .map((c) => c.sym);
+      if (bybitPairs.length >= 25) {
         pairsCache.pairs = bybitPairs;
         pairsCache.fetchedAtMs = Date.now();
         pairsCache.source = 'bybit';
         workerMetrics.universeSize = bybitPairs.length;
-        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} active USDT pairs (Bybit Linear fallback)`);
+        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} liquid USDT pairs (Bybit Linear fallback)`);
         return bybitPairs;
       }
     } finally {
@@ -1206,13 +1240,48 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
   const isVerifiedInstitutional = !opposingBlocked && confluenceConditionsMet >= 4;
   const rawScore =
     dirComposite > 0
-      ? Math.round(45 + dirComposite * 0.55 + sameSignBonus + (macdAligned ? 4 : 0))
+      ? Math.round(44 + dirComposite * 0.34 + sameSignBonus * 0.6 + (macdAligned ? 4 : 0))
       : Math.max(0, Math.round(35 + dirComposite * 0.35));
   const score = normalizeScorePct(
     isVerifiedInstitutional && dirComposite > 0
-      ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(99, Math.round(rawScore * 1.15)))
+      ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(90, rawScore))
       : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore))
   );
+
+  // Compute 90-bar Volume Profile levels for structural POC SL-shield & VAH/VAL boundary gate
+  let vpPocPrice = 0;
+  let vpVahPrice = 0;
+  let vpValPrice = 0;
+  const vpBars = Array.isArray(k15m) ? k15m.slice(-90) : [];
+  if (vpBars.length >= 15) {
+    const lo = Math.min(...vpBars.map((b) => b.low));
+    const hi = Math.max(...vpBars.map((b) => b.high));
+    const step = Math.max((hi - lo) / 24, 1e-12);
+    const acc = Array.from({ length: 24 }, (_, idx) => ({ mid: lo + (idx + 0.5) * step, vol: 0 }));
+    for (const b of vpBars) {
+      const mid = (b.high + b.low + b.close) / 3;
+      const idx = Math.max(0, Math.min(23, Math.floor((mid - lo) / step)));
+      acc[idx].vol += Math.max(0, b.volume);
+    }
+    const totVol = acc.reduce((s, r) => s + r.vol, 0);
+    if (totVol > 0) {
+      let pocIdx = 0;
+      for (let i = 1; i < acc.length; i++) if (acc[i].vol > acc[pocIdx].vol) pocIdx = i;
+      let va = acc[pocIdx].vol;
+      let lIdx = pocIdx;
+      let hIdx = pocIdx;
+      while (va < totVol * 0.7 && (lIdx > 0 || hIdx < acc.length - 1)) {
+        const lv = lIdx > 0 ? acc[lIdx - 1].vol : -1;
+        const hv = hIdx < acc.length - 1 ? acc[hIdx + 1].vol : -1;
+        if (hv >= lv && hIdx < acc.length - 1) { hIdx++; va += hv; }
+        else if (lIdx > 0) { lIdx--; va += lv; }
+        else break;
+      }
+      vpPocPrice = acc[pocIdx].mid;
+      vpVahPrice = lo + (hIdx + 1) * step;
+      vpValPrice = lo + lIdx * step;
+    }
+  }
 
   const volumeRatio = tf15m.volumeSpike;
   const combinedReasons = Array.from(new Set([...tf15m.reasons, ...tf1h.reasons])).slice(0, 3);
@@ -1251,6 +1320,9 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
     htf4hTrend,
     avgAtrPct,
     volumeRatio,
+    vpPocPrice,
+    vpVahPrice,
+    vpValPrice,
     confluenceConditionsMet,
     isVerifiedInstitutional,
     reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || `${sequenceUsed} +10% Net Core`,
@@ -1284,6 +1356,19 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard) {
   }
   if (analysis.direction === 'SHORT' && analysis.ema21DistAtr15m > MAX_SHORT_EMA21_DIST_ATR) {
     return 'EmaDist';
+  }
+  if (analysis.direction === 'LONG' && analysis.ema21DistAtr15m > MAX_LONG_EMA21_DIST_ATR) {
+    return 'EmaDist';
+  }
+
+  // Parabolic Volume Profile POC Extension Guard (> 2.2% beyond POC)
+  const px = Number(analysis.livePrice || 0);
+  if (px > 0 && analysis.vpPocPrice > 0) {
+    if (analysis.direction === 'LONG') {
+      if ((px - analysis.vpPocPrice) / analysis.vpPocPrice > 0.022) return 'PocSl';
+    } else {
+      if ((analysis.vpPocPrice - px) / analysis.vpPocPrice > 0.022) return 'PocSl';
+    }
   }
 
   const diConfirmed =
@@ -2538,24 +2623,37 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
   const topCandidates = [];
   const lockBlocks = [];
   const rejectCounts = {
-    Htf: 0, Ribbon: 0, EmaDist: 0, Adx: 0, Exh: 0, Macd: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0,
-    Funding: 0, Confluence: 0, ConflictSkipped: 0, MutexLock: 0, FlipCooldown: 0, DrVeto: 0, Dedup: 0, Cap: 0, SaveErr: 0
+    Htf: 0, Ribbon: 0, EmaDist: 0, VaBoundary: 0, PocSl: 0, Adx: 0, Exh: 0, Macd: 0, BtcGuard: 0, Vol: 0, Rsi: 0, Atr: 0,
+    Funding: 0, Confluence: 0, ConflictSkipped: 0, MutexLock: 0, FlipCooldown: 0, DrVeto: 0, Slippage: 0, Dedup: 0, Cap: 0, SaveErr: 0
   };
 
   const evaluateSequenceGates = (analysis, symbol, btcGuard) =>
     evaluateSpecialistGateSet(analysis, symbol, btcGuard);
 
   {
-    // 3. Completed-candle BTC Dump/Pump Guard (limit=100 ensures 99 completed bars >= 55)
-    let btcGuard = { btcTrendBias: 0, vetoLong: false, vetoShort: false, drop1BarPct: 0, drop4BarPct: 0, volRatio: 1.0 };
+    // 3. Completed-candle BTC Dump/Pump Guard + Live Forming-Bar BTC Guard
+    let btcGuard = { btcTrendBias: 0, vetoLong: false, vetoShort: false, drop1BarPct: 0, drop4BarPct: 0, volRatio: 1.0, liveMovePct: 0 };
+    let btcLastClosedClose = 0;
     try {
       const [btc15m, btc1h] = await Promise.all([
         fetchKlines('BTCUSDT', ENTRY_TIMEFRAME, { limit: 100, includeOpen: false }),
         fetchKlines('BTCUSDT', '1h', { limit: 100, includeOpen: false })
       ]);
       btcGuard = evaluateBtcCompletedGuard(btc15m, btc1h);
+      const btcLive = livePrices['BTCUSDT'];
+      const btcLastClosed = btc15m?.at(-1)?.close;
+      if (Number.isFinite(btcLastClosed) && btcLastClosed > 0) {
+        btcLastClosedClose = btcLastClosed;
+      }
+      const liveMovePct =
+        Number.isFinite(btcLive) && btcLastClosedClose > 0
+          ? ((btcLive - btcLastClosedClose) / btcLastClosedClose) * 100
+          : 0;
+      btcGuard.liveMovePct = Number(liveMovePct.toFixed(3));
+      if (liveMovePct <= -0.35) btcGuard.vetoLong = true;
+      if (liveMovePct >= 0.35) btcGuard.vetoShort = true;
       console.log(
-        `[BTC Guard] Bias=${btcGuard.btcTrendBias.toFixed(1)} | 1b=${btcGuard.drop1BarPct}% 4b=${btcGuard.drop4BarPct}% Vol=${btcGuard.volRatio}x | VetoL=${btcGuard.vetoLong} VetoS=${btcGuard.vetoShort}`
+        `[BTC Guard] Bias=${btcGuard.btcTrendBias.toFixed(1)} | 1b=${btcGuard.drop1BarPct}% 4b=${btcGuard.drop4BarPct}% Live=${btcGuard.liveMovePct}% Vol=${btcGuard.volRatio}x | VetoL=${btcGuard.vetoLong} VetoS=${btcGuard.vetoShort}`
       );
     } catch (err) {
       console.warn(`[BTC Guard] Unavailable (${err.message}); continuing neutral.`);
@@ -2736,9 +2834,49 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
 
-        const newSig = createSignalFromAnalysis(analysis, startedAt, btcGuard, futuresSentiment);
+        // Refresh fresh live ticker price for finalist (eliminates 30-90s scan-start stale price, slippage & mid-scan BTC dump)
+        let freshPrice = item.livePrice;
+        let freshBtcVeto = false;
+        try {
+          const freshMap = await fetchLivePricesMap([symbol, 'BTCUSDT']);
+          if (freshMap[symbol] > 0) freshPrice = freshMap[symbol];
+          if (freshMap['BTCUSDT'] > 0 && btcLastClosedClose > 0) {
+            const freshBtcMovePct = ((freshMap['BTCUSDT'] - btcLastClosedClose) / btcLastClosedClose) * 100;
+            if (analysis.direction === 'LONG' && freshBtcMovePct <= -0.35) {
+              freshBtcVeto = true;
+              console.log(`[BTC Live Guard] Skipped ${symbol} LONG: BTC dumping ${freshBtcMovePct.toFixed(2)}% on live forming bar`);
+            } else if (analysis.direction === 'SHORT' && freshBtcMovePct >= 0.35) {
+              freshBtcVeto = true;
+              console.log(`[BTC Live Guard] Skipped ${symbol} SHORT: BTC pumping +${freshBtcMovePct.toFixed(2)}% on live forming bar`);
+            }
+          }
+          if (!freshBtcVeto && symbol !== 'BTCUSDT' && freshPrice > 0) {
+            const lastClosed15mClose = k15m.at(-1)?.close || freshPrice;
+            const driftPct = lastClosed15mClose > 0 ? Math.abs(freshPrice - lastClosed15mClose) / lastClosed15mClose : 0;
+            if (driftPct > 0.0055) {
+              rejectCounts.Slippage++;
+              console.log(`[Slippage Guard] Skipped ${symbol} ${analysis.direction}: live price drifted ${(driftPct * 100).toFixed(2)}% from 15m close`);
+              continue;
+            }
+          }
+        } catch {
+          // Keep batch livePrice if fresh ticker fails
+        }
+        if (freshBtcVeto) {
+          rejectCounts.BtcGuard++;
+          continue;
+        }
+        analysis.livePrice = freshPrice;
+        const vpReGate = evaluateSpecialistGateSet(analysis, symbol, btcGuard);
+        if (vpReGate) {
+          if (rejectCounts[vpReGate] !== undefined) rejectCounts[vpReGate]++;
+          continue;
+        }
+
+        const emitNowMs = Date.now();
+        const newSig = createSignalFromAnalysis(analysis, emitNowMs, btcGuard, futuresSentiment);
         const cooldownKey = getSignalCooldownKey(newSig.symbol, newSig.timeframe, newSig.direction);
-        if ((signalCooldownMap.get(cooldownKey) || 0) > 0 && startedAt - signalCooldownMap.get(cooldownKey) < SIGNAL_COOLDOWN_MS) {
+        if ((signalCooldownMap.get(cooldownKey) || 0) > 0 && emitNowMs - signalCooldownMap.get(cooldownKey) < SIGNAL_COOLDOWN_MS) {
           rejectCounts.Dedup++;
           continue;
         }
@@ -2749,7 +2887,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           newSig.symbol,
           newSig.timeframe,
           newSig.direction,
-          startedAt
+          emitNowMs
         );
         if (dbLock.blocked) {
           if (dbLock.lockType === 'DB_ACTIVE_OPPOSITE' || dbLock.lockType === 'DB_ACTIVE_SAME') {
@@ -2777,7 +2915,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         const deltaRiverBonus = await evaluateDeltaRiverBonusSafe({
           symbol: newSig.symbol,
           direction: newSig.direction,
-          livePrice: item.livePrice,
+          livePrice: freshPrice,
           klines: k15m,
           timeoutMs: 3500
         });

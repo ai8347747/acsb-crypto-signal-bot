@@ -2,9 +2,13 @@ import React, { useState } from 'react';
 import {
   ClusterAnalysisResult,
   VolumeProfileResult,
-  DeltaRiverFeatureFlags
+  DeltaRiverFeatureFlags,
+  type ClusterSearchAnomaly,
+  type SessionProfileSummary
 } from '../../engine/deltaRiverEngine';
 import { formatDynamicPrice } from '../../context/SignalSyncContext';
+
+type ClusterDisplayMode = 'bid_ask' | 'vol_delta' | 'histogram' | 'gradient';
 
 interface Props {
   cluster: ClusterAnalysisResult;
@@ -22,6 +26,8 @@ interface Props {
   onChangeProfileMode: (m: 'AUTO' | 'LOCAL') => void;
   rowsPerBar: number;
   onChangeRowsPerBar: (n: number) => void;
+  clusterSearch?: { anomalies: ClusterSearchAnomaly[]; unfinishedHighCount: number; unfinishedLowCount: number };
+  sessionProfiles?: { sessions: SessionProfileSummary[]; nakedPocs: Array<{ session: string; price: number; distancePct: number }> };
 }
 
 export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
@@ -39,9 +45,12 @@ export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
   profileMode,
   onChangeProfileMode,
   rowsPerBar,
-  onChangeRowsPerBar
+  onChangeRowsPerBar,
+  clusterSearch,
+  sessionProfiles
 }) => {
   const [subView, setSubView] = useState<'footprint' | 'vbp' | 'vbt'>('footprint');
+  const [displayMode, setDisplayMode] = useState<ClusterDisplayMode>('bid_ask');
   const maxProfileVol = Math.max(...profile.rows.map((r) => r.totalVol), 1e-9);
   const maxTimeVol = Math.max(...cluster.volumeByTime.map((t) => t.volume), 1e-9);
   const maxVbpVol = Math.max(...cluster.volumeByPrice.map((v) => v.totalVol), 1e-9);
@@ -173,17 +182,41 @@ export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
       {/* A. Cluster Chart / VbP / VbT */}
       {flags.clusterAnalysis && (
         <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <h3 className="font-semibold text-white">
               {subView === 'footprint'
-                ? 'Cluster Footprint (Bid × Ask)'
+                ? 'Cluster Footprint'
                 : subView === 'vbp'
                 ? 'Volume by Price'
                 : 'Volume by Time'}
             </h3>
-            <span className="text-[10px] text-slate-400 font-mono">
-              Imbalances: {cluster.imbalanceEvents.length}
-            </span>
+            {subView === 'footprint' ? (
+              <div className="flex items-center gap-1 bg-[#080C12] p-0.5 rounded-lg border border-slate-800">
+                {(
+                  [
+                    { id: 'bid_ask', label: 'Bid × Ask' },
+                    { id: 'vol_delta', label: 'Vol + Δ' },
+                    { id: 'histogram', label: 'Histogram' },
+                    { id: 'gradient', label: 'Gradient' }
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setDisplayMode(m.id)}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer whitespace-nowrap ${
+                      displayMode === m.id ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-[10px] text-slate-400 font-mono">
+                Imbalances: {cluster.imbalanceEvents.length}
+              </span>
+            )}
           </div>
 
           {cluster.candles.length === 0 ? (
@@ -198,7 +231,7 @@ export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
                   return (
                     <div
                       key={bar.openTime}
-                      className="w-[116px] shrink-0 bg-[#080C12] border border-slate-800 rounded-lg p-1.5 space-y-1 font-mono tabular-nums"
+                      className="w-[122px] shrink-0 bg-[#080C12] border border-slate-800 rounded-lg p-1.5 space-y-1 font-mono tabular-nums"
                     >
                       <div className="flex items-center justify-between text-[9px] text-slate-400 border-b border-slate-800/80 pb-1">
                         <span>{fmtTime(bar.openTime)}</span>
@@ -216,13 +249,68 @@ export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
                             ? 'bg-emerald-500/20'
                             : r.imbalanceSell
                             ? 'bg-rose-500/20'
+                            : displayMode === 'gradient'
+                            ? r.delta >= 0
+                              ? 'bg-emerald-500/15'
+                              : 'bg-rose-500/15'
                             : '';
+
+                          if (displayMode === 'histogram') {
+                            return (
+                              <div
+                                key={idx}
+                                className={`relative text-[9px] px-1 py-0.5 rounded overflow-hidden ${rowBg} ${
+                                  r.passesFilter ? 'opacity-100' : 'opacity-30'
+                                }`}
+                                title={`Price $${formatDynamicPrice(r.priceMid)} | Vol ${r.totalVol.toFixed(1)} | Δ ${r.delta.toFixed(1)}`}
+                              >
+                                <div
+                                  className={`absolute inset-y-0 left-0 ${r.delta >= 0 ? 'bg-emerald-500/35' : 'bg-rose-500/35'}`}
+                                  style={{ width: `${Math.round(intensity * 100)}%` }}
+                                />
+                                <div className="relative z-10 flex items-center justify-between">
+                                  <span className="text-slate-200">{r.totalVol.toFixed(1)}</span>
+                                  <span className={r.delta >= 0 ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+                                    {r.delta >= 0 ? '+' : ''}{r.delta.toFixed(1)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          if (displayMode === 'vol_delta') {
+                            return (
+                              <div
+                                key={idx}
+                                className={`flex items-center justify-between text-[9px] px-1 py-0.5 rounded ${rowBg} ${
+                                  r.passesFilter ? 'opacity-100' : 'opacity-30'
+                                }`}
+                                title={`Price $${formatDynamicPrice(r.priceMid)} | Bid ${r.bidVol.toFixed(2)} | Ask ${r.askVol.toFixed(2)}`}
+                              >
+                                <span className="text-slate-200">{r.totalVol.toFixed(1)}</span>
+                                <span className={r.delta >= 0 ? 'text-emerald-400 font-semibold' : 'text-rose-400 font-semibold'}>
+                                  {r.delta >= 0 ? '+' : ''}{r.delta.toFixed(1)}
+                                </span>
+                              </div>
+                            );
+                          }
+
                           return (
                             <div
                               key={idx}
                               className={`grid grid-cols-3 text-[9px] px-1 py-0.5 rounded ${rowBg} ${
                                 r.passesFilter ? 'opacity-100' : 'opacity-30'
                               }`}
+                              style={
+                                displayMode === 'gradient' && !r.isPoc
+                                  ? {
+                                      backgroundColor:
+                                        r.delta >= 0
+                                          ? `rgba(16, 185, 129, ${(0.08 + intensity * 0.42).toFixed(2)})`
+                                          : `rgba(244, 63, 94, ${(0.08 + intensity * 0.42).toFixed(2)})`
+                                    }
+                                  : undefined
+                              }
                               title={`Price $${formatDynamicPrice(r.priceMid)} | Bid ${r.bidVol.toFixed(2)} | Ask ${r.askVol.toFixed(2)} | Delta ${r.delta.toFixed(2)}`}
                             >
                               <span className={r.imbalanceSell ? 'text-rose-300 font-bold' : 'text-rose-400/90'}>
@@ -376,6 +464,78 @@ export const DeltaRiverClusterProfilePanel: React.FC<Props> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Cluster Search Anomaly Scanner & Unfinished Auctions */}
+      {flags.clusterSearch && clusterSearch && (
+        <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <h3 className="font-semibold text-white">Cluster Search & Unfinished Auctions</h3>
+            <span className="text-[10px] font-mono tabular-nums text-slate-400">
+              UF High {clusterSearch.unfinishedHighCount} · UF Low {clusterSearch.unfinishedLowCount}
+            </span>
+          </div>
+          {clusterSearch.anomalies.length === 0 ? (
+            <div className="text-[10px] text-slate-500">
+              No anomalous volume clusters or unfinished auctions above 2.4x mean in range.
+            </div>
+          ) : (
+            <div className="max-h-44 overflow-y-auto space-y-1 font-mono tabular-nums text-[10px]">
+              {clusterSearch.anomalies.slice(0, 12).map((a) => (
+                <div
+                  key={a.id}
+                  className="bg-[#080C12] border border-slate-800 rounded px-2 py-1 grid grid-cols-[1fr_74px_56px_44px] items-center gap-1"
+                >
+                  <span className={a.bias === 'BULLISH' ? 'text-emerald-400 font-semibold truncate' : a.bias === 'BEARISH' ? 'text-rose-400 font-semibold truncate' : 'text-slate-300 truncate'}>
+                    {a.kind.replace('_', ' ')}
+                  </span>
+                  <span className="text-white">${formatDynamicPrice(a.price)}</span>
+                  <span className={a.delta >= 0 ? 'text-emerald-300 text-right' : 'text-rose-300 text-right'}>
+                    {a.delta >= 0 ? '+' : ''}{a.delta.toFixed(1)}
+                  </span>
+                  <span className="text-amber-300 text-right">{a.volMultiple}x</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Session Volume Profiles (Tokyo / London / NY) + Naked POC (nPOC) */}
+      {flags.sessionProfilesNpoc && sessionProfiles && (
+        <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <h3 className="font-semibold text-white">Session Profiles & Naked POC (nPOC)</h3>
+            <span className="text-[10px] font-mono text-amber-300">
+              {sessionProfiles.nakedPocs.length} Untested nPOC
+            </span>
+          </div>
+
+          {sessionProfiles.sessions.length === 0 ? (
+            <div className="text-[10px] text-slate-500">Collecting multi-session candle history...</div>
+          ) : (
+            <div className="space-y-1.5 font-mono tabular-nums text-[10px]">
+              {sessionProfiles.sessions.map((s) => (
+                <div
+                  key={s.session}
+                  className="bg-[#080C12] border border-slate-800 rounded-lg px-2.5 py-2 space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-sans font-semibold text-slate-200">{s.session}</span>
+                    <span className={s.isNakedPoc ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+                      {s.isNakedPoc ? 'NAKED POC' : `${s.bars} bars`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 text-[9px] text-slate-400">
+                    <span>POC <strong className="text-amber-300">${formatDynamicPrice(s.pocPrice)}</strong></span>
+                    <span>VAH <strong className="text-emerald-300">${formatDynamicPrice(s.vahPrice)}</strong></span>
+                    <span>VAL <strong className="text-rose-300">${formatDynamicPrice(s.valPrice)}</strong></span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

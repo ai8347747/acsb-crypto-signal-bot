@@ -410,13 +410,21 @@ export function computeDeltaRiverBonusFromSnapshot({
     stackedSellImbalance = sellDominantBars >= 2;
   }
 
-  // 6. Hard Order-Flow Vetoes & Stricter SHORT Confirmation
+  // 6. Hard Order-Flow Vetoes, Value Area Extension Vetoes & Symmetric Confirmation
   let hardVeto = false;
   let vetoCode = null;
   let vetoReason = null;
   let shortConfirmed = true;
+  let longConfirmed = true;
+
+  // Parabolic Volume Profile extension guard (2.2% max away from POC prevents extreme mean-reversion traps without choking trend breakouts)
+  const MAX_POC_DIST_PCT = 0.022;
 
   if (isLong) {
+    const hasPosCvd = runningCvd > 0 && cvdSlope >= 0;
+    const strongBidAbsorption = domImbalancePct >= 15 && clusterDelta > 0;
+    longConfirmed = runningCvd >= 0 ? (hasPosCvd || clusterDelta > 0 || domImbalancePct >= 8) : strongBidAbsorption;
+
     if (stackedSellImbalance && fallingCvd) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_STACKED_SELL';
@@ -425,12 +433,28 @@ export function computeDeltaRiverBonusFromSnapshot({
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_ASK_WALL';
       vetoReason = 'Blocked LONG: Heavy Ask Wall directly above entry with falling CVD';
+    } else if (runningCvd < 0 && clusterDelta < 0) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_LONG_NEG_FLOW';
+      vetoReason = `Blocked LONG: Both cumulative CVD (${runningCvd.toFixed(0)}) and recent Delta (${clusterDelta.toFixed(0)}) are negative`;
+    } else if (runningCvd < 0 && domImbalancePct < 15) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_LONG_NEG_CVD';
+      vetoReason = `Blocked LONG: Negative cumulative CVD (${runningCvd.toFixed(0)}) without strong bid absorption (DOM ${domImbalancePct.toFixed(1)}%)`;
+    } else if (pocPrice > 0 && (price - pocPrice) / pocPrice > MAX_POC_DIST_PCT) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_LONG_SL_ABOVE_POC';
+      vetoReason = `Blocked LONG: Parabolic extension +${(((price - pocPrice) / pocPrice) * 100).toFixed(2)}% above POC ($${pocPrice.toFixed(6)})`;
+    } else if (!longConfirmed) {
+      hardVeto = true;
+      vetoCode = 'DR_LONG_UNCONFIRMED';
+      vetoReason = `Blocked LONG: Insufficient bullish order flow (CVD=${runningCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
     }
   } else {
     const pocHvnSupplyRejection =
       (nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone;
-    const cvdNeg = runningCvd < 0 || clusterDelta < 0;
-    const bearishDomOrRejection = domImbalancePct <= -5 || pocHvnSupplyRejection;
+    const cvdNeg = runningCvd < 0 || (clusterDelta < 0 && cvdSlope < 0);
+    const bearishDomOrRejection = domImbalancePct <= -8 || (pocHvnSupplyRejection && domImbalancePct <= -2);
     shortConfirmed = cvdNeg && bearishDomOrRejection;
 
     if (stackedBuyImbalance && risingCvd) {
@@ -441,6 +465,10 @@ export function computeDeltaRiverBonusFromSnapshot({
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_ABSORPTION';
       vetoReason = 'Blocked SHORT: Buyer absorption (VoLO/Bid Wall) at Demand zone with rising CVD';
+    } else if (pocPrice > 0 && (pocPrice - price) / pocPrice > MAX_POC_DIST_PCT) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_SHORT_SL_BELOW_POC';
+      vetoReason = `Blocked SHORT: Parabolic extension -${(((pocPrice - price) / pocPrice) * 100).toFixed(2)}% below POC ($${pocPrice.toFixed(6)})`;
     } else if (!shortConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_SHORT_UNCONFIRMED';
@@ -453,9 +481,15 @@ export function computeDeltaRiverBonusFromSnapshot({
   const matchedTags = [];
 
   if (isLong) {
-    if (runningCvd > 0 || clusterDelta > 0 || cvdBullDiv) {
+    if (runningCvd > 0 && cvdSlope >= 0) {
       bonusPoints += 5;
       matchedTags.push(cvdBullDiv ? 'Bull Delta Div' : 'CVD+');
+    } else if (cvdBullDiv && clusterDelta > 0) {
+      bonusPoints += 3;
+      matchedTags.push('Bull Delta Div');
+    } else if (clusterDelta > 0) {
+      bonusPoints += 2;
+      matchedTags.push('Delta+');
     }
     if ((nearPoc && price >= pocPrice * 0.992) || nearHvnSupport || nearDemandZone) {
       bonusPoints += 5;
@@ -463,14 +497,20 @@ export function computeDeltaRiverBonusFromSnapshot({
       else if (nearHvnSupport) matchedTags.push('HVN Support');
       else matchedTags.push('Demand Zone');
     }
-    if (domImbalancePct >= 8 || (hasBidWall && clusterDelta >= 0)) {
+    if (domImbalancePct >= 10 || (hasBidWall && clusterDelta >= 0)) {
       bonusPoints += 5;
-      matchedTags.push(domImbalancePct >= 8 ? 'DOM Bullish' : 'Buyer Absorption');
+      matchedTags.push(domImbalancePct >= 10 ? 'DOM Bullish' : 'Buyer Absorption');
     }
   } else {
-    if (runningCvd < 0 || clusterDelta < 0 || cvdBearDiv) {
+    if (runningCvd < 0 && cvdSlope <= 0) {
       bonusPoints += 5;
       matchedTags.push(cvdBearDiv ? 'Bear Delta Div' : 'CVD-');
+    } else if (cvdBearDiv && clusterDelta < 0) {
+      bonusPoints += 3;
+      matchedTags.push('Bear Delta Div');
+    } else if (clusterDelta < 0) {
+      bonusPoints += 2;
+      matchedTags.push('Delta-');
     }
     if ((nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone) {
       bonusPoints += 5;
@@ -478,9 +518,9 @@ export function computeDeltaRiverBonusFromSnapshot({
       else if (nearHvnResist) matchedTags.push('HVN Resist');
       else matchedTags.push('Supply Zone');
     }
-    if (domImbalancePct <= -8 || (hasAskWall && clusterDelta <= 0)) {
+    if (domImbalancePct <= -10 || (hasAskWall && clusterDelta <= 0)) {
       bonusPoints += 5;
-      matchedTags.push(domImbalancePct <= -8 ? 'DOM Bearish' : 'Ask Wall');
+      matchedTags.push(domImbalancePct <= -10 ? 'DOM Bearish' : 'Ask Wall');
     }
   }
 
@@ -509,6 +549,7 @@ export function computeDeltaRiverBonusFromSnapshot({
     hardVeto,
     vetoCode,
     vetoReason,
+    longConfirmed,
     shortConfirmed,
     clusterDelta: Number(clusterDelta.toFixed(2)),
     domImbalancePct: Number(domImbalancePct.toFixed(1)),

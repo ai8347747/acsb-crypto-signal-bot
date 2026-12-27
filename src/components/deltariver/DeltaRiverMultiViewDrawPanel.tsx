@@ -26,6 +26,10 @@ import {
   type DrawingToolType,
   type ChartDrawingObject,
   type ChartTemplate,
+  type VolumeProfileResult,
+  type OrderFlowAnalysisResult,
+  type AutoZonerFibResult,
+  type GoshaBlockResult,
   getActiveTradingSessions,
   computeRulerMeasurement
 } from '../../engine/deltaRiverEngine';
@@ -39,6 +43,10 @@ interface DeltaRiverMultiViewDrawPanelProps {
   rowsPerBar: number;
   imbalanceRatio: number;
   onApplyTemplate: (tpl: ChartTemplate) => void;
+  volumeProfile?: VolumeProfileResult;
+  orderFlow?: OrderFlowAnalysisResult;
+  autoZonerFib?: AutoZonerFibResult | null;
+  gosha?: GoshaBlockResult;
 }
 
 const DRAWINGS_KEY = 'deltariver_drawings_v1';
@@ -115,6 +123,13 @@ interface SyncChartPaneProps {
   onPaneChange: (next: PaneConfig) => void;
   jumpTimeMs: number | null;
   isPrimary: boolean;
+  overlayProfile?: VolumeProfileResult;
+  overlayOrderFlow?: OrderFlowAnalysisResult;
+  overlayAutoZoner?: AutoZonerFibResult | null;
+  overlayGosha?: GoshaBlockResult;
+  showProfileOverlay?: boolean;
+  showZigZagOverlay?: boolean;
+  showGoshaOverlay?: boolean;
 }
 
 const SyncChartPane: React.FC<SyncChartPaneProps> = ({
@@ -137,7 +152,14 @@ const SyncChartPane: React.FC<SyncChartPaneProps> = ({
   onRulerUpdate,
   onPaneChange,
   jumpTimeMs,
-  isPrimary
+  isPrimary,
+  overlayProfile,
+  overlayOrderFlow,
+  overlayAutoZoner,
+  overlayGosha,
+  showProfileOverlay = false,
+  showZigZagOverlay = false,
+  showGoshaOverlay = false
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draftStart, setDraftStart] = useState<{ time: number; price: number } | null>(null);
@@ -566,6 +588,84 @@ const SyncChartPane: React.FC<SyncChartPaneProps> = ({
             );
           })}
 
+          {/* On-Chart DeltaRiver Overlays (POC/VAH/VAL, Auto-Zoner Fib, ZigZag, Gosha) */}
+          {isPrimary && showProfileOverlay && overlayProfile && overlayProfile.pocPrice > 0 && (
+            <g pointerEvents="none">
+              {[
+                { price: overlayProfile.vahPrice, color: '#38BDF8', label: 'VAH' },
+                { price: overlayProfile.pocPrice, color: '#F59E0B', label: 'POC' },
+                { price: overlayProfile.valPrice, color: '#38BDF8', label: 'VAL' }
+              ].map((lvl) => {
+                if (lvl.price < dims.pLow || lvl.price > dims.pHigh) return null;
+                const y = dims.yOfPrice(lvl.price);
+                return (
+                  <g key={lvl.label}>
+                    <line x1={dims.padL} x2={dims.padL + dims.plotW} y1={y} y2={y} stroke={lvl.color} strokeWidth={1} strokeDasharray="4 3" strokeOpacity={0.75} />
+                    <text x={dims.padL + 4} y={y - 2} fill={lvl.color} fontSize={7.5} fontFamily="monospace">
+                      {lvl.label}
+                    </text>
+                  </g>
+                );
+              })}
+              {overlayAutoZoner?.levels
+                .filter((f) => f.ratio === 0.382 || f.ratio === 0.5 || f.ratio === 0.618 || f.ratio === 0.786)
+                .map((f) => {
+                  if (f.price < dims.pLow || f.price > dims.pHigh) return null;
+                  const y = dims.yOfPrice(f.price);
+                  return (
+                    <g key={f.label}>
+                      <line x1={dims.padL + dims.plotW * 0.45} x2={dims.padL + dims.plotW} y1={y} y2={y} stroke={f.isGoldenPocket ? '#A855F7' : '#64748B'} strokeWidth={0.8} strokeDasharray="2 2" />
+                      <text x={dims.padL + dims.plotW - 28} y={y - 2} fill={f.isGoldenPocket ? '#C084FC' : '#94A3B8'} fontSize={7} fontFamily="monospace">
+                        {f.label}
+                      </text>
+                    </g>
+                  );
+                })}
+            </g>
+          )}
+
+          {isPrimary && showZigZagOverlay && overlayOrderFlow && overlayOrderFlow.zigZagPivots.length >= 2 && (
+            <polyline
+              fill="none"
+              stroke="#38BDF8"
+              strokeWidth={1.3}
+              strokeOpacity={0.8}
+              pointerEvents="none"
+              points={overlayOrderFlow.zigZagPivots
+                .filter((p) => p.time >= dims.tMin && p.time <= dims.tMax)
+                .map((p) => `${dims.xOfTime(p.time)},${dims.yOfPrice(p.price)}`)
+                .join(' ')}
+            />
+          )}
+
+          {isPrimary && showGoshaOverlay && overlayGosha && overlayGosha.signals.length > 0 && (
+            <g pointerEvents="none">
+              {overlayGosha.signals
+                .filter((s) => s.time >= dims.tMin && s.time <= dims.tMax)
+                .slice(0, 8)
+                .map((sig) => {
+                  const cx = dims.xOfTime(sig.time);
+                  const cy = dims.yOfPrice(sig.price) + (sig.side === 'BUY' ? 12 : -10);
+                  return (
+                    <g key={sig.id}>
+                      <circle cx={cx} cy={dims.yOfPrice(sig.price)} r={3} fill={sig.side === 'BUY' ? '#10B981' : '#F43F5E'} />
+                      <text
+                        x={cx}
+                        y={Math.max(dims.padT + 8, Math.min(dims.padT + dims.plotH - 2, cy))}
+                        textAnchor="middle"
+                        fill={sig.side === 'BUY' ? '#34D399' : '#FB7185'}
+                        fontSize={7.5}
+                        fontWeight="bold"
+                        fontFamily="monospace"
+                      >
+                        {sig.side === 'BUY' ? 'G+' : 'G-'} {sig.probabilityPct}%
+                      </text>
+                    </g>
+                  );
+                })}
+            </g>
+          )}
+
           {/* Saved Drawings */}
           {activeDrawings.map(renderDrawing)}
 
@@ -636,9 +736,13 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
   flags,
   rowsPerBar,
   imbalanceRatio,
-  onApplyTemplate
+  onApplyTemplate,
+  volumeProfile,
+  orderFlow,
+  autoZonerFib,
+  gosha
 }) => {
-  const [multiViewCount, setMultiViewCount] = useState<1 | 2 | 4>(1);
+  const [multiViewCount, setMultiViewCount] = useState<1 | 2 | 3 | 4>(1);
   const [syncEnabled, setSyncEnabled] = useState(true);
   const [syncTime, setSyncTime] = useState<number | null>(null);
   const [syncPrice, setSyncPrice] = useState<number | null>(null);
@@ -646,6 +750,9 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
   const [drawColor, setDrawColor] = useState(DRAW_COLORS[0]);
   const [sharedObjects, setSharedObjects] = useState(flags.sharedObjects);
   const [showSessions, setShowSessions] = useState(flags.tradingSessions);
+  const [showProfileOverlay, setShowProfileOverlay] = useState(true);
+  const [showZigZagOverlay, setShowZigZagOverlay] = useState(true);
+  const [showGoshaOverlay, setShowGoshaOverlay] = useState(true);
   const [drawings, setDrawings] = useState<ChartDrawingObject[]>(() => loadJson<ChartDrawingObject[]>(DRAWINGS_KEY, []));
   const [templates, setTemplates] = useState<ChartTemplate[]>(() => loadJson<ChartTemplate[]>(TEMPLATES_KEY, []));
   const [templateName, setTemplateName] = useState('');
@@ -812,6 +919,7 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
           {([
             { n: 1 as const, icon: Square, label: '1' },
             { n: 2 as const, icon: Columns2, label: '2' },
+            { n: 3 as const, icon: Columns2, label: '3' },
             { n: 4 as const, icon: Grid2x2, label: '4' }
           ]).map((opt) => {
             const Icon = opt.icon;
@@ -834,7 +942,7 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
           })}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setSyncEnabled((v) => !v)}
@@ -869,6 +977,39 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
             }`}
           >
             Sessions
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowProfileOverlay((v) => !v)}
+            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+              showProfileOverlay
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                : 'bg-[#080C12] border-slate-800 text-slate-400'
+            }`}
+          >
+            POC/Fib
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowZigZagOverlay((v) => !v)}
+            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+              showZigZagOverlay
+                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                : 'bg-[#080C12] border-slate-800 text-slate-400'
+            }`}
+          >
+            ZigZag
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGoshaOverlay((v) => !v)}
+            className={`px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+              showGoshaOverlay
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-[#080C12] border-slate-800 text-slate-400'
+            }`}
+          >
+            Gosha
           </button>
         </div>
       </div>
@@ -983,6 +1124,13 @@ export const DeltaRiverMultiViewDrawPanel: React.FC<DeltaRiverMultiViewDrawPanel
           onPaneChange={() => undefined}
           jumpTimeMs={jumpTimeMs}
           isPrimary
+          overlayProfile={volumeProfile}
+          overlayOrderFlow={orderFlow}
+          overlayAutoZoner={autoZonerFib}
+          overlayGosha={gosha}
+          showProfileOverlay={showProfileOverlay}
+          showZigZagOverlay={showZigZagOverlay}
+          showGoshaOverlay={showGoshaOverlay}
         />
         {multiViewCount > 1 &&
           secondaryPanes.slice(0, multiViewCount - 1).map((pane, idx) => {

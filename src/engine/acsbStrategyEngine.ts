@@ -130,8 +130,53 @@ export interface StrategyEvaluationResult {
 
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const MAX_VOLUME_RATIO = 2.2;
-const MIN_ATR14_PCT_FOR_5X = 0.15;
-const MAX_ATR14_PCT_FOR_5X = 0.85;
+const MIN_ATR14_PCT_FOR_5X = 0.35;
+const MAX_ATR14_PCT_FOR_5X = 0.80;
+
+function computeQuickVolumeProfileLevels(candles: OhlcvCandle[]): {
+  pocPrice: number;
+  vahPrice: number;
+  valPrice: number;
+} {
+  const slice = candles.slice(-90);
+  if (slice.length < 15) return { pocPrice: 0, vahPrice: 0, valPrice: 0 };
+  const low = Math.min(...slice.map((b) => b.low));
+  const high = Math.max(...slice.map((b) => b.high));
+  const step = Math.max((high - low) / 24, 1e-12);
+  const acc = Array.from({ length: 24 }, (_, idx) => ({ mid: low + (idx + 0.5) * step, vol: 0 }));
+  for (const b of slice) {
+    const mid = (b.high + b.low + b.close) / 3;
+    const idx = Math.max(0, Math.min(23, Math.floor((mid - low) / step)));
+    acc[idx].vol += Math.max(0, b.volume);
+  }
+  const totalVol = acc.reduce((s, r) => s + r.vol, 0);
+  if (totalVol <= 0) return { pocPrice: 0, vahPrice: 0, valPrice: 0 };
+  let pocIdx = 0;
+  for (let i = 1; i < acc.length; i++) {
+    if (acc[i].vol > acc[pocIdx].vol) pocIdx = i;
+  }
+  let vaVol = acc[pocIdx].vol;
+  let loIdx = pocIdx;
+  let hiIdx = pocIdx;
+  while (vaVol < totalVol * 0.7 && (loIdx > 0 || hiIdx < acc.length - 1)) {
+    const lv = loIdx > 0 ? acc[loIdx - 1].vol : -1;
+    const hv = hiIdx < acc.length - 1 ? acc[hiIdx + 1].vol : -1;
+    if (hv >= lv && hiIdx < acc.length - 1) {
+      hiIdx++;
+      vaVol += hv;
+    } else if (loIdx > 0) {
+      loIdx--;
+      vaVol += lv;
+    } else {
+      break;
+    }
+  }
+  return {
+    pocPrice: acc[pocIdx].mid,
+    vahPrice: low + (hiIdx + 1) * step,
+    valPrice: low + loIdx * step
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Core Math Utilities (Completed-Candle Classic Scanner Core)
@@ -814,14 +859,14 @@ function evaluateDirectionalSequenceInternal(
     ? macd.histogram > 0 && macd.histogram >= macd.prevHistogram * 0.95
     : macd.histogram < 0 && macd.histogram <= macd.prevHistogram * 0.95;
 
-  const rawScore = Math.round(45 + dirComposite * 0.55 + sameSignBonus + (macdAligned ? 4 : 0));
+  const rawScore = Math.round(44 + dirComposite * 0.34 + sameSignBonus * 0.6 + (macdAligned ? 4 : 0));
   const scoreCeilingGate = !opposingBlocked && confluenceConditionsMet >= 4;
   const confluenceScore = Math.max(
     0,
     Math.min(
-      99,
+      90,
       scoreCeilingGate
-        ? Math.max(80, Math.round(rawScore * 1.15))
+        ? Math.max(80, Math.min(90, rawScore))
         : Math.min(78, rawScore)
     )
   );
@@ -836,7 +881,7 @@ function evaluateDirectionalSequenceInternal(
     (emaStackAligned ? 11 : 0) +
       (dualSuperTrendAligned ? 14 : corePrimary.superTrend.direction === (isLong ? 'BULLISH' : 'BEARISH') ? 7 : 0)
   );
-  const safeRsi = isLong ? rsi14 >= 43 && rsi14 <= 65 : rsi14 >= 36 && rsi14 <= 56;
+  const safeRsi = isLong ? rsi14 >= 44 && rsi14 <= 62 : rsi14 >= 40.5 && rsi14 <= 56;
   const momentumScore = (safeRsi ? 12 : 4) + (macdAligned ? 8 : 2);
   const diAligned = isLong ? adxData.plusDi > adxData.minusDi : adxData.minusDi > adxData.plusDi;
   const volatilityScore =
@@ -887,13 +932,26 @@ function evaluateDirectionalSequenceInternal(
     alignedIndicators.push('EMA Ribbon (9/21/50)');
   }
 
-  // Gate 2B: EMA21 Distance Guard (SHORT entries must stay <= 1.3 ATR from EMA21)
+  // Gate 2B: EMA21 Distance Guard (SHORT <= 1.3 ATR, LONG <= 2.0 ATR)
   const shortTooStretched = !isLong && Math.abs(corePrimary.ema21DistAtr) > 1.3;
-  if (shortTooStretched) {
+  const longTooStretched = isLong && Math.abs(corePrimary.ema21DistAtr) > 2.0;
+  if (shortTooStretched || longTooStretched) {
     blockReasons.push(
-      `SHORT EMA21 stretched (${Math.abs(corePrimary.ema21DistAtr).toFixed(2)} ATR > 1.30 max)`
+      `${targetDirection} EMA21 stretched (${Math.abs(corePrimary.ema21DistAtr).toFixed(2)} ATR > ${isLong ? '2.00' : '1.30'} max)`
     );
-    missingCriteria.push('EMA21 <= 1.3 ATR');
+    missingCriteria.push(`EMA21 <= ${isLong ? '2.0' : '1.3'} ATR`);
+  }
+
+  // Gate 2C: Parabolic Volume Profile Extension Guard (> 2.2% beyond POC)
+  const vpLevels = computeQuickVolumeProfileLevels(primary);
+  const slAbovePoc = isLong && vpLevels.pocPrice > 0 && (livePrice - vpLevels.pocPrice) / vpLevels.pocPrice > 0.022;
+  const slBelowPoc = !isLong && vpLevels.pocPrice > 0 && (vpLevels.pocPrice - livePrice) / vpLevels.pocPrice > 0.022;
+  const vpLocationBlocked = slAbovePoc || slBelowPoc;
+  if (slAbovePoc || slBelowPoc) {
+    blockReasons.push(
+      `Parabolic extension beyond POC (${vpLevels.pocPrice.toFixed(6)}) — >2.2% fair-value stretch`
+    );
+    missingCriteria.push('POC Extension <= 2.2%');
   }
 
   // Gate 3: Wilder ADX Window (18 <= ADX <= 30), Rising ADX, +DI/-DI
@@ -901,14 +959,14 @@ function evaluateDirectionalSequenceInternal(
   const adxAboveCeiling = adxData.adx > maxAdx;
   const adxBelowFloor = adxData.adx < cfg.minAdx;
   const adxExhaustionVeto = adxAboveCeiling;
-  const adxBlocked = adxBelowFloor || adxAboveCeiling || !adxData.adxRising || !diAligned || shortTooStretched;
+  const adxBlocked = adxBelowFloor || adxAboveCeiling || !adxData.adxRising || !diAligned || shortTooStretched || longTooStretched || vpLocationBlocked;
   if (adxBlocked) {
     if (adxExhaustionVeto) {
       blockReasons.push(
         `ADX Ceiling Exhaustion (${adxData.adx.toFixed(1)} > ${maxAdx} max)`
       );
       missingCriteria.push(`ADX ${adxData.adx.toFixed(1)} > ${maxAdx}`);
-    } else if (!shortTooStretched) {
+    } else if (!shortTooStretched && !longTooStretched && !vpLocationBlocked) {
       blockReasons.push(
         `ADX ${adxData.adx.toFixed(1)} (range ${cfg.minAdx}-${maxAdx}, rising=${adxData.adxRising ? 'Y' : 'N'}, DI=${diAligned ? 'OK' : 'OPP'})`
       );
@@ -953,18 +1011,18 @@ function evaluateDirectionalSequenceInternal(
     alignedIndicators.push(`Vol ${volumeRatio.toFixed(2)}x Sweet Spot`);
   }
 
-  // Gate 7: Asymmetric RSI zone (43-65 LONG / 36-56 SHORT)
+  // Gate 7: Calibrated RSI safe zone (44-62 LONG / 40.5-56 SHORT)
   if (!safeRsi) {
-    blockReasons.push(`RSI ${rsi14.toFixed(1)} outside ${isLong ? '43-65' : '36-56'} safe zone`);
+    blockReasons.push(`RSI ${rsi14.toFixed(1)} outside ${isLong ? '44-62' : '40.5-56'} safe zone`);
     missingCriteria.push(`RSI ${rsi14.toFixed(0)}`);
   } else {
     alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Safe Zone`);
   }
 
-  // Gate 8: ATR14 5x SL Cushion (0.15% - 0.85%)
+  // Gate 8: ATR14 Momentum & 5x SL Cushion (0.35% - 0.80%)
   const atrBlocked = atrPct < MIN_ATR14_PCT_FOR_5X || atrPct > MAX_ATR14_PCT_FOR_5X;
   if (atrBlocked) {
-    blockReasons.push(`ATR14 ${atrPct.toFixed(2)}% outside 0.15%-0.85% (5x SL cushion)`);
+    blockReasons.push(`ATR14 ${atrPct.toFixed(2)}% outside 0.35%-0.80% (5x SL sweet spot)`);
     missingCriteria.push(`ATR ${atrPct.toFixed(2)}%`);
   }
 

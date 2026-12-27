@@ -54,17 +54,21 @@ export interface DeltaRiverDepthSnapshot {
 // ---------------------------------------------------------------------------
 export interface DeltaRiverFeatureFlags {
   clusterAnalysis: boolean;
+  clusterSearch: boolean;
   volumeProfile: boolean;
   autoProfile: boolean;
   localProfile: boolean;
+  sessionProfilesNpoc: boolean;
   hvnLvn: boolean;
   cumulativeDelta: boolean;
   divergences: boolean;
   bigTrades: boolean;
+  timeAndSalesTape: boolean;
   impulseLevels: boolean;
   imbalanceDetection: boolean;
   zigZag: boolean;
   zoner: boolean;
+  autoZonerFib: boolean;
   domLadder: boolean;
   heatmap: boolean;
   voloTracker: boolean;
@@ -72,28 +76,36 @@ export interface DeltaRiverFeatureFlags {
   sharedObjects: boolean;
   shadowTradingPanel: boolean;
   alertsEngine: boolean;
+  basementOscillators: boolean;
+  goshaProBlock: boolean;
 }
 
 export const DEFAULT_DELTARIVER_FLAGS: DeltaRiverFeatureFlags = {
   clusterAnalysis: true,
+  clusterSearch: true,
   volumeProfile: true,
   autoProfile: true,
   localProfile: false,
+  sessionProfilesNpoc: true,
   hvnLvn: true,
   cumulativeDelta: true,
   divergences: true,
   bigTrades: true,
+  timeAndSalesTape: true,
   impulseLevels: true,
   imbalanceDetection: true,
   zigZag: true,
   zoner: true,
+  autoZonerFib: true,
   domLadder: true,
   heatmap: true,
   voloTracker: true,
   tradingSessions: true,
   sharedObjects: true,
   shadowTradingPanel: true,
-  alertsEngine: true
+  alertsEngine: true,
+  basementOscillators: true,
+  goshaProBlock: true
 };
 
 // ---------------------------------------------------------------------------
@@ -1168,7 +1180,7 @@ export interface ChartTemplate {
   flags: DeltaRiverFeatureFlags;
   rowsPerBar: number;
   imbalanceRatio: number;
-  multiViewCount: 1 | 2 | 4;
+  multiViewCount: 1 | 2 | 3 | 4;
   createdAt: number;
 }
 
@@ -1698,3 +1710,5 @@ export function evaluateDeltaRiverSideSignals(params: {
 
   return { long: makeSummary('LONG'), short: makeSummary('SHORT') };
 }
+
+export * from './deltaRiverProModules';
