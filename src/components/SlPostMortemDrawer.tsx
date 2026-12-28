@@ -184,17 +184,27 @@ function loadTradingViewScript(): Promise<void> {
   tvScriptPromise = new Promise<void>((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>('script[data-acsb-tv="true"]');
     if (existing) {
-      existing.addEventListener('load', () => resolve());
-      existing.addEventListener('error', () => reject(new Error('TradingView script failed to load')));
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          tvScriptPromise = null;
+          existing.remove();
+          reject(new Error('TradingView script failed to load'));
+        },
+        { once: true }
+      );
       return;
     }
     const script = document.createElement('script');
     script.src = 'https://s3.tradingview.com/tv.js';
     script.async = true;
+    script.crossOrigin = 'anonymous';
     script.dataset.acsbTv = 'true';
     script.onload = () => resolve();
     script.onerror = () => {
       tvScriptPromise = null;
+      script.remove();
       reject(new Error('TradingView widget blocked or unreachable'));
     };
     document.head.appendChild(script);
@@ -357,12 +367,16 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
           TradingView?: { widget?: new (opts: Record<string, unknown>) => unknown };
         }).TradingView?.widget;
 
-        if (!containerEl || !TvCtor) {
+        if (!containerEl || typeof TvCtor !== 'function') {
           setTvLoadError('TradingView widget unavailable in this browser');
           return;
         }
+        const cleanPair = String(signal.symbol || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!cleanPair) {
+          setTvLoadError('Invalid symbol for TradingView chart');
+          return;
+        }
         containerEl.replaceChildren();
-        const cleanPair = signal.symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
         new TvCtor({
           autosize: true,
           symbol: `BINANCE:${cleanPair}`,

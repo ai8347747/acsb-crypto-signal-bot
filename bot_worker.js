@@ -3,7 +3,8 @@
  * ACSB 24/7 Cloud Worker — CLASSIC SCANNER ONLY (GitHub Actions + Supabase PostgreSQL)
  *
  * Exclusively runs the Classic Multi-Timeframe Scanner (15m primary + 1H/4H MTF alignment,
- * EMA Ribbon 9/21/50, RSI Momentum, MACD Histogram, Taker Flow/Volume Spike, BOS/Bollinger).
+ * EMA Ribbon 9/21/50 + 1H EMA200, Dual SuperTrend, ADX/DI, RSI, MACD, ATR, Volume Profile POC,
+ * BTC Guard) with TRIAD_V2 finalist checks (DeltaRiver + Bookmap + CoinGlass).
  * SUPER TEN Engine (super_ten_engine.py / obi_engine.py) has been completely removed.
  *
  * Key Guarantees:
@@ -1584,20 +1585,6 @@ function calcMacd(closes) {
     hist: (macdLine[last] ?? 0) - (signalLine[last] ?? 0),
     prevHist: (macdLine[prev] ?? 0) - (signalLine[prev] ?? 0)
   };
-}
-
-function calcBollinger(closes, period = 20, mult = 2) {
-  if (closes.length < period) {
-    const last = closes[closes.length - 1] || 0;
-    return { upper: last, middle: last, lower: last, bandwidthPct: 0 };
-  }
-  const slice = closes.slice(-period);
-  const mean = slice.reduce((acc, v) => acc + v, 0) / period;
-  const variance = slice.reduce((acc, v) => acc + (v - mean) ** 2, 0) / period;
-  const std = Math.sqrt(variance);
-  const upper = mean + mult * std;
-  const lower = mean - mult * std;
-  return { upper, middle: mean, lower, bandwidthPct: mean > 0 ? ((upper - lower) / mean) * 100 : 0 };
 }
 
 function calcAtr(candles, period = 14) {
