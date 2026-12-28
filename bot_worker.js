@@ -97,11 +97,11 @@ const MIN_SCORE_SHORT = 82;
 const MIN_ADX_TREND = 18;
 const MAX_ADX_TREND = 30;
 const MAX_LONG_EMA21_DIST_ATR = 2.0;
-const MAX_SHORT_EMA21_DIST_ATR = 1.3;
+const MAX_SHORT_EMA21_DIST_ATR = 1.6;
 const MIN_VOLUME_RATIO = 1.1;
 const MAX_VOLUME_RATIO = 2.2;
-const MIN_ATR14_PCT_FOR_5X = 0.35;
-const MAX_ATR14_PCT_FOR_5X = 0.80; // Empirical sweet spot: enough volatility for +2.1% TP without random -0.9% wick stopouts
+const MIN_ATR14_PCT_FOR_5X = 0.30;
+const MAX_ATR14_PCT_FOR_5X = 1.10; // Calibrated sweet spot for 5x leverage (+10% Net TP / -5% Net SL)
 const MIN_RSI_LONG = 44;
 const MAX_RSI_LONG = 62;
 const MIN_RSI_SHORT = 40.5;
@@ -398,66 +398,93 @@ function isAllowedUsdtBaseAsset(baseAsset) {
   return true;
 }
 
+async function fetchBinanceFuturesJson(endpoint, { timeoutMs = 15_000 } = {}) {
+  if (fapiGeoBlocked) {
+    throw new Error('Binance Futures geo-blocked (cached)');
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://fapi.binance.com${endpoint}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) {
+        fapiGeoBlocked = true;
+      }
+      const err = new Error(`Binance Futures ${endpoint} -> HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function getAllUsdtPairs() {
   const now = Date.now();
-  if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length >= 100 && now - pairsCache.fetchedAtMs < PAIRS_CACHE_TTL_MS) {
+  const minCacheSize = pairsCache.source === 'bybit' ? 50 : 100;
+  if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length >= minCacheSize && now - pairsCache.fetchedAtMs < PAIRS_CACHE_TTL_MS) {
     return pairsCache.pairs;
   }
 
-  // 1. Primary: Binance Spot /api/v3/exchangeInfo + /api/v3/ticker/24hr liquidity filter (excludes illiquid <$2M zombie pairs)
-  try {
-    const [info, tickers24h] = await Promise.all([
-      fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 }),
-      fetchBinanceJson('/api/v3/ticker/24hr', { timeoutMs: 15_000 }).catch(() => null)
-    ]);
-    const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
-    const quoteVolMap = new Map();
-    if (Array.isArray(tickers24h)) {
-      for (const t of tickers24h) {
-        const sym = String(t?.symbol || '').toUpperCase().trim();
-        const qv = parseFloat(t?.quoteVolume);
-        if (sym && Number.isFinite(qv) && qv >= 0) quoteVolMap.set(sym, qv);
+  // 1. Primary: Binance Futures USDT Perpetuals (/fapi/v1/exchangeInfo + /fapi/v1/ticker/24hr)
+  if (!fapiGeoBlocked) {
+    try {
+      const [info, tickers24h] = await Promise.all([
+        fetchBinanceFuturesJson('/fapi/v1/exchangeInfo', { timeoutMs: 15_000 }),
+        fetchBinanceFuturesJson('/fapi/v1/ticker/24hr', { timeoutMs: 15_000 }).catch(() => null)
+      ]);
+      const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
+      const quoteVolMap = new Map();
+      if (Array.isArray(tickers24h)) {
+        for (const t of tickers24h) {
+          const sym = String(t?.symbol || '').toUpperCase().trim();
+          const qv = parseFloat(t?.quoteVolume);
+          if (sym && Number.isFinite(qv) && qv >= 0) quoteVolMap.set(sym, qv);
+        }
       }
-    }
-    const seen = new Set();
-    const candidates = [];
-    for (const s of rawSymbols) {
-      if (s?.status !== 'TRADING' || s?.quoteAsset !== 'USDT' || s?.isSpotTradingAllowed === false) continue;
-      const sym = String(s.symbol || '').toUpperCase().trim();
-      const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
-      if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
-      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
-      if (!seen.has(sym)) {
-        seen.add(sym);
-        candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
+      const seen = new Set();
+      const candidates = [];
+      for (const s of rawSymbols) {
+        if (s?.status !== 'TRADING' || s?.contractType !== 'PERPETUAL' || s?.quoteAsset !== 'USDT') continue;
+        const sym = String(s.symbol || '').toUpperCase().trim();
+        const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
+        if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+        if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+        if (!seen.has(sym)) {
+          seen.add(sym);
+          candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
+        }
       }
-    }
-    let binancePairs = candidates
-      .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_24H_QUOTE_VOL_USDT)
-      .sort((a, b) => b.qv - a.qv)
-      .map((c) => c.sym);
-
-    // If overall spot market is very quiet (< 20 pairs >= $5M), step down to >= $2M top 60
-    if (quoteVolMap.size > 0 && binancePairs.length < 20) {
-      binancePairs = candidates
-        .filter((c) => c.qv >= 2_000_000)
+      let futuresPairs = candidates
+        .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_24H_QUOTE_VOL_USDT)
         .sort((a, b) => b.qv - a.qv)
-        .slice(0, 60)
         .map((c) => c.sym);
-    }
 
-    if (binancePairs.length >= 25) {
-      pairsCache.pairs = binancePairs;
-      pairsCache.fetchedAtMs = Date.now();
-      pairsCache.source = 'binance';
-      workerMetrics.universeSize = binancePairs.length;
-      console.log(
-        `[Classic Worker] Universe refreshed: ${binancePairs.length} liquid USDT pairs (Binance >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
-      );
-      return binancePairs;
+      // If overall futures market is very quiet (< 20 pairs >= $5M), step down to >= $2M top 60
+      if (quoteVolMap.size > 0 && futuresPairs.length < 20) {
+        futuresPairs = candidates
+          .filter((c) => c.qv >= 2_000_000)
+          .sort((a, b) => b.qv - a.qv)
+          .slice(0, 60)
+          .map((c) => c.sym);
+      }
+
+      if (futuresPairs.length >= 25) {
+        pairsCache.pairs = futuresPairs;
+        pairsCache.fetchedAtMs = Date.now();
+        pairsCache.source = 'binance-futures';
+        workerMetrics.universeSize = futuresPairs.length;
+        console.log(
+          `[Classic Worker] Universe refreshed: ${futuresPairs.length} liquid USDT perpetuals (Binance Futures >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+        );
+        return futuresPairs;
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] Binance Futures exchangeInfo unavailable (${err?.message || err}); falling back to Bybit Linear...`);
     }
-  } catch (err) {
-    console.warn(`[Classic Worker] Binance exchangeInfo unavailable (${err?.message || err}); falling back to Bybit Linear...`);
   }
 
   // 2. Fallback: Bybit Linear Tickers API (filter >= $5M 24h linear turnover)
@@ -497,17 +524,72 @@ async function getAllUsdtPairs() {
         pairsCache.fetchedAtMs = Date.now();
         pairsCache.source = 'bybit';
         workerMetrics.universeSize = bybitPairs.length;
-        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} liquid USDT pairs (Bybit Linear fallback)`);
+        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} liquid USDT perpetuals (Bybit Linear fallback)`);
         return bybitPairs;
       }
     } finally {
       clearTimeout(timeout);
     }
   } catch (err) {
-    console.warn(`[Classic Worker] Bybit Linear universe fallback failed (${err?.message || err})`);
+    console.warn(`[Classic Worker] Bybit Linear universe fallback failed (${err?.message || err}); falling back to Binance Spot...`);
   }
 
-  // 3. Final emergency fallback: preserve last valid cache if any, else hardcoded TOP_USDT_PAIRS
+  // 3. Fallback: Binance Spot /api/v3/exchangeInfo + /api/v3/ticker/24hr liquidity filter
+  try {
+    const [info, tickers24h] = await Promise.all([
+      fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 }),
+      fetchBinanceJson('/api/v3/ticker/24hr', { timeoutMs: 15_000 }).catch(() => null)
+    ]);
+    const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
+    const quoteVolMap = new Map();
+    if (Array.isArray(tickers24h)) {
+      for (const t of tickers24h) {
+        const sym = String(t?.symbol || '').toUpperCase().trim();
+        const qv = parseFloat(t?.quoteVolume);
+        if (sym && Number.isFinite(qv) && qv >= 0) quoteVolMap.set(sym, qv);
+      }
+    }
+    const seen = new Set();
+    const candidates = [];
+    for (const s of rawSymbols) {
+      if (s?.status !== 'TRADING' || s?.quoteAsset !== 'USDT' || s?.isSpotTradingAllowed === false) continue;
+      const sym = String(s.symbol || '').toUpperCase().trim();
+      const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
+      if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+      if (!seen.has(sym)) {
+        seen.add(sym);
+        candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
+      }
+    }
+    let binancePairs = candidates
+      .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_24H_QUOTE_VOL_USDT)
+      .sort((a, b) => b.qv - a.qv)
+      .map((c) => c.sym);
+
+    if (quoteVolMap.size > 0 && binancePairs.length < 20) {
+      binancePairs = candidates
+        .filter((c) => c.qv >= 2_000_000)
+        .sort((a, b) => b.qv - a.qv)
+        .slice(0, 60)
+        .map((c) => c.sym);
+    }
+
+    if (binancePairs.length >= 25) {
+      pairsCache.pairs = binancePairs;
+      pairsCache.fetchedAtMs = Date.now();
+      pairsCache.source = 'binance';
+      workerMetrics.universeSize = binancePairs.length;
+      console.log(
+        `[Classic Worker] Universe refreshed: ${binancePairs.length} liquid USDT pairs (Binance Spot fallback >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+      );
+      return binancePairs;
+    }
+  } catch (err) {
+    console.warn(`[Classic Worker] Binance Spot universe fallback failed (${err?.message || err})`);
+  }
+
+  // 4. Final emergency fallback: preserve last valid cache if any, else hardcoded TOP_USDT_PAIRS
   if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length > 0) {
     workerMetrics.universeSize = pairsCache.pairs.length;
     return pairsCache.pairs;
@@ -634,7 +716,7 @@ async function fetchBinanceFuturesKlines(symbol, interval, { limit = 120, startT
       signal: controller.signal
     });
     if (!res.ok) {
-      if (res.status === 451) fapiGeoBlocked = true;
+      if (res.status === 451 || res.status === 403) fapiGeoBlocked = true;
       if (res.status === 400) fapiInvalidSymbols.set(upperSym, Date.now() + SPOT_INVALID_TTL_MS);
       return [];
     }
@@ -691,10 +773,28 @@ async function fetchLivePricesMap(symbols) {
   if (!Array.isArray(symbols) || symbols.length === 0) return priceMap;
   const wanted = new Set(symbols);
 
-  // For 350+ symbols, ?symbols=[...] exceeds URL limits cleanly; fetch full ticker array in 1 request
-  if (symbols.length <= 40) {
+  // 1. Primary: Binance Futures /fapi/v1/ticker/price (covers all 216+ USDT perpetuals in 1 request)
+  if (!fapiGeoBlocked) {
     try {
-      const query = encodeURIComponent(JSON.stringify(symbols));
+      const allFut = await fetchBinanceFuturesJson('/fapi/v1/ticker/price', { timeoutMs: 12_000 });
+      if (Array.isArray(allFut)) {
+        for (const item of allFut) {
+          if (wanted.has(item.symbol)) {
+            const p = parseFloat(item.price);
+            if (Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
+          }
+        }
+      }
+    } catch {
+      // Fall through to Binance Spot / Bybit Linear below
+    }
+  }
+
+  // 2. Fallback: Binance Spot for any missing symbols (or when Futures is geo-blocked)
+  let missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
+  if (missingSymbols.length > 0 && missingSymbols.length <= 40) {
+    try {
+      const query = encodeURIComponent(JSON.stringify(missingSymbols));
       const list = await fetchBinanceJson(`/api/v3/ticker/price?symbols=${query}`, { skipRetryOn400: true });
       if (Array.isArray(list)) {
         for (const item of list) {
@@ -703,16 +803,18 @@ async function fetchLivePricesMap(symbols) {
         }
       }
     } catch {
-      // Fall through to unparameterized ticker fetch
+      // Fall through to unparameterized Spot ticker fetch
     }
   }
 
-  if (Object.keys(priceMap).length === 0) {
+  missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
+  if (missingSymbols.length > 0) {
     try {
+      const missingSet = new Set(missingSymbols);
       const all = await fetchBinanceJson('/api/v3/ticker/price');
       if (Array.isArray(all)) {
         for (const item of all) {
-          if (wanted.has(item.symbol)) {
+          if (missingSet.has(item.symbol)) {
             const p = parseFloat(item.price);
             if (Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
           }
@@ -723,7 +825,8 @@ async function fetchLivePricesMap(symbols) {
     }
   }
 
-  const missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
+  // 3. Fallback: Bybit Linear for any still-missing symbols
+  missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
   if (missingSymbols.length > 0) {
     const bybitPrices = await fetchBybitPricesMap(new Set(missingSymbols));
     for (const [sym, p] of Object.entries(bybitPrices)) {
@@ -734,7 +837,8 @@ async function fetchLivePricesMap(symbols) {
 }
 
 /**
- * Fetches Binance klines (primary: data-api.binance.vision) with automatic Bybit Futures fallback.
+ * Fetches klines preferring the active universe source (Binance Futures perpetuals primary,
+ * with automatic Bybit Linear and Binance Spot fallbacks).
  * ALWAYS drops the still-forming unclosed candle (`bars.slice(0, -1)` / `closeTime > now`)
  * unless `includeOpen: true` is explicitly passed (used only for 1m intra-bar SL/TP wick monitoring).
  */
@@ -751,12 +855,15 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
 
   let parsed = [];
   let binanceErr = null;
-  const skipSpot = (spotInvalidSymbols.get(upperSym) || 0) > Date.now();
-  if (!skipSpot) {
+  let bybitErr = null;
+
+  const trySpot = async () => {
+    const skipSpot = (spotInvalidSymbols.get(upperSym) || 0) > Date.now();
+    if (skipSpot) return [];
     try {
       const raw = await fetchBinanceJson(`/api/v3/klines?${params.toString()}`, { skipRetryOn400: true });
       if (Array.isArray(raw)) {
-        parsed = raw
+        return raw
           .map((k) => ({
             openTime: Number(k[0]),
             open: parseFloat(k[1]),
@@ -776,19 +883,30 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
         spotInvalidSymbols.set(upperSym, Date.now() + SPOT_INVALID_TTL_MS);
       }
     }
-  }
+    return [];
+  };
 
-  let bybitErr = null;
-  if (parsed.length === 0) {
+  const tryBybit = async () => {
     try {
-      parsed = await fetchBybitKlines(upperSym, interval, { limit, startTime });
+      return await fetchBybitKlines(upperSym, interval, { limit, startTime });
     } catch (err) {
       bybitErr = err;
+      return [];
     }
-  }
+  };
 
-  if (parsed.length === 0) {
-    parsed = await fetchBinanceFuturesKlines(upperSym, interval, { limit, startTime });
+  const tryFutures = async () => fetchBinanceFuturesKlines(upperSym, interval, { limit, startTime });
+
+  const order =
+    pairsCache.source === 'binance-futures' && !fapiGeoBlocked
+      ? [tryFutures, tryBybit, trySpot]
+      : pairsCache.source === 'bybit'
+        ? [tryBybit, trySpot, tryFutures]
+        : [trySpot, tryBybit, tryFutures];
+
+  for (const fn of order) {
+    if (parsed.length > 0) break;
+    parsed = await fn();
   }
 
   if (parsed.length === 0 && bybitErr) {
@@ -3146,7 +3264,7 @@ async function main() {
   workerMetrics.lastHeartbeatAtMs = workerMetrics.startedAtMs;
 
   console.log(
-    `[Classic Worker] Booting TRIAD_V2 (DR+BM+CG) | Mode=${SIGNAL_MODE} (Shadow=${SHADOW_MODE}) | ADX=${MIN_ADX_TREND}-${MAX_ADX_TREND} | BaseCap=90 | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
+    `[Classic Worker] Booting TRIAD_V2 (DR+BM+CG) | Mode=${SIGNAL_MODE} (Shadow=${SHADOW_MODE}) | ADX=${MIN_ADX_TREND}-${MAX_ADX_TREND} | ShortEma21<=${MAX_SHORT_EMA21_DIST_ATR} | ATR=${MIN_ATR14_PCT_FOR_5X.toFixed(2)}-${MAX_ATR14_PCT_FOR_5X.toFixed(2)}% | BaseCap=90 | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
   );
 
   let forceExitTimer = null;

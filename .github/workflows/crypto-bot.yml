@@ -127,6 +127,10 @@ jobs:
           grep -qE '^const SHADOW_MODE = false;' bot_worker.js || { echo "::error::SHADOW_MODE must be false!"; exit 1; }
           grep -qE '^const MIN_ADX_TREND = 18;' bot_worker.js || { echo "::error::MIN_ADX_TREND must be 18!"; exit 1; }
           grep -qE '^const MAX_ADX_TREND = 30;' bot_worker.js || { echo "::error::MAX_ADX_TREND must be 30!"; exit 1; }
+          grep -qE '^const MAX_SHORT_EMA21_DIST_ATR = 1\.6;' bot_worker.js || { echo "::error::MAX_SHORT_EMA21_DIST_ATR must be 1.6!"; exit 1; }
+          grep -qE '^const MIN_ATR14_PCT_FOR_5X = 0\.30;' bot_worker.js || { echo "::error::MIN_ATR14_PCT_FOR_5X must be 0.30!"; exit 1; }
+          grep -qE '^const MAX_ATR14_PCT_FOR_5X = 1\.10;' bot_worker.js || { echo "::error::MAX_ATR14_PCT_FOR_5X must be 1.10!"; exit 1; }
+          grep -qE 'fapi\.binance\.com' bot_worker.js && grep -qE '/fapi/v1/exchangeInfo' bot_worker.js || { echo "::error::bot_worker.js must use Binance Futures /fapi/v1/exchangeInfo universe!"; exit 1; }
           grep -qE 'Math\.min\(90, rawScore\)' bot_worker.js || { echo "::error::Base score must be capped at 90!"; exit 1; }
           grep -qE 'evaluateTriadFinalistSafe' bot_worker.js || { echo "::error::bot_worker.js must use evaluateTriadFinalistSafe!"; exit 1; }
 

@@ -132,8 +132,8 @@ export interface StrategyEvaluationResult {
 
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const MAX_VOLUME_RATIO = 2.2;
-const MIN_ATR14_PCT_FOR_5X = 0.35;
-const MAX_ATR14_PCT_FOR_5X = 0.80;
+const MIN_ATR14_PCT_FOR_5X = 0.30;
+const MAX_ATR14_PCT_FOR_5X = 1.10;
 
 function computeQuickVolumeProfileLevels(candles: OhlcvCandle[]): {
   pocPrice: number;
@@ -936,14 +936,14 @@ function evaluateDirectionalSequenceInternal(
     alignedIndicators.push('EMA Ribbon (9/21/50)');
   }
 
-  // Gate 2B: EMA21 Distance Guard (SHORT <= 1.3 ATR, LONG <= 2.0 ATR)
-  const shortTooStretched = !isLong && Math.abs(corePrimary.ema21DistAtr) > 1.3;
+  // Gate 2B: EMA21 Distance Guard (SHORT <= 1.6 ATR, LONG <= 2.0 ATR)
+  const shortTooStretched = !isLong && Math.abs(corePrimary.ema21DistAtr) > 1.6;
   const longTooStretched = isLong && Math.abs(corePrimary.ema21DistAtr) > 2.0;
   if (shortTooStretched || longTooStretched) {
     blockReasons.push(
-      `${targetDirection} EMA21 stretched (${Math.abs(corePrimary.ema21DistAtr).toFixed(2)} ATR > ${isLong ? '2.00' : '1.30'} max)`
+      `${targetDirection} EMA21 stretched (${Math.abs(corePrimary.ema21DistAtr).toFixed(2)} ATR > ${isLong ? '2.00' : '1.60'} max)`
     );
-    missingCriteria.push(`EMA21 <= ${isLong ? '2.0' : '1.3'} ATR`);
+    missingCriteria.push(`EMA21 <= ${isLong ? '2.0' : '1.6'} ATR`);
   }
 
   // Gate 2C: Parabolic Volume Profile Extension Guard (> 2.2% beyond POC)
@@ -1023,10 +1023,10 @@ function evaluateDirectionalSequenceInternal(
     alignedIndicators.push(`RSI(${rsi14.toFixed(0)}) Safe Zone`);
   }
 
-  // Gate 8: ATR14 Momentum & 5x SL Cushion (0.35% - 0.80%)
+  // Gate 8: ATR14 Momentum & 5x SL Cushion (0.30% - 1.10%)
   const atrBlocked = atrPct < MIN_ATR14_PCT_FOR_5X || atrPct > MAX_ATR14_PCT_FOR_5X;
   if (atrBlocked) {
-    blockReasons.push(`ATR14 ${atrPct.toFixed(2)}% outside 0.35%-0.80% (5x SL sweet spot)`);
+    blockReasons.push(`ATR14 ${atrPct.toFixed(2)}% outside 0.30%-1.10% (5x SL sweet spot)`);
     missingCriteria.push(`ATR ${atrPct.toFixed(2)}%`);
   }
 
