@@ -262,10 +262,12 @@ export function renderDeltaRiverSignalPng({
   // Header labels
   const labelPair = String(pair || symbol || 'PAIR').toUpperCase();
   c.drawText(20, 14, `${labelPair} ${timeframe} ${direction} ${leverage}X`, '#F8FAFC', 2);
-  const bonusPts = Number(deltaRiverBonus?.bonusPoints || 0);
-  const scoreLabel = `SCORE ${Math.round(finalScore ?? baseScore ?? 0)}% (BASE ${Math.round(baseScore ?? 0)} + DR ${bonusPts})`;
-  c.drawText(20, 35, scoreLabel, bonusPts > 0 ? '#38BDF8' : '#94A3B8', 1);
-  c.drawText(600, 21, 'DELTARIVER FLOW', '#38BDF8', 2);
+  const triadPts = Number(deltaRiverBonus?.triadBonusPoints ?? deltaRiverBonus?.bonusPoints ?? 0);
+  const pillars = Number(deltaRiverBonus?.confirmedPillars || 0);
+  const pillarsTxt = pillars > 0 ? ` (${pillars}/3)` : '';
+  const scoreLabel = `SCORE ${Math.round(finalScore ?? baseScore ?? 0)}% (BASE ${Math.round(baseScore ?? 0)} + TRIAD ${triadPts}${pillarsTxt})`;
+  c.drawText(20, 35, scoreLabel, triadPts > 0 ? '#38BDF8' : '#94A3B8', 1);
+  c.drawText(546, 21, 'TRIAD DR+BM+CG', '#38BDF8', 2);
 
   // Chart plot box
   const x0 = 24;

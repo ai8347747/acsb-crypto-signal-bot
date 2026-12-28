@@ -1,6 +1,16 @@
 name: ACSB 24/7 Crypto Signal Bot (Classic Scanner)
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'bot_worker.js'
+      - 'deltaRiverBonus.js'
+      - 'deltaRiverChartPng.js'
+      - 'telegramDeepLinks.js'
+      - 'permanentLog.js'
+      - '.github/workflows/crypto-bot.yml'
   schedule:
     - cron: '0 */5 * * *'
   workflow_dispatch:
@@ -10,7 +20,7 @@ permissions:
 
 concurrency:
   group: acsb-classic-scanner
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scan-and-alert:
@@ -75,8 +85,11 @@ jobs:
           node --check deltaRiverChartPng.js
           node --input-type=module -e "
             import { buildNewSignalTelegramMessage, buildFollowUpTelegramMessage } from './telegramDeepLinks.js';
-            import { computeDeltaRiverBonusFromSnapshot } from './deltaRiverBonus.js';
+            import { computeDeltaRiverBonusFromSnapshot, evaluateCoinGlassLiqAndDerivatives, evaluateTriadFinalistSafe } from './deltaRiverBonus.js';
             import { renderDeltaRiverSignalPng } from './deltaRiverChartPng.js';
+            if (typeof evaluateTriadFinalistSafe !== 'function') {
+              throw new Error('evaluateTriadFinalistSafe missing');
+            }
             const n = buildNewSignalTelegramMessage({ signalId: 'CHECK-1', pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, stopLossPrice: 99.1, targets: [{ level: 1, price: 102.1, expectedRoiPct: 10 }], score: 85, riskReward: '1:2.00 (Net)' });
             const w = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'TP1', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 102.1, roiPct: 10 });
             const l = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'SL', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 99.1, roiPct: -5 });
@@ -88,11 +101,20 @@ jobs:
             if (!drVeto.hardVeto || drVeto.vetoCode !== 'DR_VETO_LONG_STACKED_SELL') {
               throw new Error('DeltaRiver hard veto smoke check failed');
             }
-            const png = renderDeltaRiverSignalPng({ pair: 'BTC/USDT', symbol: 'BTCUSDT', timeframe: '15m', direction: 'LONG', leverage: 5, entryPrice: 103, tpPrice: 105, slPrice: 102, baseScore: 84, finalScore: 94, klines: kl, deltaRiverBonus: drVeto, shadowMode: false });
+            const negCvdKl = Array.from({ length: 30 }, (_, i) => ({ openTime: 1700000000000 + i * 900000, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1000, takerBuyBaseVol: i === 29 ? 650 : 300 }));
+            const negVeto = computeDeltaRiverBonusFromSnapshot({ direction: 'LONG', livePrice: 100, klines: negCvdKl });
+            if (!negVeto.hardVeto || negVeto.vetoCode !== 'DR_VETO_LONG_NEG_CVD') {
+              throw new Error('DeltaRiver negative CVD veto check failed: ' + JSON.stringify({ hardVeto: negVeto.hardVeto, code: negVeto.vetoCode }));
+            }
+            const cgVeto = evaluateCoinGlassLiqAndDerivatives({ direction: 'LONG', livePrice: 100, klines: negCvdKl, intel: { avgFundingPct: 0.048, oiChangePct: 1, takerBuySellRatio: 0.85, aggregatedOiUsd: 50000000, topLongShortRatio: 2.1, sources: ['Binance'] } });
+            if (!cgVeto.hardVeto || cgVeto.vetoCode !== 'CG_VETO_CROWDED_FUNDING') {
+              throw new Error('CoinGlass crowded funding veto check failed');
+            }
+            const png = renderDeltaRiverSignalPng({ pair: 'BTC/USDT', symbol: 'BTCUSDT', timeframe: '15m', direction: 'LONG', leverage: 5, entryPrice: 103, tpPrice: 105, slPrice: 102, baseScore: 84, finalScore: 94, klines: kl, deltaRiverBonus: { ...drVeto, triadBonusPoints: 10, confirmedPillars: 2 }, shadowMode: false });
             if (!png || png[0] !== 0x89 || png[1] !== 0x50 || png.length < 1500) {
               throw new Error('DeltaRiver PNG smoke check failed');
             }
-            console.log('Preflight formatter & DeltaRiver smoke check: OK (PNG=' + png.length + 'B)');
+            console.log('Preflight TRIAD_V2 smoke check: OK (PNG=' + png.length + 'B)');
           "
           echo "Checking bot_worker.js for undeclared targetLevel reference..."
           if grep -nE '^[[:space:]]*targetLevel,' bot_worker.js | grep -q .; then
@@ -101,10 +123,12 @@ jobs:
               exit 1
             }
           fi
-          echo "Checking bot_worker.js LIVE mode & ADX bounds..."
+          echo "Checking bot_worker.js TRIAD_V2, LIVE mode, BaseCap=90 & ADX bounds..."
           grep -qE '^const SHADOW_MODE = false;' bot_worker.js || { echo "::error::SHADOW_MODE must be false!"; exit 1; }
           grep -qE '^const MIN_ADX_TREND = 18;' bot_worker.js || { echo "::error::MIN_ADX_TREND must be 18!"; exit 1; }
           grep -qE '^const MAX_ADX_TREND = 30;' bot_worker.js || { echo "::error::MAX_ADX_TREND must be 30!"; exit 1; }
+          grep -qE 'Math\.min\(90, rawScore\)' bot_worker.js || { echo "::error::Base score must be capped at 90!"; exit 1; }
+          grep -qE 'evaluateTriadFinalistSafe' bot_worker.js || { echo "::error::bot_worker.js must use evaluateTriadFinalistSafe!"; exit 1; }
 
       - name: Run continuous Classic Scanner worker (5h cycle, 15s gap)
         env:

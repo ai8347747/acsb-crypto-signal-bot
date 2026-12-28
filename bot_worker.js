@@ -1678,7 +1678,13 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       indicator_snapshot: sig.indicatorSnapshot ?? null,
       riskReward: sig.riskReward ?? null,
       base_score: Number(sig.baseScore ?? positiveScore),
+      engine_version: 'TRIAD_V2',
       delta_river_bonus: Number(sig.deltaRiverBonus?.bonusPoints ?? 0),
+      triad_bonus_points: Number(sig.deltaRiverBonus?.triadBonusPoints ?? sig.deltaRiverBonus?.bonusPoints ?? 0),
+      confirmed_pillars: Number(sig.deltaRiverBonus?.confirmedPillars ?? 0),
+      bookmap_bonus: Number(sig.deltaRiverBonus?.bookmap?.bookmapBonusPoints ?? 0),
+      coinglass_bonus: Number(sig.deltaRiverBonus?.coinglass?.bonusPoints ?? 0),
+      triad_promoted: Boolean(sig.triadPromoted),
       delta_river_tags: Array.isArray(sig.deltaRiverTags) ? sig.deltaRiverTags : [],
       delta_river_feed_mode: sig.deltaRiverBonus?.feedMode ?? null,
       delta_river_stale: Boolean(sig.deltaRiverBonus?.stale),
@@ -3031,6 +3037,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           summaryLine: deltaRiverBonus.summaryLine || ''
         };
         newSig.deltaRiverTags = newSig.deltaRiverBonus.matchedTags;
+        newSig.triadPromoted = promotedViaTriad;
         newSig.shadowMode = SHADOW_MODE;
         newSig.signalMode = SIGNAL_MODE;
         newSig.autoExecution = false;
@@ -3091,7 +3098,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         activeDirectionBySymbol.set(symbol, newSig.direction);
         newSignalsCount++;
         console.log(
-          `[Classic Worker] NEW SIGNAL: ${newSig.pair} ${newSig.direction} (Base ${newSig.baseScore}% + DR +${bonusPts} = ${newSig.score}%) | Entry ${newSig.entryRange} | 5x`
+          `[Classic Worker] NEW SIGNAL [TRIAD_V2]: ${newSig.pair} ${newSig.direction} (Base ${newSig.baseScore}% + Triad +${triadBonusPts} [${newSig.deltaRiverBonus.confirmedPillars}/3 DR+BM+CG] = ${newSig.score}%) | Entry ${newSig.entryRange} | 5x`
         );
         await sleep(300);
       }
@@ -3139,7 +3146,7 @@ async function main() {
   workerMetrics.lastHeartbeatAtMs = workerMetrics.startedAtMs;
 
   console.log(
-    `[Classic Worker] Booting CLASSIC_SCANNER | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
+    `[Classic Worker] Booting TRIAD_V2 (DR+BM+CG) | Mode=${SIGNAL_MODE} (Shadow=${SHADOW_MODE}) | ADX=${MIN_ADX_TREND}-${MAX_ADX_TREND} | BaseCap=90 | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
   );
 
   let forceExitTimer = null;

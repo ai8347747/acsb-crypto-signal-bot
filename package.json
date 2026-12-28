@@ -7,7 +7,7 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "start": "tsx server.ts",
-    "bot": "node bot.js",
+    "bot": "node bot_worker.js",
     "bot:worker": "node bot_worker.js --single-run",
     "scanner": "tsx worker/scannerMain.ts",
     "worker": "tsx worker/index.ts",

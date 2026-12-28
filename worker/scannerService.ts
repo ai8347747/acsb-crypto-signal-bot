@@ -161,6 +161,7 @@ export interface ForwardTestTrade {
   baseScore?: number;
   deltaRiverBonus?: DeltaRiverBonusResult | null;
   deltaRiverTags?: string[];
+  triadPromoted?: boolean;
   shadowMode?: boolean;
   autoExecution?: boolean;
 }
@@ -980,7 +981,13 @@ export class AcsbScannerService {
           riskReward: `1:${trade.rrRatio.toFixed(2)}`,
           reasonBreakdown: trade.reasoning,
           base_score: Number(trade.baseScore ?? trade.confluenceScore),
+          engine_version: 'TRIAD_V2',
           delta_river_bonus: Number(trade.deltaRiverBonus?.bonusPoints ?? 0),
+          triad_bonus_points: Number(trade.deltaRiverBonus?.triadBonusPoints ?? trade.deltaRiverBonus?.bonusPoints ?? 0),
+          confirmed_pillars: Number(trade.deltaRiverBonus?.confirmedPillars ?? 0),
+          bookmap_bonus: Number(trade.deltaRiverBonus?.bookmap?.bookmapBonusPoints ?? 0),
+          coinglass_bonus: Number(trade.deltaRiverBonus?.coinglass?.bonusPoints ?? 0),
+          triad_promoted: Boolean(trade.triadPromoted),
           delta_river_tags: Array.isArray(trade.deltaRiverTags) ? trade.deltaRiverTags : [],
           delta_river_feed_mode: trade.deltaRiverBonus?.feedMode ?? null,
           delta_river_stale: Boolean(trade.deltaRiverBonus?.stale),
@@ -2350,6 +2357,7 @@ export class AcsbScannerService {
           confluenceScore: finalScore,
           deltaRiverBonus: drBonus,
           deltaRiverTags: drBonus.matchedTags,
+          triadPromoted: isPromotedCandidate,
           shadowMode: SHADOW_MODE,
           autoExecution: false,
           pillars: setup.pillars,
