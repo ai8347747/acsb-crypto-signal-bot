@@ -107,6 +107,7 @@ const MAX_RSI_LONG = 62;
 const MIN_RSI_SHORT = 40.5;
 const MAX_RSI_SHORT = 56;
 const MIN_24H_QUOTE_VOL_USDT = Math.max(1_000_000, Number(process.env.MIN_24H_QUOTE_VOL_USDT || 5_000_000));
+const MIN_SPOT_24H_QUOTE_VOL_USDT = Math.max(500_000, Number(process.env.MIN_SPOT_24H_QUOTE_VOL_USDT || 1_000_000));
 const MAX_ABS_FUNDING_RATE_PCT = 0.04; // Block crowded perp funding (>= +0.04% LONG / <= -0.04% SHORT)
 const MAX_TOP_LS_LONG = 2.8;
 const MIN_TOP_LS_SHORT = 0.35;
@@ -155,6 +156,15 @@ const EXCLUDED_STABLECOINS = new Set([
   'USDT', 'EURI', 'AEUR', 'USDE', 'USD1', 'XUSD',
   'BFUSD', 'RLUSD', 'USDS', 'RWUSD', 'USDEB'
 ]);
+const BINANCE_CRYPTO_B_WHITELIST = new Set(['BNB', 'DGB', 'TRB', 'CKB', 'SHIB', 'ARB', 'BB', 'YB']);
+const EXCLUDED_STOCK_BASES = new Set([
+  'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'SPY', 'QQQ', 'IWM', 'UVXY', 'TMF',
+  'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOG', 'GOOGL', 'META', 'NFLX',
+  'AMD', 'INTC', 'AVGO', 'MU', 'QCOM', 'ARM', 'TSM', 'ASML', 'SMCI', 'MRVL',
+  'MSTR', 'COIN', 'PLTR', 'HOOD', 'ORCL', 'IBM', 'BABA', 'CRWD', 'DELL', 'PYPL',
+  'GME', 'AMC', 'DJT', 'RDDT', 'JPM', 'BRKB', 'LLY', 'COST', 'AMGN', 'KBLAMINATES',
+  'CRCL', 'SPCX', 'EWY', 'EWJ', 'EWT', 'EWZ', 'TENCENT', 'XIAOMI', 'BYD', 'MEITUAN'
+]);
 const LEVERAGED_TOKEN_BASE_WHITELIST = new Set(['JUP', 'SYRUP']);
 const LEVERAGED_TOKEN_RE = /(UP|DOWN|BULL|BEAR)$/;
 const IGNORE_SYMBOLS = new Set(
@@ -175,6 +185,10 @@ const geoBlockedBinanceBases = new Set();
 const spotInvalidSymbols = new Map(); // symbol -> expiresAtMs
 const fapiInvalidSymbols = new Map(); // symbol -> expiresAtMs
 let fapiGeoBlocked = false;
+let bybitGeoBlocked = false;
+let okxGeoBlocked = false;
+let gateGeoBlocked = false;
+let bitgetGeoBlocked = false;
 const SPOT_INVALID_TTL_MS = 6 * 60 * 60 * 1000;
 const MONITOR_WARN_COOLDOWN_MS = 10 * 60 * 1000;
 const monitorWarnCooldownMap = new Map();
@@ -390,10 +404,15 @@ async function fetchBinanceJson(endpointPath, { skipRetryOn400 = false, timeoutM
   throw lastError || new Error(`Failed to fetch ${endpointPath}`);
 }
 
-function isAllowedUsdtBaseAsset(baseAsset) {
+function isAllowedUsdtBaseAsset(baseAsset, { isBinanceSpot = false } = {}) {
   const base = String(baseAsset || '').toUpperCase().trim();
   if (!base) return false;
   if (EXCLUDED_STABLECOINS.has(base)) return false;
+  if (EXCLUDED_STOCK_BASES.has(base)) return false;
+  // Binance Spot tokenized equities/ETFs end with 'B' (SOXLB, NVDAB, AAPLB, TSLAB, etc.)
+  if (isBinanceSpot && base.length >= 4 && base.endsWith('B') && !BINANCE_CRYPTO_B_WHITELIST.has(base)) {
+    return false;
+  }
   if (LEVERAGED_TOKEN_RE.test(base) && !LEVERAGED_TOKEN_BASE_WHITELIST.has(base)) return false;
   return true;
 }
@@ -488,53 +507,216 @@ async function getAllUsdtPairs() {
   }
 
   // 2. Fallback: Bybit Linear Tickers API (filter >= $5M 24h linear turnover)
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15_000);
+  if (!bybitGeoBlocked) {
     try {
-      const res = await fetch('https://api.bybit.com/v5/market/tickers?category=linear', {
-        signal: controller.signal
-      });
-      if (!res.ok) {
-        throw new Error(`Bybit tickers -> HTTP ${res.status}`);
-      }
-      const json = await res.json();
-      const rows = Array.isArray(json?.result?.list) ? json.result.list : [];
-      const seen = new Set();
-      const bybitCandidates = [];
-      for (const row of rows) {
-        const sym = String(row?.symbol || '').toUpperCase().trim();
-        const lastPx = parseFloat(row?.lastPrice);
-        const turnover24h = parseFloat(row?.turnover24h || '0');
-        if (!sym.endsWith('USDT') || sym.includes('-') || !/^[A-Z0-9]+USDT$/.test(sym)) continue;
-        if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
-        const base = sym.replace(/USDT$/, '');
-        if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
-        if (!seen.has(sym)) {
-          seen.add(sym);
-          bybitCandidates.push({ sym, qv: Number.isFinite(turnover24h) ? turnover24h : 0 });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch('https://api.bybit.com/v5/market/tickers?category=linear', {
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          if (res.status === 451 || res.status === 403) bybitGeoBlocked = true;
+          throw new Error(`Bybit tickers -> HTTP ${res.status}`);
         }
+        const json = await res.json();
+        const rows = Array.isArray(json?.result?.list) ? json.result.list : [];
+        const seen = new Set();
+        const bybitCandidates = [];
+        for (const row of rows) {
+          const sym = String(row?.symbol || '').toUpperCase().trim();
+          const lastPx = parseFloat(row?.lastPrice);
+          const turnover24h = parseFloat(row?.turnover24h || '0');
+          if (!sym.endsWith('USDT') || sym.includes('-') || !/^[A-Z0-9]+USDT$/.test(sym)) continue;
+          if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+          const base = sym.replace(/USDT$/, '');
+          if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+          if (!seen.has(sym)) {
+            seen.add(sym);
+            bybitCandidates.push({ sym, qv: Number.isFinite(turnover24h) ? turnover24h : 0 });
+          }
+        }
+        const bybitPairs = bybitCandidates
+          .filter((c) => c.qv >= Math.max(MIN_24H_QUOTE_VOL_USDT, 5_000_000))
+          .sort((a, b) => b.qv - a.qv)
+          .map((c) => c.sym);
+        if (bybitPairs.length >= 25) {
+          pairsCache.pairs = bybitPairs;
+          pairsCache.fetchedAtMs = Date.now();
+          pairsCache.source = 'bybit';
+          workerMetrics.universeSize = bybitPairs.length;
+          console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} liquid USDT perpetuals (Bybit Linear fallback)`);
+          return bybitPairs;
+        }
+      } finally {
+        clearTimeout(timeout);
       }
-      const bybitPairs = bybitCandidates
-        .filter((c) => c.qv >= Math.max(MIN_24H_QUOTE_VOL_USDT, 5_000_000))
-        .sort((a, b) => b.qv - a.qv)
-        .map((c) => c.sym);
-      if (bybitPairs.length >= 25) {
-        pairsCache.pairs = bybitPairs;
-        pairsCache.fetchedAtMs = Date.now();
-        pairsCache.source = 'bybit';
-        workerMetrics.universeSize = bybitPairs.length;
-        console.log(`[Classic Worker] Universe refreshed: ${bybitPairs.length} liquid USDT perpetuals (Bybit Linear fallback)`);
-        return bybitPairs;
-      }
-    } finally {
-      clearTimeout(timeout);
+    } catch (err) {
+      console.warn(`[Classic Worker] Bybit Linear universe fallback failed (${err?.message || err}); falling back to OKX SWAP...`);
     }
-  } catch (err) {
-    console.warn(`[Classic Worker] Bybit Linear universe fallback failed (${err?.message || err}); falling back to Binance Spot...`);
   }
 
-  // 3. Fallback: Binance Spot /api/v3/exchangeInfo + /api/v3/ticker/24hr liquidity filter
+  // 3. Fallback: OKX USDT-SWAP Perpetuals (global public API)
+  if (!okxGeoBlocked) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SWAP', {
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          if (res.status === 451 || res.status === 403) okxGeoBlocked = true;
+          throw new Error(`OKX tickers -> HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        const seen = new Set();
+        const okxCandidates = [];
+        for (const row of rows) {
+          const instId = String(row?.instId || '').toUpperCase().trim();
+          if (!instId.endsWith('-USDT-SWAP')) continue;
+          const base = instId.replace(/-USDT-SWAP$/, '');
+          const sym = `${base}USDT`;
+          if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+          const lastPx = parseFloat(row?.last);
+          const volCcy24h = parseFloat(row?.volCcy24h || '0');
+          const estQuoteVol = Number.isFinite(lastPx) && Number.isFinite(volCcy24h) ? lastPx * volCcy24h : 0;
+          if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+          if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+          if (!seen.has(sym)) {
+            seen.add(sym);
+            okxCandidates.push({ sym, qv: estQuoteVol });
+          }
+        }
+        const okxPairs = okxCandidates
+          .filter((c) => c.qv >= MIN_24H_QUOTE_VOL_USDT)
+          .sort((a, b) => b.qv - a.qv)
+          .map((c) => c.sym);
+        if (okxPairs.length >= 25) {
+          pairsCache.pairs = okxPairs;
+          pairsCache.fetchedAtMs = Date.now();
+          pairsCache.source = 'okx';
+          workerMetrics.universeSize = okxPairs.length;
+          console.log(
+            `[Classic Worker] Universe refreshed: ${okxPairs.length} liquid USDT perpetuals (OKX SWAP fallback >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+          );
+          return okxPairs;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] OKX SWAP universe fallback failed (${err?.message || err}); falling back to Gate.io Futures...`);
+    }
+  }
+
+  // 4. Fallback: Gate.io USDT Perpetuals
+  if (!gateGeoBlocked) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch('https://api.gateio.ws/api/v4/futures/usdt/tickers', {
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          if (res.status === 451 || res.status === 403) gateGeoBlocked = true;
+          throw new Error(`Gate.io tickers -> HTTP ${res.status}`);
+        }
+        const rows = await res.json();
+        const seen = new Set();
+        const gateCandidates = [];
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const contract = String(row?.contract || '').toUpperCase().trim();
+          if (!contract.endsWith('_USDT')) continue;
+          const base = contract.replace(/_USDT$/, '');
+          const sym = `${base}USDT`;
+          if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+          const lastPx = parseFloat(row?.last);
+          const qv = parseFloat(row?.volume_24h_quote || row?.volume_24h_settle || '0');
+          if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+          if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+          if (!seen.has(sym)) {
+            seen.add(sym);
+            gateCandidates.push({ sym, qv: Number.isFinite(qv) ? qv : 0 });
+          }
+        }
+        const gatePairs = gateCandidates
+          .filter((c) => c.qv >= MIN_24H_QUOTE_VOL_USDT)
+          .sort((a, b) => b.qv - a.qv)
+          .map((c) => c.sym);
+        if (gatePairs.length >= 25) {
+          pairsCache.pairs = gatePairs;
+          pairsCache.fetchedAtMs = Date.now();
+          pairsCache.source = 'gate';
+          workerMetrics.universeSize = gatePairs.length;
+          console.log(
+            `[Classic Worker] Universe refreshed: ${gatePairs.length} liquid USDT perpetuals (Gate.io Futures fallback >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+          );
+          return gatePairs;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] Gate.io Futures universe fallback failed (${err?.message || err}); falling back to Bitget Futures...`);
+    }
+  }
+
+  // 5. Fallback: Bitget USDT-FUTURES
+  if (!bitgetGeoBlocked) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', {
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          if (res.status === 451 || res.status === 403) bitgetGeoBlocked = true;
+          throw new Error(`Bitget tickers -> HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        const seen = new Set();
+        const bgCandidates = [];
+        for (const row of rows) {
+          const sym = String(row?.symbol || '').toUpperCase().trim();
+          if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+          const base = sym.replace(/USDT$/, '');
+          const lastPx = parseFloat(row?.lastPr);
+          const qv = parseFloat(row?.usdtVolume || row?.quoteVolume || '0');
+          if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+          if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+          if (!seen.has(sym)) {
+            seen.add(sym);
+            bgCandidates.push({ sym, qv: Number.isFinite(qv) ? qv : 0 });
+          }
+        }
+        const bgPairs = bgCandidates
+          .filter((c) => c.qv >= MIN_24H_QUOTE_VOL_USDT)
+          .sort((a, b) => b.qv - a.qv)
+          .map((c) => c.sym);
+        if (bgPairs.length >= 25) {
+          pairsCache.pairs = bgPairs;
+          pairsCache.fetchedAtMs = Date.now();
+          pairsCache.source = 'bitget';
+          workerMetrics.universeSize = bgPairs.length;
+          console.log(
+            `[Classic Worker] Universe refreshed: ${bgPairs.length} liquid USDT perpetuals (Bitget Futures fallback >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+          );
+          return bgPairs;
+        }
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] Bitget Futures universe fallback failed (${err?.message || err}); falling back to Binance Spot...`);
+    }
+  }
+
+  // 6. Fallback: Binance Vision Spot (always US-accessible; uses $1.0M floor for ~115+ clean crypto pairs & strips *B stock tokens)
   try {
     const [info, tickers24h] = await Promise.all([
       fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 }),
@@ -556,22 +738,22 @@ async function getAllUsdtPairs() {
       const sym = String(s.symbol || '').toUpperCase().trim();
       const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
       if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
-      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base, { isBinanceSpot: true })) continue;
       if (!seen.has(sym)) {
         seen.add(sym);
         candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
       }
     }
     let binancePairs = candidates
-      .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_24H_QUOTE_VOL_USDT)
+      .filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_SPOT_24H_QUOTE_VOL_USDT)
       .sort((a, b) => b.qv - a.qv)
       .map((c) => c.sym);
 
-    if (quoteVolMap.size > 0 && binancePairs.length < 20) {
+    if (quoteVolMap.size > 0 && binancePairs.length < 25) {
       binancePairs = candidates
-        .filter((c) => c.qv >= 2_000_000)
+        .filter((c) => c.qv >= 500_000)
         .sort((a, b) => b.qv - a.qv)
-        .slice(0, 60)
+        .slice(0, 80)
         .map((c) => c.sym);
     }
 
@@ -581,7 +763,7 @@ async function getAllUsdtPairs() {
       pairsCache.source = 'binance';
       workerMetrics.universeSize = binancePairs.length;
       console.log(
-        `[Classic Worker] Universe refreshed: ${binancePairs.length} liquid USDT pairs (Binance Spot fallback >= $${(MIN_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
+        `[Classic Worker] Universe refreshed: ${binancePairs.length} clean crypto USDT pairs (Binance Spot fallback >= $${(MIN_SPOT_24H_QUOTE_VOL_USDT / 1e6).toFixed(1)}M 24h vol)`
       );
       return binancePairs;
     }
@@ -589,7 +771,7 @@ async function getAllUsdtPairs() {
     console.warn(`[Classic Worker] Binance Spot universe fallback failed (${err?.message || err})`);
   }
 
-  // 4. Final emergency fallback: preserve last valid cache if any, else hardcoded TOP_USDT_PAIRS
+  // 7. Final emergency fallback: preserve last valid cache if any, else hardcoded TOP_USDT_PAIRS
   if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length > 0) {
     workerMetrics.universeSize = pairsCache.pairs.length;
     return pairsCache.pairs;
@@ -635,6 +817,7 @@ function intervalToMs(interval) {
 }
 
 async function fetchBybitKlines(symbol, interval, { limit = 120, startTime } = {}) {
+  if (bybitGeoBlocked) return [];
   const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 120));
   const tfMs = intervalToMs(interval);
   const params = new URLSearchParams({
@@ -657,6 +840,10 @@ async function fetchBybitKlines(symbol, interval, { limit = 120, startTime } = {
     const url = `https://api.bybit.com/v5/market/kline?${params.toString()}`;
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) {
+      if (res.status === 451 || res.status === 403) {
+        bybitGeoBlocked = true;
+        return [];
+      }
       throw new Error(`Bybit ${url} -> HTTP ${res.status}`);
     }
     const json = await res.json();
@@ -742,15 +929,225 @@ async function fetchBinanceFuturesKlines(symbol, interval, { limit = 120, startT
   }
 }
 
+function intervalToOkx(interval) {
+  switch (String(interval || '').trim()) {
+    case '1m': return '1m';
+    case '3m': return '3m';
+    case '5m': return '5m';
+    case '15m': return '15m';
+    case '30m': return '30m';
+    case '1h': return '1H';
+    case '2h': return '2H';
+    case '4h': return '4H';
+    case '6h': return '6H';
+    case '12h': return '12H';
+    case '1d': return '1D';
+    default: return '15m';
+  }
+}
+
+function intervalToGate(interval) {
+  switch (String(interval || '').trim()) {
+    case '1m': return '1m';
+    case '5m': return '5m';
+    case '15m': return '15m';
+    case '30m': return '30m';
+    case '1h': return '1h';
+    case '4h': return '4h';
+    case '8h': return '8h';
+    case '1d': return '1d';
+    default: return '15m';
+  }
+}
+
+async function fetchOkxKlines(symbol, interval, { limit = 120, startTime } = {}) {
+  if (okxGeoBlocked) return [];
+  const upperSym = String(symbol || '').toUpperCase().trim();
+  if (!upperSym.endsWith('USDT')) return [];
+  const base = upperSym.replace(/USDT$/, '');
+  const instId = `${base}-USDT-SWAP`;
+  const tfMs = intervalToMs(interval);
+  const safeLimit = Math.max(1, Math.min(300, Number(limit) || 120));
+  const params = new URLSearchParams({
+    instId,
+    bar: intervalToOkx(interval),
+    limit: String(safeLimit)
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(`https://www.okx.com/api/v5/market/candles?${params.toString()}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) okxGeoBlocked = true;
+      return [];
+    }
+    const json = await res.json();
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    const mapped = rows
+      .map((k) => {
+        const openTime = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const high = parseFloat(k[2]);
+        const low = parseFloat(k[3]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[6] || k[5]);
+        const quoteVolume = parseFloat(k[7] || '0');
+        return {
+          openTime,
+          open,
+          high,
+          low,
+          close,
+          volume: Number.isFinite(volume) ? volume : 0,
+          closeTime: openTime + tfMs - 1,
+          quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0,
+          takerBuyBaseVol: close >= open ? (Number.isFinite(volume) ? volume * 0.52 : 0) : (Number.isFinite(volume) ? volume * 0.48 : 0)
+        };
+      })
+      .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+      .sort((a, b) => a.openTime - b.openTime);
+    if (Number.isFinite(startTime) && startTime > 0) {
+      return mapped.filter((b) => b.openTime >= Math.floor(startTime));
+    }
+    return mapped;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchGateKlines(symbol, interval, { limit = 120, startTime } = {}) {
+  if (gateGeoBlocked) return [];
+  const upperSym = String(symbol || '').toUpperCase().trim();
+  if (!upperSym.endsWith('USDT')) return [];
+  const base = upperSym.replace(/USDT$/, '');
+  const contract = `${base}_USDT`;
+  const tfMs = intervalToMs(interval);
+  const safeLimit = Math.max(1, Math.min(2000, Number(limit) || 120));
+  const params = new URLSearchParams({
+    contract,
+    interval: intervalToGate(interval),
+    limit: String(safeLimit)
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(`https://api.gateio.ws/api/v4/futures/usdt/candlesticks?${params.toString()}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) gateGeoBlocked = true;
+      return [];
+    }
+    const rows = await res.json();
+    const mapped = (Array.isArray(rows) ? rows : [])
+      .map((k) => {
+        const openTime = Number(k.t) * 1000;
+        const open = parseFloat(k.o);
+        const high = parseFloat(k.h);
+        const low = parseFloat(k.l);
+        const close = parseFloat(k.c);
+        const quoteVolume = parseFloat(k.sum || '0');
+        const volume = close > 0 && Number.isFinite(quoteVolume) && quoteVolume > 0 ? quoteVolume / close : parseFloat(k.v || '0');
+        return {
+          openTime,
+          open,
+          high,
+          low,
+          close,
+          volume: Number.isFinite(volume) ? volume : 0,
+          closeTime: openTime + tfMs - 1,
+          quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0,
+          takerBuyBaseVol: close >= open ? (Number.isFinite(volume) ? volume * 0.52 : 0) : (Number.isFinite(volume) ? volume * 0.48 : 0)
+        };
+      })
+      .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+      .sort((a, b) => a.openTime - b.openTime);
+    if (Number.isFinite(startTime) && startTime > 0) {
+      return mapped.filter((b) => b.openTime >= Math.floor(startTime));
+    }
+    return mapped;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchBitgetKlines(symbol, interval, { limit = 120, startTime } = {}) {
+  if (bitgetGeoBlocked) return [];
+  const upperSym = String(symbol || '').toUpperCase().trim();
+  if (!upperSym.endsWith('USDT')) return [];
+  const tfMs = intervalToMs(interval);
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 120));
+  const params = new URLSearchParams({
+    productType: 'USDT-FUTURES',
+    symbol: upperSym,
+    granularity: intervalToOkx(interval),
+    limit: String(safeLimit)
+  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(`https://api.bitget.com/api/v2/mix/market/candles?${params.toString()}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) bitgetGeoBlocked = true;
+      return [];
+    }
+    const json = await res.json();
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    const mapped = rows
+      .map((k) => {
+        const openTime = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const high = parseFloat(k[2]);
+        const low = parseFloat(k[3]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[5]);
+        const quoteVolume = parseFloat(k[6] || '0');
+        return {
+          openTime,
+          open,
+          high,
+          low,
+          close,
+          volume: Number.isFinite(volume) ? volume : 0,
+          closeTime: openTime + tfMs - 1,
+          quoteVolume: Number.isFinite(quoteVolume) ? quoteVolume : 0,
+          takerBuyBaseVol: close >= open ? (Number.isFinite(volume) ? volume * 0.52 : 0) : (Number.isFinite(volume) ? volume * 0.48 : 0)
+        };
+      })
+      .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+      .sort((a, b) => a.openTime - b.openTime);
+    if (Number.isFinite(startTime) && startTime > 0) {
+      return mapped.filter((b) => b.openTime >= Math.floor(startTime));
+    }
+    return mapped;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchBybitPricesMap(wantedSet) {
   const out = {};
+  if (bybitGeoBlocked) return out;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12_000);
   try {
     const res = await fetch('https://api.bybit.com/v5/market/tickers?category=linear', {
       signal: controller.signal
     });
-    if (!res.ok) return out;
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) bybitGeoBlocked = true;
+      return out;
+    }
     const json = await res.json();
     const rows = Array.isArray(json?.result?.list) ? json.result.list : [];
     for (const row of rows) {
@@ -768,77 +1165,214 @@ async function fetchBybitPricesMap(wantedSet) {
   return out;
 }
 
+async function fetchOkxPricesMap(wantedSet) {
+  const out = {};
+  if (okxGeoBlocked) return out;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch('https://www.okx.com/api/v5/market/tickers?instType=SWAP', {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) okxGeoBlocked = true;
+      return out;
+    }
+    const json = await res.json();
+    for (const row of Array.isArray(json?.data) ? json.data : []) {
+      const instId = String(row?.instId || '').toUpperCase();
+      if (!instId.endsWith('-USDT-SWAP')) continue;
+      const sym = `${instId.replace(/-USDT-SWAP$/, '')}USDT`;
+      const p = parseFloat(row?.last);
+      if (wantedSet.has(sym) && Number.isFinite(p) && p > 0) out[sym] = p;
+    }
+  } catch {
+    // Non-fatal fallback
+  } finally {
+    clearTimeout(timeout);
+  }
+  return out;
+}
+
+async function fetchGatePricesMap(wantedSet) {
+  const out = {};
+  if (gateGeoBlocked) return out;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch('https://api.gateio.ws/api/v4/futures/usdt/tickers', {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) gateGeoBlocked = true;
+      return out;
+    }
+    const rows = await res.json();
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const contract = String(row?.contract || '').toUpperCase();
+      if (!contract.endsWith('_USDT')) continue;
+      const sym = `${contract.replace(/_USDT$/, '')}USDT`;
+      const p = parseFloat(row?.last);
+      if (wantedSet.has(sym) && Number.isFinite(p) && p > 0) out[sym] = p;
+    }
+  } catch {
+    // Non-fatal fallback
+  } finally {
+    clearTimeout(timeout);
+  }
+  return out;
+}
+
+async function fetchBitgetPricesMap(wantedSet) {
+  const out = {};
+  if (bitgetGeoBlocked) return out;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) bitgetGeoBlocked = true;
+      return out;
+    }
+    const json = await res.json();
+    for (const row of Array.isArray(json?.data) ? json.data : []) {
+      const sym = String(row?.symbol || '').toUpperCase();
+      const p = parseFloat(row?.lastPr);
+      if (wantedSet.has(sym) && Number.isFinite(p) && p > 0) out[sym] = p;
+    }
+  } catch {
+    // Non-fatal fallback
+  } finally {
+    clearTimeout(timeout);
+  }
+  return out;
+}
+
 async function fetchLivePricesMap(symbols) {
   const priceMap = {};
   if (!Array.isArray(symbols) || symbols.length === 0) return priceMap;
   const wanted = new Set(symbols);
 
-  // 1. Primary: Binance Futures /fapi/v1/ticker/price (covers all 216+ USDT perpetuals in 1 request)
-  if (!fapiGeoBlocked) {
+  const fillFromSpot = async (needed) => {
+    if (needed.length === 0) return;
+    if (needed.length <= 40) {
+      try {
+        const query = encodeURIComponent(JSON.stringify(needed));
+        const list = await fetchBinanceJson(`/api/v3/ticker/price?symbols=${query}`, { skipRetryOn400: true });
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            const p = parseFloat(item.price);
+            if (item.symbol && Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
+          }
+        }
+      } catch {
+        // Fall through to full ticker fetch
+      }
+    }
+    const stillMissing = needed.filter((s) => !(priceMap[s] > 0));
+    if (stillMissing.length > 0) {
+      try {
+        const missingSet = new Set(stillMissing);
+        const all = await fetchBinanceJson('/api/v3/ticker/price');
+        if (Array.isArray(all)) {
+          for (const item of all) {
+            if (missingSet.has(item.symbol)) {
+              const p = parseFloat(item.price);
+              if (Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+  };
+
+  const fillFromFutures = async (needed) => {
+    if (fapiGeoBlocked || needed.length === 0) return;
     try {
+      const neededSet = new Set(needed);
       const allFut = await fetchBinanceFuturesJson('/fapi/v1/ticker/price', { timeoutMs: 12_000 });
       if (Array.isArray(allFut)) {
         for (const item of allFut) {
-          if (wanted.has(item.symbol)) {
+          if (neededSet.has(item.symbol)) {
             const p = parseFloat(item.price);
             if (Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
           }
         }
       }
     } catch {
-      // Fall through to Binance Spot / Bybit Linear below
+      // Non-fatal
     }
-  }
+  };
 
-  // 2. Fallback: Binance Spot for any missing symbols (or when Futures is geo-blocked)
-  let missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
-  if (missingSymbols.length > 0 && missingSymbols.length <= 40) {
-    try {
-      const query = encodeURIComponent(JSON.stringify(missingSymbols));
-      const list = await fetchBinanceJson(`/api/v3/ticker/price?symbols=${query}`, { skipRetryOn400: true });
-      if (Array.isArray(list)) {
-        for (const item of list) {
-          const p = parseFloat(item.price);
-          if (item.symbol && Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
-        }
-      }
-    } catch {
-      // Fall through to unparameterized Spot ticker fetch
-    }
-  }
-
-  missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
-  if (missingSymbols.length > 0) {
-    try {
-      const missingSet = new Set(missingSymbols);
-      const all = await fetchBinanceJson('/api/v3/ticker/price');
-      if (Array.isArray(all)) {
-        for (const item of all) {
-          if (missingSet.has(item.symbol)) {
-            const p = parseFloat(item.price);
-            if (Number.isFinite(p) && p > 0) priceMap[item.symbol] = p;
-          }
-        }
-      }
-    } catch {
-      // Fall back to Bybit public Futures API below
-    }
-  }
-
-  // 3. Fallback: Bybit Linear for any still-missing symbols
-  missingSymbols = symbols.filter((s) => !(priceMap[s] > 0));
-  if (missingSymbols.length > 0) {
-    const bybitPrices = await fetchBybitPricesMap(new Set(missingSymbols));
-    for (const [sym, p] of Object.entries(bybitPrices)) {
+  const fillFromMap = async (fn, needed) => {
+    if (needed.length === 0) return;
+    const map = await fn(new Set(needed));
+    for (const [sym, p] of Object.entries(map)) {
       if (!(priceMap[sym] > 0)) priceMap[sym] = p;
     }
+  };
+
+  const steps =
+    pairsCache.source === 'okx'
+      ? [
+          (m) => fillFromMap(fetchOkxPricesMap, m),
+          (m) => fillFromMap(fetchGatePricesMap, m),
+          (m) => fillFromMap(fetchBitgetPricesMap, m),
+          fillFromSpot,
+          fillFromFutures,
+          (m) => fillFromMap(fetchBybitPricesMap, m)
+        ]
+      : pairsCache.source === 'gate'
+        ? [
+            (m) => fillFromMap(fetchGatePricesMap, m),
+            (m) => fillFromMap(fetchOkxPricesMap, m),
+            (m) => fillFromMap(fetchBitgetPricesMap, m),
+            fillFromSpot,
+            fillFromFutures,
+            (m) => fillFromMap(fetchBybitPricesMap, m)
+          ]
+        : pairsCache.source === 'bitget'
+          ? [
+              (m) => fillFromMap(fetchBitgetPricesMap, m),
+              (m) => fillFromMap(fetchOkxPricesMap, m),
+              (m) => fillFromMap(fetchGatePricesMap, m),
+              fillFromSpot,
+              fillFromFutures,
+              (m) => fillFromMap(fetchBybitPricesMap, m)
+            ]
+          : pairsCache.source === 'binance'
+            ? [
+                fillFromSpot,
+                (m) => fillFromMap(fetchOkxPricesMap, m),
+                (m) => fillFromMap(fetchGatePricesMap, m),
+                (m) => fillFromMap(fetchBitgetPricesMap, m),
+                fillFromFutures,
+                (m) => fillFromMap(fetchBybitPricesMap, m)
+              ]
+            : [
+                fillFromFutures,
+                (m) => fillFromMap(fetchBybitPricesMap, m),
+                (m) => fillFromMap(fetchOkxPricesMap, m),
+                (m) => fillFromMap(fetchGatePricesMap, m),
+                (m) => fillFromMap(fetchBitgetPricesMap, m),
+                fillFromSpot
+              ];
+
+  for (const step of steps) {
+    const missing = symbols.filter((s) => !(priceMap[s] > 0));
+    if (missing.length === 0) break;
+    await step(missing);
   }
   return priceMap;
 }
 
 /**
- * Fetches klines preferring the active universe source (Binance Futures perpetuals primary,
- * with automatic Bybit Linear and Binance Spot fallbacks).
+ * Fetches klines preferring the active universe source (Binance Futures -> Bybit Linear ->
+ * OKX SWAP -> Gate.io Futures -> Bitget Futures -> Binance Vision Spot) with geo-block caching.
  * ALWAYS drops the still-forming unclosed candle (`bars.slice(0, -1)` / `closeTime > now`)
  * unless `includeOpen: true` is explicitly passed (used only for 1m intra-bar SL/TP wick monitoring).
  */
@@ -887,6 +1421,7 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
   };
 
   const tryBybit = async () => {
+    if (bybitGeoBlocked) return [];
     try {
       return await fetchBybitKlines(upperSym, interval, { limit, startTime });
     } catch (err) {
@@ -896,13 +1431,22 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
   };
 
   const tryFutures = async () => fetchBinanceFuturesKlines(upperSym, interval, { limit, startTime });
+  const tryOkx = async () => fetchOkxKlines(upperSym, interval, { limit, startTime });
+  const tryGate = async () => fetchGateKlines(upperSym, interval, { limit, startTime });
+  const tryBitget = async () => fetchBitgetKlines(upperSym, interval, { limit, startTime });
 
   const order =
     pairsCache.source === 'binance-futures' && !fapiGeoBlocked
-      ? [tryFutures, tryBybit, trySpot]
-      : pairsCache.source === 'bybit'
-        ? [tryBybit, trySpot, tryFutures]
-        : [trySpot, tryBybit, tryFutures];
+      ? [tryFutures, tryBybit, tryOkx, tryGate, tryBitget, trySpot]
+      : pairsCache.source === 'bybit' && !bybitGeoBlocked
+        ? [tryBybit, tryOkx, tryGate, tryBitget, trySpot, tryFutures]
+        : pairsCache.source === 'okx' && !okxGeoBlocked
+          ? [tryOkx, tryGate, tryBitget, trySpot, tryBybit, tryFutures]
+          : pairsCache.source === 'gate' && !gateGeoBlocked
+            ? [tryGate, tryOkx, tryBitget, trySpot, tryBybit, tryFutures]
+            : pairsCache.source === 'bitget' && !bitgetGeoBlocked
+              ? [tryBitget, tryOkx, tryGate, trySpot, tryBybit, tryFutures]
+              : [trySpot, tryOkx, tryGate, tryBitget, tryBybit, tryFutures];
 
   for (const fn of order) {
     if (parsed.length > 0) break;
@@ -919,7 +1463,6 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
   if (includeOpen || parsed.length <= 1) return parsed;
   const nowMs = Date.now();
   const closed = parsed.filter((b) => !Number.isFinite(b.closeTime) || b.closeTime <= nowMs);
-  // Extra guard: if exchange server clock lags our clock slightly, still drop the trailing bar when identical count
   return closed.length < parsed.length ? closed : parsed.slice(0, -1);
 }
 

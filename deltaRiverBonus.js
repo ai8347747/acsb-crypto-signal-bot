@@ -142,6 +142,57 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
           })
         };
       }
+      if (cleanSym.endsWith('USDT')) {
+        const base = cleanSym.replace(/USDT$/, '');
+        const okx = await fetchJsonTimeout(
+          `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(`${base}-USDT-SWAP`)}&limit=100`,
+          timeoutMs
+        );
+        const oList = Array.isArray(okx?.data) ? okx.data : [];
+        if (oList.length > 0) {
+          return {
+            source: 'okx-swap',
+            list: oList.map((t) => {
+              const p = toNum(t.px);
+              const q = toNum(t.sz);
+              const isSell = String(t.side || '').toLowerCase() === 'sell';
+              return {
+                id: String(t.tradeId || `${t.ts}-${t.px}`),
+                price: p,
+                qty: q,
+                quoteQty: p * q,
+                time: toNum(t.ts),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+          };
+        }
+        const bg = await fetchJsonTimeout(
+          `https://api.bitget.com/api/v2/mix/market/fills?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}&limit=100`,
+          timeoutMs
+        );
+        const bgList = Array.isArray(bg?.data) ? bg.data : [];
+        if (bgList.length > 0) {
+          return {
+            source: 'bitget-futures',
+            list: bgList.map((t) => {
+              const p = toNum(t.price);
+              const q = toNum(t.size);
+              const isSell = String(t.side || '').toLowerCase() === 'sell';
+              return {
+                id: String(t.tradeId || `${t.ts}-${t.price}`),
+                price: p,
+                qty: q,
+                quoteQty: p * q,
+                time: toNum(t.ts),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+          };
+        }
+      }
       return null;
     })(),
     (async () => {
@@ -176,6 +227,35 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
           asks: by.result.a.map((r) => [toNum(r[0]), toNum(r[1])]),
           ts: toNum(by.result.ts, Date.now())
         };
+      }
+      if (cleanSym.endsWith('USDT')) {
+        const base = cleanSym.replace(/USDT$/, '');
+        const okxBook = await fetchJsonTimeout(
+          `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(`${base}-USDT-SWAP`)}&sz=20`,
+          timeoutMs
+        );
+        const ob = Array.isArray(okxBook?.data) ? okxBook.data[0] : null;
+        if (Array.isArray(ob?.bids) && Array.isArray(ob?.asks) && ob.bids.length > 0 && ob.asks.length > 0) {
+          return {
+            source: 'okx-swap',
+            bids: ob.bids.map((r) => [toNum(r[0]), toNum(r[1])]),
+            asks: ob.asks.map((r) => [toNum(r[0]), toNum(r[1])]),
+            ts: toNum(ob.ts, Date.now())
+          };
+        }
+        const bgBook = await fetchJsonTimeout(
+          `https://api.bitget.com/api/v2/mix/market/merge-depth?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}&limit=15`,
+          timeoutMs
+        );
+        const bb = bgBook?.data;
+        if (Array.isArray(bb?.bids) && Array.isArray(bb?.asks) && bb.bids.length > 0 && bb.asks.length > 0) {
+          return {
+            source: 'bitget-futures',
+            bids: bb.bids.map((r) => [toNum(r[0]), toNum(r[1])]),
+            asks: bb.asks.map((r) => [toNum(r[0]), toNum(r[1])]),
+            ts: toNum(bb.ts, Date.now())
+          };
+        }
       }
       return null;
     })()
