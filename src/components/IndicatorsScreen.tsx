@@ -370,7 +370,6 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
   }).length;
 
   const longSeqSummary = useMemo(() => {
-    if (quant65?.longSequence) return quant65.longSequence;
     const longInds = indicators.filter((i) => i.sequenceSide === 'LONG');
     let passed = 0;
     let waiting = 0;
@@ -393,13 +392,12 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       unavailableCount: unavailable,
       totalCount: longInds.length,
       action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
-      vetoReasons: [] as string[],
-      topPassingNames: [] as string[]
+      vetoReasons: (quant65?.longSequence?.vetoReasons ?? []) as string[],
+      topPassingNames: (quant65?.longSequence?.topPassingNames ?? []) as string[]
     };
   }, [quant65, indicators, telemetry]);
 
   const shortSeqSummary = useMemo(() => {
-    if (quant65?.shortSequence) return quant65.shortSequence;
     const shortInds = indicators.filter((i) => i.sequenceSide === 'SHORT');
     let passed = 0;
     let waiting = 0;
@@ -422,8 +420,8 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
       unavailableCount: unavailable,
       totalCount: shortInds.length,
       action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
-      vetoReasons: [] as string[],
-      topPassingNames: [] as string[]
+      vetoReasons: (quant65?.shortSequence?.vetoReasons ?? []) as string[],
+      topPassingNames: (quant65?.shortSequence?.topPassingNames ?? []) as string[]
     };
   }, [quant65, indicators, telemetry]);
 
