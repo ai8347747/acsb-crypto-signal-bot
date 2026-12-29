@@ -692,6 +692,61 @@ export const BookmapProPanel: React.FC<BookmapProPanelProps> = ({
         </div>
       </div>
 
+      {/* Bookmap Global+ / Premium: Tradermap Pro & Stops/Icebergs Cumulative Subchart */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono tabular-nums">
+        <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Tradermap Pro (Institutional ≥2.5× Median)
+            </div>
+            <div className="text-xs font-bold mt-1 flex items-center gap-2">
+              <span className="text-emerald-400">Bids {fmtUsd(analysis.tradermapBidUsd)}</span>
+              <span className="text-slate-600">vs</span>
+              <span className="text-rose-400">Asks {fmtUsd(analysis.tradermapAskUsd)}</span>
+            </div>
+          </div>
+          <div
+            className={`text-[11px] font-bold text-right ${
+              analysis.tradermapSignal === 'INSTITUTIONAL_BID'
+                ? 'text-emerald-400'
+                : analysis.tradermapSignal === 'INSTITUTIONAL_ASK'
+                ? 'text-rose-400'
+                : 'text-slate-300'
+            }`}
+          >
+            <div>{analysis.tradermapSignal.replace('_', ' ')}</div>
+            <div className="text-[10px] text-slate-400">
+              {analysis.tradermapBiasPct >= 0 ? '+' : ''}{analysis.tradermapBiasPct}% skew
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Stops &amp; Icebergs Cumulative Flow
+            </div>
+            <div className="text-[11px] font-bold mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className="text-emerald-400">Buy Ice {fmtUsd(analysis.stopsIcebergsTotals.buyIcebergUsd)}</span>
+              <span className="text-rose-400">Sell Ice {fmtUsd(analysis.stopsIcebergsTotals.sellIcebergUsd)}</span>
+              <span className="text-amber-300">↓Stops {fmtUsd(analysis.stopsIcebergsTotals.downStopRunUsd)}</span>
+              <span className="text-sky-300">↑Stops {fmtUsd(analysis.stopsIcebergsTotals.upStopRunUsd)}</span>
+            </div>
+          </div>
+          <div
+            className={`text-[11px] font-bold shrink-0 ${
+              analysis.stopsIcebergsTotals.netBias === 'BULLISH_ABSORB'
+                ? 'text-emerald-400'
+                : analysis.stopsIcebergsTotals.netBias === 'BEARISH_ABSORB'
+                ? 'text-rose-400'
+                : 'text-slate-300'
+            }`}
+          >
+            {analysis.stopsIcebergsTotals.netBias.replace('_', ' ')}
+          </div>
+        </div>
+      </div>
+
       {/* Lower Row: MBO Queue Order Book Ladder + Stops/Icebergs/Sweeps Feed */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* MBO Queue Ladder */}

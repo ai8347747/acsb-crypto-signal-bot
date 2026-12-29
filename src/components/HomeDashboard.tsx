@@ -668,7 +668,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                   onClick={() => setCurrentScreen('signals')}
                   className="bg-[#111827] border border-slate-800 p-4 rounded-2xl text-center text-xs text-[#94A3B8] cursor-pointer hover:border-blue-500/40"
                 >
-                  Scanning live 15m (1H/4H MTF) Binance markets for ≥80% Institutional Confluence setups...
+                  Scanning live 15m (1H/4H MTF) markets for ≥82% LONG / ≥84% SHORT · 2/3 Triad setups...
                 </div>
               )}
             </div>

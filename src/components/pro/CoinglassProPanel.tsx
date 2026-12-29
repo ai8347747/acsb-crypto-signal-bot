@@ -30,6 +30,15 @@ interface CoinglassOverviewPayload {
   markPrice: number;
   indexPrice: number;
   basisPct: number | null;
+  basisAnnualizedPct?: number | null;
+  basisRegime?: 'CONTANGO' | 'BACKWARDATION' | 'NEUTRAL';
+  oiWeightedFundingPct?: number | null;
+  fundingArb?: {
+    longVenue: string;
+    shortVenue: string;
+    spreadPct: number;
+    aprPct: number;
+  } | null;
   coinbasePremiumUsd: number | null;
   coinbasePremiumPct: number | null;
   aggregatedOiUsd: number;
@@ -612,7 +621,7 @@ export const CoinglassProPanel: React.FC<CoinglassProPanelProps> = ({
       {sectionMode === 'full' && (
         <>
           {/* Top Multi-Venue Institutional Metrics Strip */}
-          <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+          <div className="bg-[#0F1622] border border-slate-800 rounded-xl p-3 grid grid-cols-2 lg:grid-cols-5 gap-3 font-mono tabular-nums">
             <div>
               <div className="text-[10px] uppercase tracking-wider text-slate-400">
                 Mark &amp; Basis ({cleanSymbol})
@@ -621,7 +630,31 @@ export const CoinglassProPanel: React.FC<CoinglassProPanelProps> = ({
                 {overview?.livePrice ? `$${formatDynamicPrice(overview.livePrice)}` : loadingOverview ? 'Syncing...' : '--'}
               </div>
               <div className="text-[11px] text-slate-400">
-                Basis {overview?.basisPct !== null && overview?.basisPct !== undefined ? `${overview.basisPct >= 0 ? '+' : ''}${overview.basisPct}%` : '--'} · Coinbase {overview?.coinbasePremiumPct !== null && overview?.coinbasePremiumPct !== undefined ? `${overview.coinbasePremiumPct >= 0 ? '+' : ''}${overview.coinbasePremiumPct.toFixed(3)}%` : '--'}
+                Basis {overview?.basisPct !== null && overview?.basisPct !== undefined ? `${overview.basisPct >= 0 ? '+' : ''}${overview.basisPct}%` : '--'}
+                {overview?.basisRegime ? ` (${overview.basisRegime})` : ''}
+                {overview?.basisAnnualizedPct !== null && overview?.basisAnnualizedPct !== undefined ? ` · ${overview.basisAnnualizedPct >= 0 ? '+' : ''}${overview.basisAnnualizedPct}% APR` : ''}
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">OI-Weighted Funding</div>
+              <div
+                className={`text-sm font-bold mt-0.5 ${
+                  (overview?.oiWeightedFundingPct ?? 0) >= 0.025
+                    ? 'text-rose-400'
+                    : (overview?.oiWeightedFundingPct ?? 0) <= -0.015
+                    ? 'text-emerald-400'
+                    : 'text-sky-300'
+                }`}
+              >
+                {overview?.oiWeightedFundingPct !== null && overview?.oiWeightedFundingPct !== undefined
+                  ? `${overview.oiWeightedFundingPct >= 0 ? '+' : ''}${overview.oiWeightedFundingPct.toFixed(4)}%`
+                  : '--'}
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {overview?.fundingArb
+                  ? `Arb: L ${overview.fundingArb.longVenue} / S ${overview.fundingArb.shortVenue} (${overview.fundingArb.aprPct}% APR)`
+                  : `Coinbase ${overview?.coinbasePremiumPct !== null && overview?.coinbasePremiumPct !== undefined ? `${overview.coinbasePremiumPct >= 0 ? '+' : ''}${overview.coinbasePremiumPct.toFixed(3)}%` : '--'}`}
               </div>
             </div>
 
@@ -664,12 +697,12 @@ export const CoinglassProPanel: React.FC<CoinglassProPanelProps> = ({
             </div>
 
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">Nearest High-Liq Targets</div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">Liquidation Max Pain</div>
               <div className="text-[11px] font-bold text-amber-300 mt-0.5">
-                Short: {liqAnalysis.nearestShortPool ? `$${formatDynamicPrice(liqAnalysis.nearestShortPool.price)} (${liqAnalysis.nearestShortPool.distancePct > 0 ? '+' : ''}${liqAnalysis.nearestShortPool.distancePct.toFixed(2)}%)` : '--'}
+                Short MP: {liqAnalysis.shortMaxPainPrice ? `$${formatDynamicPrice(liqAnalysis.shortMaxPainPrice)} (${fmtUsd(liqAnalysis.shortMaxPainUsd)})` : '--'}
               </div>
               <div className="text-[11px] font-bold text-cyan-300">
-                Long: {liqAnalysis.nearestLongPool ? `$${formatDynamicPrice(liqAnalysis.nearestLongPool.price)} (${liqAnalysis.nearestLongPool.distancePct.toFixed(2)}%)` : '--'}
+                Long MP: {liqAnalysis.longMaxPainPrice ? `$${formatDynamicPrice(liqAnalysis.longMaxPainPrice)} (${fmtUsd(liqAnalysis.longMaxPainUsd)})` : '--'}
               </div>
             </div>
           </div>

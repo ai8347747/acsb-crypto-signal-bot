@@ -253,7 +253,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         </div>
       </div>
 
-      {/* Strict 80%+ Auto-Signal Automation Banner */}
+      {/* Strict TRIAD_V3 Auto-Signal Automation Banner */}
       <div className="bg-gradient-to-r from-blue-950/40 to-[#131722] border border-blue-500/30 rounded-2xl p-3 mb-4 z-10 relative flex items-center justify-between shadow-lg">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 shrink-0">
@@ -261,7 +261,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </div>
           <div>
             <div className="text-[11px] font-bold text-white flex items-center gap-1.5">
-              <span>ACSB High-Accuracy Engine (≥80% • 15m / 1H / 4H)</span>
+              <span>ACSB TRIAD_V3 Engine (≥82/84% · 2/3 DR+BM+CG)</span>
             </div>
             <p className="text-[10px] text-[#94A3B8] leading-tight">
               Synced 1:1 with live 15m/1H/4H scanner ({syncedSignals.length} active • Unlimited).
@@ -313,7 +313,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                 : 'bg-[#131722] border border-slate-800 text-[#94A3B8] hover:text-white'
             }`}
           >
-            ⚡ Active / 80%+ ({triggeredSignalsCount})
+            ⚡ Active / Triad ({triggeredSignalsCount})
           </button>
 
           <button

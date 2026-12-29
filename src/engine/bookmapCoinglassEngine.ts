@@ -90,6 +90,17 @@ export interface BookmapAnalysisResult {
   totalBuyUsd: number;
   totalSellUsd: number;
   netDeltaUsd: number;
+  tradermapBidUsd: number;
+  tradermapAskUsd: number;
+  tradermapBiasPct: number;
+  tradermapSignal: 'INSTITUTIONAL_BID' | 'INSTITUTIONAL_ASK' | 'BALANCED';
+  stopsIcebergsTotals: {
+    buyIcebergUsd: number;
+    sellIcebergUsd: number;
+    upStopRunUsd: number;
+    downStopRunUsd: number;
+    netBias: 'BULLISH_ABSORB' | 'BEARISH_ABSORB' | 'NEUTRAL';
+  };
 }
 
 export type LeverageTier = '10x' | '25x' | '50x' | '100x';
@@ -182,6 +193,11 @@ export interface CoinglassLiquidationAnalysis {
   nearestLongPool: LiquidationClusterBar | null;
   nearestShortPool: LiquidationClusterBar | null;
   magnetBias: 'SHORT_SQUEEZE_MAGNET' | 'LONG_FLUSH_MAGNET' | 'BALANCED';
+  longMaxPainPrice: number | null;
+  shortMaxPainPrice: number | null;
+  longMaxPainUsd: number;
+  shortMaxPainUsd: number;
+  maxPainImbalanceRatio: number | null;
   tierBreakdown: Record<LeverageTier, number>;
 }
 
@@ -478,11 +494,35 @@ export function analyzeBookmapSuite(params: {
   }
   liquidityEvents.sort((a, b) => b.time - a.time);
 
-  // 7. Absorption Score (high volume executed with tight price displacement + icebergs)
+  // 7. Absorption Score, Tradermap Pro Institutional Liquidity Filter & Stops/Icebergs Cumulative Totals
   const netDeltaUsd = totalBuyUsd - totalSellUsd;
   const totalFlowUsd = totalBuyUsd + totalSellUsd;
   const iceUsd = icebergs.reduce((s, x) => s + x.executedUsd, 0);
   const absorptionScore = totalFlowUsd > 0 ? Math.min(100, Math.round((iceUsd / totalFlowUsd) * 220)) : 0;
+
+  // Tradermap Pro: isolate institutional blocks (>= 2.5x median level USD), filtering MM bot noise
+  const allLevelUsds = [...mboBidLevels, ...mboAskLevels].map((l) => l.usdValue).sort((a, b) => a - b);
+  const medianLvlUsd = allLevelUsds.length > 0 ? allLevelUsds[Math.floor(allLevelUsds.length / 2)] : 0;
+  const instThresholdUsd = Math.max(medianLvlUsd * 2.5, 1);
+  const tradermapBidUsd = mboBidLevels.filter((l) => l.usdValue >= instThresholdUsd).reduce((s, l) => s + l.usdValue, 0);
+  const tradermapAskUsd = mboAskLevels.filter((l) => l.usdValue >= instThresholdUsd).reduce((s, l) => s + l.usdValue, 0);
+  const tmTot = tradermapBidUsd + tradermapAskUsd;
+  const tradermapBiasPct = tmTot > 0 ? Number((((tradermapBidUsd - tradermapAskUsd) / tmTot) * 100).toFixed(1)) : 0;
+  const tradermapSignal: BookmapAnalysisResult['tradermapSignal'] =
+    tradermapBiasPct >= 15 ? 'INSTITUTIONAL_BID' : tradermapBiasPct <= -15 ? 'INSTITUTIONAL_ASK' : 'BALANCED';
+
+  const buyIcebergUsd = icebergs.filter((e) => e.side === 'BUY_ICEBERG').reduce((s, e) => s + e.executedUsd, 0);
+  const sellIcebergUsd = icebergs.filter((e) => e.side === 'SELL_ICEBERG').reduce((s, e) => s + e.executedUsd, 0);
+  const upStopRunUsd = stopRuns.filter((e) => e.direction === 'UP_SHORT_STOPS').reduce((s, e) => s + e.sweepUsd, 0);
+  const downStopRunUsd = stopRuns.filter((e) => e.direction === 'DOWN_LONG_STOPS').reduce((s, e) => s + e.sweepUsd, 0);
+  const bullAbs = buyIcebergUsd + downStopRunUsd;
+  const bearAbs = sellIcebergUsd + upStopRunUsd;
+  const stopsIcebergsNetBias: BookmapAnalysisResult['stopsIcebergsTotals']['netBias'] =
+    bullAbs > bearAbs * 1.25 && bullAbs > 0
+      ? 'BULLISH_ABSORB'
+      : bearAbs > bullAbs * 1.25 && bearAbs > 0
+      ? 'BEARISH_ABSORB'
+      : 'NEUTRAL';
 
   return {
     livePrice,
@@ -506,7 +546,18 @@ export function analyzeBookmapSuite(params: {
     cvdSeries,
     totalBuyUsd,
     totalSellUsd,
-    netDeltaUsd
+    netDeltaUsd,
+    tradermapBidUsd: Math.round(tradermapBidUsd),
+    tradermapAskUsd: Math.round(tradermapAskUsd),
+    tradermapBiasPct,
+    tradermapSignal,
+    stopsIcebergsTotals: {
+      buyIcebergUsd: Math.round(buyIcebergUsd),
+      sellIcebergUsd: Math.round(sellIcebergUsd),
+      upStopRunUsd: Math.round(upStopRunUsd),
+      downStopRunUsd: Math.round(downStopRunUsd),
+      netBias: stopsIcebergsNetBias
+    }
   };
 }
 
@@ -541,6 +592,11 @@ export function analyzeCoinglassLiquidationMap(params: {
       nearestLongPool: null,
       nearestShortPool: null,
       magnetBias: 'BALANCED',
+      longMaxPainPrice: null,
+      shortMaxPainPrice: null,
+      longMaxPainUsd: 0,
+      shortMaxPainUsd: 0,
+      maxPainImbalanceRatio: null,
       tierBreakdown: { '10x': 0, '25x': 0, '50x': 0, '100x': 0 }
     };
   }
@@ -719,6 +775,15 @@ export function analyzeCoinglassLiquidationMap(params: {
   if (totalShortLiqUsd > totalLongLiqUsd * 1.18) magnetBias = 'SHORT_SQUEEZE_MAGNET';
   else if (totalLongLiqUsd > totalShortLiqUsd * 1.18) magnetBias = 'LONG_FLUSH_MAGNET';
 
+  const longMaxPainPrice = nearestLongPool ? nearestLongPool.price : null;
+  const shortMaxPainPrice = nearestShortPool ? nearestShortPool.price : null;
+  const longMaxPainUsd = nearestLongPool ? Math.round(nearestLongPool.longLiqUsd) : 0;
+  const shortMaxPainUsd = nearestShortPool ? Math.round(nearestShortPool.shortLiqUsd) : 0;
+  const maxPainImbalanceRatio =
+    longMaxPainUsd > 0 && shortMaxPainUsd > 0
+      ? Number((shortMaxPainUsd / longMaxPainUsd).toFixed(2))
+      : null;
+
   return {
     livePrice,
     minPrice,
@@ -731,6 +796,11 @@ export function analyzeCoinglassLiquidationMap(params: {
     nearestLongPool,
     nearestShortPool,
     magnetBias,
+    longMaxPainPrice,
+    shortMaxPainPrice,
+    longMaxPainUsd,
+    shortMaxPainUsd,
+    maxPainImbalanceRatio,
     tierBreakdown
   };
 }

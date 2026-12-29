@@ -2576,6 +2576,8 @@ async function startServer() {
   // Bookmap Global+ & CoinGlass Pro Multi-Exchange Live Endpoints
   // ---------------------------------------------------------------------------
   let coinglassScreenerCache: { ts: number; rows: any[] } = { ts: 0, rows: [] };
+  const coinglassOverviewCache = new Map<string, { ts: number; payload: any }>();
+  const confluenceSnapshotCache = new Map<string, { ts: number; payload: any }>();
 
   app.get('/api/pro/coinglass/overview', async (req, res) => {
     try {
@@ -2583,8 +2585,13 @@ async function startServer() {
       const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
       const rawPeriod = typeof req.query.period === 'string' ? req.query.period.trim() : '15m';
       const period = ['5m', '15m', '1h', '4h'].includes(rawPeriod) ? rawPeriod : '15m';
+      const cacheKey = `${symbol}:${period}`;
+      const cachedOv = coinglassOverviewCache.get(cacheKey);
+      if (cachedOv && Date.now() - cachedOv.ts < 15_000) {
+        return res.json({ ...cachedOv.payload, cached: true });
+      }
       const bybitInterval = period === '5m' ? '5min' : period === '1h' ? '1h' : period === '4h' ? '4h' : '15min';
-      const okxPeriod = period === '5m' ? '5m' : period === '1h' ? '1H' : period === '4h' ? '4H' : '15m';
+      const okxTakerPeriod = period === '1h' || period === '4h' ? '1H' : '5m';
       const baseAsset = symbol.replace(/USDT$/, '');
       const okxSwapId = `${baseAsset}-USDT-SWAP`;
       const okxUly = `${baseAsset}-USDT`;
@@ -2626,7 +2633,7 @@ async function startServer() {
         fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, 5500),
         fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxSwapId)}`, 5500),
         fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, 5500),
-        fetchJsonWithTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=${encodeURIComponent(okxPeriod)}`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=${encodeURIComponent(okxTakerPeriod)}`, 5500),
         fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=${encodeURIComponent(okxUly)}&state=filled&limit=40`, 5500),
         getOkxSwapCtValServer(baseAsset),
         fetchJsonWithTimeout(`https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=${encodeURIComponent(gateContract)}`, 5500),
@@ -2664,7 +2671,11 @@ async function startServer() {
       const bnOiUsd = bnOiCoins > 0 && livePrice > 0 ? bnOiCoins * livePrice : null;
       const bybitOiUsd = bybitRow?.openInterestValue ? parseFloat(bybitRow.openInterestValue) : null;
       const okxOiUsd = Array.isArray(okxOi?.data) && okxOi.data[0]?.oiUsd ? parseFloat(okxOi.data[0].oiUsd) : null;
-      const gateOiUsd = gateRow?.total_size && livePrice > 0 ? parseFloat(gateRow.total_size) * okxCtVal * livePrice : null;
+      const gateQuantoMult = gateRow?.quanto_multiplier ? parseFloat(gateRow.quanto_multiplier) : 0;
+      const gateOiUsd =
+        gateRow?.total_size && gateQuantoMult > 0 && livePrice > 0
+          ? parseFloat(gateRow.total_size) * gateQuantoMult * livePrice
+          : null;
       const bgOiList = Array.isArray(bitgetOi?.data?.openInterestList) ? bitgetOi.data.openInterestList : [];
       const bgOiCoins = bgOiList[0]?.size ? parseFloat(bgOiList[0].size) : 0;
       const bitgetOiUsd = bgOiCoins > 0 && livePrice > 0 ? bgOiCoins * livePrice : null;
@@ -2805,7 +2816,77 @@ async function startServer() {
       const resolvedIndex = indexPrice > 0 ? indexPrice : btcSpot > 0 && symbol === 'BTCUSDT' ? btcSpot : livePrice;
       const basisPct = resolvedIndex > 0 && resolvedMark > 0 ? ((resolvedMark - resolvedIndex) / resolvedIndex) * 100 : null;
 
-      res.json({
+      const exchangeRows = [
+        {
+          exchange: 'Binance',
+          fundingRatePct: bnFundingPct !== null ? Number(bnFundingPct.toFixed(4)) : null,
+          annualizedAprPct: bnFundingPct !== null ? Number((bnFundingPct * 3 * 365).toFixed(2)) : null,
+          openInterestUsd: bnOiUsd !== null ? Math.round(bnOiUsd) : null,
+          markPrice: markPrice || null,
+          nextFundingTimeMs: bnPremium?.nextFundingTime ? Number(bnPremium.nextFundingTime) : null
+        },
+        {
+          exchange: 'Bybit',
+          fundingRatePct: bybitFundingPct !== null ? Number(bybitFundingPct.toFixed(4)) : null,
+          annualizedAprPct: bybitFundingPct !== null ? Number((bybitFundingPct * 3 * 365).toFixed(2)) : null,
+          openInterestUsd: bybitOiUsd !== null ? Math.round(bybitOiUsd) : null,
+          markPrice: bybitRow?.markPrice ? parseFloat(bybitRow.markPrice) : null,
+          nextFundingTimeMs: bybitRow?.nextFundingTime ? Number(bybitRow.nextFundingTime) : null
+        },
+        {
+          exchange: 'OKX',
+          fundingRatePct: okxFundingRaw !== null ? Number(okxFundingRaw.toFixed(4)) : null,
+          annualizedAprPct: okxFundingRaw !== null ? Number((okxFundingRaw * 3 * 365).toFixed(2)) : null,
+          openInterestUsd: okxOiUsd !== null ? Math.round(okxOiUsd) : null,
+          markPrice: okxLast || null,
+          nextFundingTimeMs: Array.isArray(okxFunding?.data) && okxFunding.data[0]?.nextFundingTime ? Number(okxFunding.data[0].nextFundingTime) : null
+        },
+        {
+          exchange: 'Gate.io',
+          fundingRatePct: gateFundingPct !== null ? Number(gateFundingPct.toFixed(4)) : null,
+          annualizedAprPct: gateFundingPct !== null ? Number((gateFundingPct * 3 * 365).toFixed(2)) : null,
+          openInterestUsd: gateOiUsd !== null ? Math.round(gateOiUsd) : null,
+          markPrice: gateRow?.mark_price ? parseFloat(gateRow.mark_price) : gateLast || null,
+          nextFundingTimeMs: null
+        },
+        {
+          exchange: 'Bitget',
+          fundingRatePct: bitgetFundingPct !== null ? Number(bitgetFundingPct.toFixed(4)) : null,
+          annualizedAprPct: bitgetFundingPct !== null ? Number((bitgetFundingPct * 3 * 365).toFixed(2)) : null,
+          openInterestUsd: bitgetOiUsd !== null ? Math.round(bitgetOiUsd) : null,
+          markPrice: livePrice || null,
+          nextFundingTimeMs: bgFundingRow?.nextUpdate ? Number(bgFundingRow.nextUpdate) : null
+        }
+      ];
+
+      // CoinGlass Pro: OI-Weighted Funding Rate, Basis APR & Regime, Cross-Venue Funding Arbitrage
+      const fundWithOi = exchangeRows.filter((e) => e.fundingRatePct !== null);
+      const totalWeightedOi = fundWithOi.reduce((s, e) => s + (e.openInterestUsd && e.openInterestUsd > 0 ? e.openInterestUsd : 0), 0);
+      const oiWeightedFundingPct =
+        fundWithOi.length > 0
+          ? Number(
+              (
+                totalWeightedOi > 0
+                  ? fundWithOi.reduce((s, e) => s + (e.fundingRatePct || 0) * ((e.openInterestUsd && e.openInterestUsd > 0) ? e.openInterestUsd : 0), 0) / totalWeightedOi
+                  : fundWithOi.reduce((s, e) => s + (e.fundingRatePct || 0), 0) / fundWithOi.length
+              ).toFixed(4)
+            )
+          : null;
+      const sortedArb = [...fundWithOi].sort((a, b) => (a.fundingRatePct || 0) - (b.fundingRatePct || 0));
+      const fundingArb =
+        sortedArb.length >= 2
+          ? {
+              longVenue: sortedArb[0].exchange,
+              shortVenue: sortedArb[sortedArb.length - 1].exchange,
+              spreadPct: Number(((sortedArb[sortedArb.length - 1].fundingRatePct || 0) - (sortedArb[0].fundingRatePct || 0)).toFixed(4)),
+              aprPct: Number((((sortedArb[sortedArb.length - 1].fundingRatePct || 0) - (sortedArb[0].fundingRatePct || 0)) * 3 * 365).toFixed(1))
+            }
+          : null;
+      const basisAnnualizedPct = basisPct !== null ? Number((basisPct * 365).toFixed(1)) : null;
+      const basisRegime =
+        basisPct === null ? 'NEUTRAL' : basisPct >= 0.04 ? 'CONTANGO' : basisPct <= -0.04 ? 'BACKWARDATION' : 'NEUTRAL';
+
+      const payload = {
         symbol,
         period,
         ts: Date.now(),
@@ -2813,52 +2894,15 @@ async function startServer() {
         markPrice: resolvedMark,
         indexPrice: resolvedIndex,
         basisPct: basisPct !== null ? Number(basisPct.toFixed(4)) : null,
+        basisAnnualizedPct,
+        basisRegime,
+        oiWeightedFundingPct,
+        fundingArb,
         coinbasePremiumUsd: coinbasePremiumUsd !== null ? Number(coinbasePremiumUsd.toFixed(2)) : null,
         coinbasePremiumPct: coinbasePremiumPct !== null ? Number(coinbasePremiumPct.toFixed(4)) : null,
         aggregatedOiUsd: Math.round(aggregatedOiUsd),
         oiChangePct: oiChangePct !== null ? Number(oiChangePct.toFixed(2)) : null,
-        exchanges: [
-          {
-            exchange: 'Binance',
-            fundingRatePct: bnFundingPct !== null ? Number(bnFundingPct.toFixed(4)) : null,
-            annualizedAprPct: bnFundingPct !== null ? Number((bnFundingPct * 3 * 365).toFixed(2)) : null,
-            openInterestUsd: bnOiUsd !== null ? Math.round(bnOiUsd) : null,
-            markPrice: markPrice || null,
-            nextFundingTimeMs: bnPremium?.nextFundingTime ? Number(bnPremium.nextFundingTime) : null
-          },
-          {
-            exchange: 'Bybit',
-            fundingRatePct: bybitFundingPct !== null ? Number(bybitFundingPct.toFixed(4)) : null,
-            annualizedAprPct: bybitFundingPct !== null ? Number((bybitFundingPct * 3 * 365).toFixed(2)) : null,
-            openInterestUsd: bybitOiUsd !== null ? Math.round(bybitOiUsd) : null,
-            markPrice: bybitRow?.markPrice ? parseFloat(bybitRow.markPrice) : null,
-            nextFundingTimeMs: bybitRow?.nextFundingTime ? Number(bybitRow.nextFundingTime) : null
-          },
-          {
-            exchange: 'OKX',
-            fundingRatePct: okxFundingRaw !== null ? Number(okxFundingRaw.toFixed(4)) : null,
-            annualizedAprPct: okxFundingRaw !== null ? Number((okxFundingRaw * 3 * 365).toFixed(2)) : null,
-            openInterestUsd: okxOiUsd !== null ? Math.round(okxOiUsd) : null,
-            markPrice: okxLast || null,
-            nextFundingTimeMs: Array.isArray(okxFunding?.data) && okxFunding.data[0]?.nextFundingTime ? Number(okxFunding.data[0].nextFundingTime) : null
-          },
-          {
-            exchange: 'Gate.io',
-            fundingRatePct: gateFundingPct !== null ? Number(gateFundingPct.toFixed(4)) : null,
-            annualizedAprPct: gateFundingPct !== null ? Number((gateFundingPct * 3 * 365).toFixed(2)) : null,
-            openInterestUsd: gateOiUsd !== null ? Math.round(gateOiUsd) : null,
-            markPrice: gateRow?.mark_price ? parseFloat(gateRow.mark_price) : gateLast || null,
-            nextFundingTimeMs: null
-          },
-          {
-            exchange: 'Bitget',
-            fundingRatePct: bitgetFundingPct !== null ? Number(bitgetFundingPct.toFixed(4)) : null,
-            annualizedAprPct: bitgetFundingPct !== null ? Number((bitgetFundingPct * 3 * 365).toFixed(2)) : null,
-            openInterestUsd: bitgetOiUsd !== null ? Math.round(bitgetOiUsd) : null,
-            markPrice: livePrice || null,
-            nextFundingTimeMs: bgFundingRow?.nextUpdate ? Number(bgFundingRow.nextUpdate) : null
-          }
-        ],
+        exchanges: exchangeRows,
         klines,
         oiHistory,
         topTraderLs,
@@ -2866,7 +2910,12 @@ async function startServer() {
         bybitLs: bybitLsSeries,
         takerSeries,
         forceLiquidations: forceLiquidations.slice(0, 30)
-      });
+      };
+      const liveVenueCount = exchangeRows.filter((e) => e.openInterestUsd !== null || e.fundingRatePct !== null).length;
+      if (liveVenueCount >= 3) {
+        coinglassOverviewCache.set(cacheKey, { ts: Date.now(), payload });
+      }
+      res.json(payload);
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'CoinGlass overview fetch failed' });
     }
@@ -2927,7 +2976,7 @@ async function startServer() {
         }
       }
 
-      const gateMap = new Map<string, { price: number; changePct: number; volUsd: number; fundingPct: number | null }>();
+      const gateMap = new Map<string, { price: number; changePct: number; volUsd: number; fundingPct: number | null; oiUsd: number }>();
       if (Array.isArray(gateTickers)) {
         for (const r of gateTickers) {
           const c = String(r?.contract || '').toUpperCase();
@@ -2937,7 +2986,10 @@ async function startServer() {
           const ch = parseFloat(r.change_percentage || '0');
           const volUsd = parseFloat(r.volume_24h_quote || r.volume_24h_settle || '0');
           const f = r.funding_rate !== undefined ? parseFloat(r.funding_rate) * 100 : null;
-          if (lp > 0) gateMap.set(sym, { price: lp, changePct: ch, volUsd, fundingPct: f });
+          const oiUsd = parseFloat(r.total_size || '0') > 0 && lp > 0 && parseFloat(r.quanto_multiplier || '0') > 0
+            ? parseFloat(r.total_size) * parseFloat(r.quanto_multiplier) * lp
+            : 0;
+          if (lp > 0) gateMap.set(sym, { price: lp, changePct: ch, volUsd, fundingPct: f, oiUsd });
         }
       }
 
@@ -3019,35 +3071,62 @@ async function startServer() {
           const okxOiUsd = okxOiMap.get(item.symbol) || 0;
 
           const bnFunding = bnP?.lastFundingRate !== undefined ? parseFloat(bnP.lastFundingRate) * 100 : null;
-          const bybFunding = byb?.fundingRate !== undefined ? parseFloat(byb.fundingRate) * 100 : (gt?.fundingPct ?? null);
+          const bybFunding = byb?.fundingRate !== undefined ? parseFloat(byb.fundingRate) * 100 : null;
+          const gtFunding = gt?.fundingPct ?? null;
           const bgFunding = bg?.fundingPct ?? null;
           const bybOiUsd = byb?.openInterestValue ? parseFloat(byb.openInterestValue) : 0;
+          const gtOiUsd = gt?.oiUsd || 0;
           const bgOiUsd = bg?.oiUsd || 0;
 
           let okxFunding: number | null = null;
           let topLs: number | null = null;
+          let bnOiUsd = 0;
           if (idx < 12) {
             const base = item.symbol.replace(/USDT$/, '');
-            const [lsRes, okxFRes] = await Promise.all([
+            const [bnOiRes, lsRes, okxFRes, okxLsRes] = await Promise.all([
+              fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(item.symbol)}`, 3000),
               fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(item.symbol)}&period=15m&limit=1`, 3000),
-              fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(base + '-USDT-SWAP')}`, 3500)
+              fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(base + '-USDT-SWAP')}`, 3500),
+              fetchJsonWithTimeout(`https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=${encodeURIComponent(base)}&period=5m`, 3000)
             ]);
+            if (bnOiRes?.openInterest) {
+              const coins = parseFloat(bnOiRes.openInterest);
+              if (Number.isFinite(coins) && coins > 0 && item.price > 0) {
+                bnOiUsd = coins * item.price;
+              }
+            }
             if (Array.isArray(lsRes) && lsRes[0]?.longShortRatio) {
               topLs = Number(parseFloat(lsRes[0].longShortRatio).toFixed(2));
+            } else if (Array.isArray(okxLsRes?.data) && okxLsRes.data[0]?.[1]) {
+              const v = parseFloat(okxLsRes.data[0][1]);
+              if (Number.isFinite(v) && v > 0) topLs = Number(v.toFixed(2));
             }
             if (Array.isArray(okxFRes?.data) && okxFRes.data[0]?.fundingRate) {
               okxFunding = Number((parseFloat(okxFRes.data[0].fundingRate) * 100).toFixed(4));
             }
           }
 
-          const fundingVals = [bnFunding, bybFunding, okxFunding, bgFunding].filter((v): v is number => v !== null && Number.isFinite(v));
-          const avgFunding = fundingVals.length ? fundingVals.reduce((a, b) => a + b, 0) / fundingVals.length : null;
+          const weightedPairs = [
+            { f: bnFunding, oi: bnOiUsd },
+            { f: bybFunding, oi: bybOiUsd },
+            { f: okxFunding, oi: okxOiUsd },
+            { f: gtFunding, oi: gtOiUsd },
+            { f: bgFunding, oi: bgOiUsd }
+          ].filter((x): x is { f: number; oi: number } => x.f !== null && Number.isFinite(x.f));
+          const fundingVals = weightedPairs.map((x) => x.f);
+          const totalWtOi = weightedPairs.reduce((s, x) => s + (x.oi > 0 ? x.oi : 0), 0);
+          const oiWeightedFunding =
+            weightedPairs.length > 0
+              ? totalWtOi > 0
+                ? weightedPairs.reduce((s, x) => s + x.f * (x.oi > 0 ? x.oi : 0), 0) / totalWtOi
+                : fundingVals.reduce((a, b) => a + b, 0) / fundingVals.length
+              : null;
           const fundingSpreadApr =
             fundingVals.length >= 2
               ? Number(((Math.max(...fundingVals) - Math.min(...fundingVals)) * 3 * 365).toFixed(2))
               : null;
 
-          const openInterestUsd = Math.round(bybOiUsd + okxOiUsd + bgOiUsd);
+          const openInterestUsd = Math.round(bnOiUsd + bybOiUsd + okxOiUsd + gtOiUsd + bgOiUsd);
           return {
             symbol: item.symbol,
             pair: `${item.symbol.replace(/USDT$/, '')}/USDT`,
@@ -3057,17 +3136,19 @@ async function startServer() {
             openInterestUsd,
             oiToVolRatio: item.volume24hUsd > 0 ? Number((openInterestUsd / item.volume24hUsd).toFixed(2)) : 0,
             binanceFundingPct: bnFunding !== null ? Number(bnFunding.toFixed(4)) : null,
-            bybitFundingPct: bybFunding !== null ? Number(bybFunding.toFixed(4)) : null,
+            bybitFundingPct: (bybFunding ?? gtFunding) !== null ? Number((bybFunding ?? gtFunding)!.toFixed(4)) : null,
             okxFundingPct: okxFunding,
-            avgFundingPct: avgFunding !== null ? Number(avgFunding.toFixed(4)) : null,
+            avgFundingPct: oiWeightedFunding !== null ? Number(oiWeightedFunding.toFixed(4)) : null,
             fundingSpreadAprPct: fundingSpreadApr,
             topLongShortRatio: topLs
           };
         })
       );
 
-      coinglassScreenerCache = { ts: Date.now(), rows };
-      res.json({ ts: coinglassScreenerCache.ts, rows, cached: false });
+      if (rows.length > 0) {
+        coinglassScreenerCache = { ts: Date.now(), rows };
+      }
+      res.json({ ts: coinglassScreenerCache.ts || Date.now(), rows, cached: false });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'CoinGlass screener failed' });
     }
@@ -3660,11 +3741,16 @@ $${live.fmt(tp3Price)}
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, '');
       const timeframe = String(req.query.tf || '15m');
+      const snapKey = `${symbol}:${timeframe}`;
+      const cachedSnap = confluenceSnapshotCache.get(snapKey);
+      if (cachedSnap && Date.now() - cachedSnap.ts < 20_000) {
+        return res.json({ ...cachedSnap.payload, cached: true });
+      }
 
       const [barsPrimary, bars1h, bars4h, publicFeeds] = await Promise.all([
-        fetchBinanceKlinesServer(symbol, timeframe, 500),
-        fetchBinanceKlinesServer(symbol, '1h', 200),
-        fetchBinanceKlinesServer(symbol, '4h', 200),
+        fetchBinanceKlinesServer(symbol, timeframe, 220),
+        fetchBinanceKlinesServer(symbol, '1h', 120),
+        fetchBinanceKlinesServer(symbol, '4h', 120),
         fetchInstitutionalPublicFeeds(symbol)
       ]);
 
@@ -3732,7 +3818,9 @@ $${live.fmt(tp3Price)}
         });
       });
 
-      res.json({ snapshot, multiAgent, publicFeeds, clusterCards });
+      const snapPayload = { snapshot, multiAgent, publicFeeds, clusterCards };
+      confluenceSnapshotCache.set(snapKey, { ts: Date.now(), payload: snapPayload });
+      res.json(snapPayload);
     } catch {
       res.status(502).json({ error: 'API Connection Error' });
     }

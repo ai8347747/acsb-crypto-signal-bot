@@ -236,7 +236,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </h1>
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
-          <p className="text-xs text-[#94A3B8]">15m (1H Dip / 4H Align) • ≥80% F3/F8 • Unlimited Active</p>
+          <p className="text-xs text-[#94A3B8]">15m (1H/4H Align) • ≥82/84% TRIAD_V3 (2/3 DR+BM+CG) • Unlimited Active</p>
         </div>
         <button
           onClick={() => setCurrentScreen('portfolio')}
@@ -371,13 +371,13 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
               : 'No High-Confidence Signals Currently.'}
           </h2>
           <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
-            Waiting for High-Accuracy ≥80% 15m (F3/F8 Pullback) Setup...
+            Waiting for High-Accuracy ≥82/84% 15m (TRIAD_V3) Setup...
           </p>
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
             <div className="flex items-center justify-between text-slate-300 font-bold border-b border-slate-800 pb-1.5">
               <span>● Source: Supabase signals_history</span>
-              <span className="text-emerald-400">Rule: ≥80% (Unlimited Active)</span>
+              <span className="text-emerald-400">Rule: ≥82% L / ≥84% S + 2/3 Triad</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Risk &amp; Confluence:</span>
