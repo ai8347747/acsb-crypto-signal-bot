@@ -168,7 +168,7 @@ export function useDeltaRiverFeed(symbol: string, timeframe: string) {
         setErrorMessage(null);
         setFeedStatus((prev) => (prev === 'LIVE_WS' ? 'LIVE_WS' : 'REST_FALLBACK'));
       } else {
-        setErrorMessage('Unable to reach Binance or Bybit market feeds.');
+        setErrorMessage('Unable to reach Binance / OKX / Gate / Bybit market feeds.');
         setFeedStatus('ERROR');
       }
     } catch (err: any) {
@@ -202,17 +202,130 @@ export function useDeltaRiverFeed(symbol: string, timeframe: string) {
 
     void fetchRestSnapshot(true);
 
-    // Connect Binance public combined WebSocket (aggTrade + depth20@100ms)
+    // Connect multi-exchange public WebSocket (Binance Futures -> Binance Spot -> Bybit Linear) with REST fallback
     let reconnectTimer: number | null = null;
     let lastDomPush = 0;
     const symLower = cleanSymbol.toLowerCase();
 
     const connectWs = () => {
       if (unmountedRef.current) return;
+      const attempt = reconnectAttemptRef.current;
+      const mode = attempt % 3; // 0: Binance Futures, 1: Binance Spot, 2: Bybit Linear
+
       try {
-        const ws = new WebSocket(
-          `wss://stream.binance.com:9443/stream?streams=${symLower}@aggTrade/${symLower}@depth20@100ms`
-        );
+        if (mode === 2) {
+          const ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
+          wsRef.current = ws;
+
+          ws.onopen = () => {
+            if (unmountedRef.current) {
+              ws.close();
+              return;
+            }
+            ws.send(
+              JSON.stringify({
+                op: 'subscribe',
+                args: [`publicTrade.${cleanSymbol}`, `orderbook.50.${cleanSymbol}`]
+              })
+            );
+            reconnectAttemptRef.current = 0;
+            setFeedStatus('LIVE_WS');
+            setFeedSource('bybit-ws');
+            setErrorMessage(null);
+          };
+
+          ws.onmessage = (evt) => {
+            if (unmountedRef.current) return;
+            try {
+              const msg = JSON.parse(evt.data);
+              const topic = String(msg?.topic || '');
+              if (topic.startsWith('publicTrade.') && Array.isArray(msg?.data)) {
+                const incoming: DeltaRiverTrade[] = [];
+                for (const p of msg.data) {
+                  const price = parseFloat(p.p);
+                  const qty = parseFloat(p.v);
+                  if (Number.isFinite(price) && Number.isFinite(qty) && qty > 0) {
+                    const isBuyerMaker = String(p.S || '').toUpperCase() === 'SELL';
+                    incoming.push({
+                      id: String(p.i || `${p.T}-${price}`),
+                      price,
+                      qty,
+                      quoteQty: price * qty,
+                      time: Number(p.T || Date.now()),
+                      isBuyerMaker,
+                      side: isBuyerMaker ? 'SELL' : 'BUY'
+                    });
+                  }
+                }
+                if (incoming.length > 0) {
+                  mergeDedupedTrades(incoming);
+                  const now = Date.now();
+                  lastUpdateRef.current = now;
+                  setLastUpdateAt(now);
+                  setFeedStatus('LIVE_WS');
+                  setErrorMessage(null);
+                }
+              } else if (topic.startsWith('orderbook.') && msg?.data) {
+                const now = Date.now();
+                if (now - lastDomPush < 450) return;
+                const bids: Array<[number, number]> = Array.isArray(msg.data.b)
+                  ? msg.data.b
+                      .map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number])
+                      .filter((r: [number, number]) => r[0] > 0 && r[1] > 0)
+                  : [];
+                const asks: Array<[number, number]> = Array.isArray(msg.data.a)
+                  ? msg.data.a
+                      .map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])] as [number, number])
+                      .filter((r: [number, number]) => r[0] > 0 && r[1] > 0)
+                  : [];
+                if (bids.length > 0 && asks.length > 0) {
+                  lastDomPush = now;
+                  const snap: DeltaRiverDepthSnapshot = {
+                    symbol: cleanSymbol,
+                    source: 'bybit-ws',
+                    lastUpdateId: Number(msg.data.u || 0),
+                    ts: now,
+                    bids,
+                    asks
+                  };
+                  setPrevDepth(lastDepthRef.current);
+                  lastDepthRef.current = snap;
+                  setDepth(snap);
+                  pushDomHistory(snap);
+                  lastUpdateRef.current = now;
+                  setLastUpdateAt(now);
+                }
+              }
+            } catch {
+              // Ignore malformed Bybit frame
+            }
+          };
+
+          ws.onerror = () => {
+            if (!unmountedRef.current) setFeedStatus('REST_FALLBACK');
+          };
+
+          ws.onclose = () => {
+            if (unmountedRef.current) return;
+            reconnectAttemptRef.current += 1;
+            if (reconnectAttemptRef.current <= 6) {
+              setFeedStatus('RECONNECTING');
+              const delay = Math.min(15_000, 1_500 * Math.pow(1.5, reconnectAttemptRef.current));
+              reconnectTimer = window.setTimeout(connectWs, delay);
+            } else {
+              setFeedStatus('REST_FALLBACK');
+            }
+          };
+          return;
+        }
+
+        const wsUrl =
+          mode === 0
+            ? `wss://fstream.binance.com/stream?streams=${symLower}@aggTrade/${symLower}@depth20@100ms`
+            : `wss://stream.binance.com:9443/stream?streams=${symLower}@aggTrade/${symLower}@depth20@100ms`;
+        const wsSource = mode === 0 ? 'binance-futures-ws' : 'binance-ws';
+
+        const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
@@ -222,7 +335,7 @@ export function useDeltaRiverFeed(symbol: string, timeframe: string) {
           }
           reconnectAttemptRef.current = 0;
           setFeedStatus('LIVE_WS');
-          setFeedSource('binance-ws');
+          setFeedSource(wsSource);
           setErrorMessage(null);
         };
 
@@ -253,22 +366,21 @@ export function useDeltaRiverFeed(symbol: string, timeframe: string) {
                 lastUpdateRef.current = now;
                 setLastUpdateAt(now);
                 setFeedStatus('LIVE_WS');
+                setErrorMessage(null);
               }
             } else if (stream.includes('@depth')) {
               const now = Date.now();
               if (now - lastDomPush < 450) return; // Smooth UI render cadence (~2Hz)
               lastDomPush = now;
-              const bids: Array<[number, number]> = Array.isArray(payload.bids)
-                ? payload.bids.map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])])
-                : [];
-              const asks: Array<[number, number]> = Array.isArray(payload.asks)
-                ? payload.asks.map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])])
-                : [];
+              const rawBids = Array.isArray(payload.bids) ? payload.bids : Array.isArray(payload.b) ? payload.b : [];
+              const rawAsks = Array.isArray(payload.asks) ? payload.asks : Array.isArray(payload.a) ? payload.a : [];
+              const bids: Array<[number, number]> = rawBids.map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])]);
+              const asks: Array<[number, number]> = rawAsks.map((r: [string, string]) => [parseFloat(r[0]), parseFloat(r[1])]);
               if (bids.length > 0 && asks.length > 0) {
                 const snap: DeltaRiverDepthSnapshot = {
                   symbol: cleanSymbol,
-                  source: 'binance-ws',
-                  lastUpdateId: Number(payload.lastUpdateId || 0),
+                  source: wsSource,
+                  lastUpdateId: Number(payload.lastUpdateId || payload.u || 0),
                   ts: now,
                   bids,
                   asks
@@ -295,9 +407,9 @@ export function useDeltaRiverFeed(symbol: string, timeframe: string) {
         ws.onclose = () => {
           if (unmountedRef.current) return;
           reconnectAttemptRef.current += 1;
-          if (reconnectAttemptRef.current <= 5) {
+          if (reconnectAttemptRef.current <= 6) {
             setFeedStatus('RECONNECTING');
-            const delay = Math.min(15_000, 1_500 * Math.pow(1.6, reconnectAttemptRef.current));
+            const delay = Math.min(15_000, 1_500 * Math.pow(1.5, reconnectAttemptRef.current));
             reconnectTimer = window.setTimeout(connectWs, delay);
           } else {
             setFeedStatus('REST_FALLBACK');

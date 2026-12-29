@@ -70,8 +70,8 @@ Direction : ${sig.direction}
 Leverage : ${sig.leverage}
 ★ Entry : ${sig.entryRange} ★
 
-🎯 Target (+10.0% Net ROI) : ${tp1?.price || 'N/A'} (${tp1?.roi || '+10.0% Net'})
-🛡 Stop Loss (-5.0% Net ROI) : ${sig.stopLoss} ${sig.stopLossDetail}
+🎯 Target (+5.5% Net ROI) : ${tp1?.price || 'N/A'} (${tp1?.roi || '+5.5% Net'})
+🛡 Stop Loss (-8.0% Net ROI) : ${sig.stopLoss} ${sig.stopLossDetail}
 
 💼 Margin : ${sig.margin}
 📊 Position Size : ${sig.positionSize}

@@ -25,8 +25,8 @@ export interface TradeLike {
   closedRoiPct?: number;
   roi_pct?: number;
   net_roi_pct?: number;
-  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' | string;
-  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' | string;
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET' | string;
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET' | string;
   hit_10_pct_roi?: boolean;
   hit10PctRoi?: boolean;
   sl_hit_before_10?: boolean;
@@ -59,7 +59,9 @@ export interface TradeOutcomeClassification {
   shortBadgeText: string;
 }
 
-export const TEN_PERCENT_ROI_THRESHOLD = 10.0;
+export const TEN_PERCENT_ROI_THRESHOLD = 5.5;
+export const BE_TRIGGER_ROI_THRESHOLD = 3.2;
+export const BE_LOCK_ROI_PCT = 0.2;
 export const ROUND_TRIP_FEE_RATE = 0.001; // ~0.10% of notional round-trip trading fees
 export const MAX_ACTIVE_TRADES = 0; // 0 = Unlimited simultaneous active trades
 
@@ -129,10 +131,14 @@ export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
   const statusUpper = String(trade.status || '').toUpperCase();
   const statusLabelUpper = String(trade.status_label || '').toUpperCase();
   const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
+  if (bucketUpper === 'BE_LOCK' || bucketUpper === 'BREAKEVEN') {
+    return false;
+  }
   return Boolean(
     trade.stoppedOut ||
       trade.sl_hit ||
       bucketUpper === 'SL_5_NET' ||
+      bucketUpper === 'SL_8_NET' ||
       statusUpper === 'STOPPED OUT' ||
       statusUpper === 'SL HIT' ||
       statusLabelUpper === 'SL HIT' ||
@@ -141,34 +147,33 @@ export function isTradeStoppedOutRaw(trade: TradeLike): boolean {
 }
 
 /**
- * Canonical "+10% ROI" Win Qualification Rule shared across Home, Portfolio,
- * History, Profile, and Analytics.
- *
- * A trade counts as a 10%+ ROI Win ONLY if:
- * 1) It hit at least one TP target with peak/realized ROI >= +10.0%
- *    (even if the remaining runner later hit SL or Breakeven), OR
- * 2) It closed (without a runner SL loss override) with final ROI >= +10.0%.
+ * Canonical Target Win Qualification Rule (+5.5% Net ROI core, backward compatible
+ * with historical ROI_10_PLUS records) shared across Home, Portfolio, History, and Analytics.
  */
 export function isTenPercentWin(trade: TradeLike): boolean {
   const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
-  // Explicit authoritative ROI_10_PLUS / hit_10_pct_roi always wins
+  // Explicit authoritative ROI_10_PLUS / ROI_5_PLUS / hit_10_pct_roi always wins
   if (
     trade.hit_10_pct_roi === true ||
     trade.hit10PctRoi === true ||
-    bucketUpper === 'ROI_10_PLUS'
+    bucketUpper === 'ROI_10_PLUS' ||
+    bucketUpper === 'ROI_5_PLUS'
   ) {
     return true;
   }
 
-  // Authoritative SL_5_NET / LOSS / sl_hit_before_10 is permanently locked as a loss
-  const lockedLoss =
+  // Authoritative SL_5_NET / SL_8_NET / LOSS / BE_LOCK / sl_hit_before_10 never count as target win
+  const lockedNonWin =
     bucketUpper === 'SL_5_NET' ||
+    bucketUpper === 'SL_8_NET' ||
     bucketUpper === 'LOSS' ||
+    bucketUpper === 'BE_LOCK' ||
+    bucketUpper === 'BREAKEVEN' ||
     trade.sl_hit_before_10 === true ||
     trade.slHitBefore10 === true ||
     trade.lockedStatus === 'LOSS_SL' ||
     trade.locked_status === 'LOSS_SL';
-  if (lockedLoss) {
+  if (lockedNonWin) {
     return false;
   }
 
@@ -206,6 +211,26 @@ export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassificati
   const isStoppedOutRaw = isTradeStoppedOutRaw(trade);
   const win10 = isTenPercentWin(trade);
 
+  const bucketUpper = String(trade.summary_bucket || trade.summaryBucket || '').toUpperCase();
+
+  if (bucketUpper === 'BE_LOCK' || bucketUpper === 'BREAKEVEN') {
+    const beRoi = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? BE_LOCK_ROI_PCT);
+    const displayBe = Number.isFinite(beRoi) && beRoi >= 0 ? beRoi : BE_LOCK_ROI_PCT;
+    return {
+      bucket: 'breakeven',
+      isTenPercentWin: false,
+      isStrictLoss: false,
+      isBreakevenSmall: true,
+      isPending: false,
+      isStoppedOutRaw: false,
+      hadRunnerStopOut: false,
+      bestTpHit,
+      displayRoiPct: displayBe,
+      badgeText: `BE LOCK • +${displayBe.toFixed(1)}% NET`,
+      shortBadgeText: `BE +${displayBe.toFixed(1)}%`
+    };
+  }
+
   if (win10) {
     const netRoiVal = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? NaN);
     const displayRoiPct =
@@ -214,7 +239,7 @@ export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassificati
         : bestTpHit && bestTpHit.roiPct >= TEN_PERCENT_ROI_THRESHOLD
         ? bestTpHit.roiPct
         : Number(trade.closedRoiPct ?? bestTpHit?.roiPct ?? TEN_PERCENT_ROI_THRESHOLD);
-    const labelPrefix = bestTpHit ? `${bestTpHit.label} HIT` : '+10% NET PROFIT';
+    const labelPrefix = bestTpHit ? `${bestTpHit.label} HIT` : '+5.5% NET PROFIT';
     return {
       bucket: 'win10',
       isTenPercentWin: true,
@@ -243,7 +268,7 @@ export function classifyTradeOutcome(trade: TradeLike): TradeOutcomeClassificati
       : slFallbackRoi;
 
     if (resolvedClosedRoi >= 0 && resolvedClosedRoi < TEN_PERCENT_ROI_THRESHOLD) {
-      const label = bestTpHit ? `${bestTpHit.label} HIT` : resolvedClosedRoi === 0 ? 'BREAKEVEN' : 'SMALL GAIN';
+      const label = bestTpHit ? `${bestTpHit.label} HIT` : resolvedClosedRoi === 0 ? 'BREAKEVEN' : 'BE LOCK';
       return {
         bucket: 'breakeven',
         isTenPercentWin: false,
@@ -444,8 +469,8 @@ export interface TimestampedTradeLike extends TradeLike {
   hit10PctAt?: string | null;
   sl_hit_before_10?: boolean;
   slHitBefore10?: boolean;
-  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
-  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
+  summary_bucket?: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET' | string;
+  summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET' | string;
   sl_after_10?: boolean;
   slAfter10?: boolean;
 }
@@ -538,7 +563,7 @@ export function computeTenPercentTargetPrice(
   const ep = Number(entryPrice);
   const lev = Number.isFinite(leverageNum) && leverageNum > 0 ? Number(leverageNum) : 1;
   if (!Number.isFinite(ep) || ep <= 0) return 0;
-  const moveFraction = 0.1 / lev + ROUND_TRIP_FEE_RATE;
+  const moveFraction = TEN_PERCENT_ROI_THRESHOLD / 100 / lev + ROUND_TRIP_FEE_RATE;
   return direction === 'LONG' ? ep * (1 + moveFraction) : ep * (1 - moveFraction);
 }
 
@@ -587,8 +612,23 @@ export function evaluateLockedTenPercentOutcome(
   const stickyWin10Explicit = Boolean(
     trade.hit_10_pct_roi === true ||
       trade.hit10PctRoi === true ||
-      bucketUpper === 'ROI_10_PLUS'
+      bucketUpper === 'ROI_10_PLUS' ||
+      bucketUpper === 'ROI_5_PLUS'
   );
+  if (!stickyWin10Explicit && (bucketUpper === 'BE_LOCK' || bucketUpper === 'BREAKEVEN')) {
+    const beRoi = Number(trade.net_roi_pct ?? trade.roi_pct ?? trade.closedRoiPct ?? BE_LOCK_ROI_PCT);
+    return {
+      status: 'PENDING',
+      bucket: 'pending',
+      target10Price,
+      liveRoiPct,
+      lockedAtMs: trade.lockedAtMs ?? trade.stoppedOutAtMs,
+      lockedPrice: trade.lockedPrice ?? (trade.stopLossPrice || undefined),
+      lockedRoiPct: Number.isFinite(beRoi) ? beRoi : BE_LOCK_ROI_PCT,
+      justLocked: false,
+      outcome
+    };
+  }
   const stickyLossBefore10 = Boolean(
     !stickyWin10Explicit &&
       (existingLock === 'LOSS_SL' ||
@@ -596,6 +636,7 @@ export function evaluateLockedTenPercentOutcome(
         trade.slHitBefore10 === true ||
         bucketUpper === 'LOSS' ||
         bucketUpper === 'SL_5_NET' ||
+        bucketUpper === 'SL_8_NET' ||
         isTradeStoppedOutRaw(trade))
   );
   if (stickyLossBefore10) {

@@ -41,7 +41,7 @@ import { renderDeltaRiverSignalPng } from '../deltaRiverChartPng.js';
 const TABLE_SIGNALS_HISTORY = 'signals_history';
 const SHADOW_MODE = false;
 const SIGNAL_MODE = 'LIVE';
-const MAX_ADX_CEILING = Math.max(18, Math.min(45, Number(process.env.MAX_ADX || 30)));
+const MAX_ADX_CEILING = Math.max(18, Math.min(45, Number(process.env.MAX_ADX || 42)));
 const MIN_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
 const OPPOSITE_FLIP_COOLDOWN_MINUTES = Math.max(
   15,
@@ -65,17 +65,16 @@ function isSupabaseRowSettled(row: any): boolean {
   const status = String(row?.status || '').toUpperCase();
   if (row?.archived === true || status === 'CLOSED') return true;
   const raw = row?.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
-  return Boolean(raw.frozen || raw.hit_10_pct_roi || raw.sl_hit || raw.sl_hit_before_10);
+  return Boolean(raw.frozen || raw.hit_10_pct_roi || raw.closedByBeLock || raw.sl_hit || raw.sl_hit_before_10);
 }
 
 let cachedScannerSupabase: SupabaseClient | null | undefined = undefined;
-const DEFAULT_SCANNER_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
 function getScannerSupabase(): SupabaseClient | null {
   if (cachedScannerSupabase !== undefined) return cachedScannerSupabase;
   const url = (
     process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
-    DEFAULT_SCANNER_SUPABASE_URL
+    ''
   ).trim();
   const key = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
@@ -98,8 +97,11 @@ function getScannerSupabase(): SupabaseClient | null {
 }
 
 const DEFAULT_TRADE_LEVERAGE = 5;
-const STRATEGY_CONFIG_VERSION = 2;
-const STOP_LOSS_NET_ROI_PCT = 5.0;
+const STRATEGY_CONFIG_VERSION = 3;
+const STOP_LOSS_NET_ROI_PCT = 8.0;
+const TP1_NET_ROI_PCT = 5.5;
+const BE_TRIGGER_NET_ROI_PCT = 3.2;
+const BE_LOCK_NET_ROI_PCT = 0.2;
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.json');
 const SIGNALS_STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'signals-state.json');
@@ -154,6 +156,10 @@ export interface ForwardTestTrade {
   updatedAt: number;
   telegramMessageId?: number | null;
   originalStopLoss?: number;
+  beArmed?: boolean;
+  beStopPrice?: number | null;
+  beAlertSent?: boolean;
+  closedByBeLock?: boolean;
   newAlertSent?: boolean;
   tp1AlertSent?: boolean;
   tp2AlertSent?: boolean;
@@ -461,8 +467,8 @@ export class AcsbScannerService {
     const tfRaw = (process.env.ENTRY_TIMEFRAME || '15m').trim();
     const entryTimeframe: EntryTimeframe = tfRaw === '5m' ? '5m' : '15m';
 
-    const htfRaw = (process.env.HTF_ALIGNMENT_MODE || 'STRICT').trim().toUpperCase();
-    const htfAlignmentMode: HtfAlignmentMode = htfRaw === 'SOFT' ? 'SOFT' : 'STRICT';
+    const htfRaw = (process.env.HTF_ALIGNMENT_MODE || 'SOFT').trim().toUpperCase();
+    const htfAlignmentMode: HtfAlignmentMode = htfRaw === 'STRICT' ? 'STRICT' : 'SOFT';
 
     this.config = {
       scanSymbolsMode: isAllMode ? 'ALL' : 'CUSTOM',
@@ -473,9 +479,9 @@ export class AcsbScannerService {
       coinCooldownMs: 0, // Zero SL cooldown; 60m same-direction dedup only
       maxActiveSignals: 0, // 0 = Unlimited simultaneous active trades
       minConfluenceScore: Math.max(40, Math.min(99, Number(process.env.MIN_CONFLUENCE_SCORE || 80))),
-      minRiskReward: Math.max(1.1, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 2.0))),
-      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 18))),
-      volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 1.1))),
+      minRiskReward: Math.max(0.5, Math.min(6.0, Number(process.env.MIN_RISK_REWARD || 0.68))),
+      minAdx: Math.max(8, Math.min(45, Number(process.env.MIN_ADX || 14))),
+      volumeSpikeMultiplier: Math.max(0.5, Math.min(5.0, Number(process.env.VOLUME_SPIKE_MULTIPLIER || 0.9))),
       htfAlignmentMode,
       heartbeatIntervalMs: Math.max(300_000, Number(process.env.HEARTBEAT_INTERVAL_HOURS || 5) * 3_600_000),
       roundTripFeePct: Math.max(0, Math.min(1, Number(process.env.ROUND_TRIP_FEE_PCT || 0.1)))
@@ -870,17 +876,17 @@ export class AcsbScannerService {
         targets: [
           {
             level: 1,
-            label: 'TP1 (+10% Net)',
+            label: 'TP1 (+5.5% Net)',
             price: trade.tp1,
             priceFormatted: formatDynamicFixed(trade.tp1),
-            expectedRoiPct: 10.0,
+            expectedRoiPct: TP1_NET_ROI_PCT,
             hit: Boolean(trade.tp1Hit)
           }
         ],
         margin: 50,
         marginLabel: '$50 Margin',
         positionSizeLabel: `$${(50 * lev).toFixed(0)} Notional`,
-        riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+        riskReward: `${trade.rrRatio.toFixed(2)}:1 Net (BE)`,
         score: trade.confluenceScore,
         analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
         reasonBreakdown: trade.reasoning,
@@ -933,9 +939,10 @@ export class AcsbScannerService {
       const lev = getEffectiveTradeLeverage(trade);
       const direction = trade.direction === 'SHORT' ? 'SHORT' : 'LONG';
       const isWin10 = Boolean(trade.tp1Hit);
-      const isLossSl = Boolean(trade.slHit && !isWin10);
-      const isClosed = Boolean(trade.closedAt || isWin10 || isLossSl);
-      const summaryBucket = isWin10 ? 'ROI_10_PLUS' : isLossSl ? 'SL_5_NET' : 'PENDING';
+      const isBeLock = Boolean(!isWin10 && trade.closedByBeLock);
+      const isLossSl = Boolean(trade.slHit && !isWin10 && !isBeLock);
+      const isClosed = Boolean(trade.closedAt || isWin10 || isBeLock || isLossSl);
+      const summaryBucket = isWin10 ? 'ROI_10_PLUS' : isBeLock ? 'BE_LOCK' : isLossSl ? 'SL_8_NET' : 'PENDING';
       const netRoi = Number(Number(trade.netPnlPct || 0).toFixed(2));
       const row = {
         id: String(trade.id),
@@ -962,10 +969,10 @@ export class AcsbScannerService {
           targets: [
             {
               level: 1,
-              label: 'TP1 (+10% Net)',
+              label: 'TP1 (+5.5% Net)',
               price: trade.tp1,
               priceFormatted: formatDynamicFixed(trade.tp1),
-              expectedRoiPct: 10.0,
+              expectedRoiPct: TP1_NET_ROI_PCT,
               hit: isWin10
             }
           ],
@@ -977,8 +984,12 @@ export class AcsbScannerService {
           hit_10_pct_roi: isWin10,
           hit_10_pct_at: isWin10 && trade.tp1HitAt ? new Date(trade.tp1HitAt).toISOString() : null,
           sl_hit_before_10: isLossSl,
+          beArmed: Boolean(trade.beArmed),
+          beStopPrice: trade.beStopPrice ?? null,
+          beAlertSent: Boolean(trade.beAlertSent),
+          closedByBeLock: isBeLock,
           summary_bucket: summaryBucket,
-          riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+          riskReward: `${trade.rrRatio.toFixed(2)}:1 Net (BE)`,
           reasonBreakdown: trade.reasoning,
           base_score: Number(trade.baseScore ?? trade.confluenceScore),
           engine_version: 'TRIAD_V2',
@@ -1451,10 +1462,10 @@ export class AcsbScannerService {
       stopLossFormatted: `$${formatPrice(trade.stopLoss)}`,
       stopLossPrice: trade.stopLoss,
       targets: [
-        { level: 1, price: trade.tp1, priceFormatted: formatPrice(trade.tp1), expectedRoiPct: movePct(trade.tp1) }
+        { level: 1, price: trade.tp1, priceFormatted: formatPrice(trade.tp1), expectedRoiPct: TP1_NET_ROI_PCT }
       ],
       score: trade.confluenceScore,
-      riskReward: `1:${trade.rrRatio.toFixed(2)}`,
+      riskReward: `${trade.rrRatio.toFixed(2)}:1 Net (BE)`,
       analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
       reasonBreakdown: trade.reasoning,
       extraLines
@@ -1473,7 +1484,7 @@ export class AcsbScannerService {
       `🌊 <b>Order Flow:</b> ${escapeHtml(tagsTxt)}`,
       pocTxt ? `📐 ${pocTxt}` : null,
       `📍 <b>Entry:</b> <code>$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}</code>`,
-      `🎯 <b>TP (+10% Net):</b> <code>$${formatPrice(trade.tp1)}</code> | 🛡 <b>SL (-5% Net):</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
+      `🎯 <b>TP (+5.5% Net):</b> <code>$${formatPrice(trade.tp1)}</code> | 🛡 <b>SL (-8% Net · +3.2% BE):</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
       SHADOW_MODE
         ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
         : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
@@ -1529,22 +1540,30 @@ export class AcsbScannerService {
 
   private async emitTelegramTradeUpdate(
     trade: ForwardTestTrade,
-    event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT'
+    event: 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT' | 'BE_LOCK'
   ): Promise<void> {
     if (event === 'TP2_HIT' || event === 'TP3_HIT') return;
     if (event === 'TP1_HIT' && trade.tp1AlertSent) return;
     if (event === 'SL_HIT' && trade.slAlertSent) return;
+    if (event === 'BE_LOCK' && trade.beAlertSent) return;
 
     const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
     const levNum = 5;
-    const eventType = event === 'SL_HIT' ? 'SL' : 'TP1';
+    const eventType = event === 'SL_HIT' ? 'SL' : event === 'BE_LOCK' ? 'BE' : 'TP1';
     const targetLevel = 1;
     const eventPrice = event === 'TP1_HIT' ? trade.tp1 : trade.stopLoss;
     const roiPct =
-      ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
-        Math.max(1e-9, trade.entryPrice)) *
-      100 *
-      levNum;
+      event === 'BE_LOCK'
+        ? BE_LOCK_NET_ROI_PCT
+        : Number(
+            (
+              ((trade.direction === 'LONG' ? eventPrice - trade.entryPrice : trade.entryPrice - eventPrice) /
+                Math.max(1e-9, trade.entryPrice)) *
+                100 *
+                levNum -
+              getTradeRoundTripFeeRoiPct(trade, this.config.roundTripFeePct)
+            ).toFixed(2)
+          );
 
     const msg = buildFollowUpTelegramMessage({
       signalId: trade.id,
@@ -1575,6 +1594,7 @@ export class AcsbScannerService {
     if (res.ok) {
       if (event === 'TP1_HIT') trade.tp1AlertSent = true;
       if (event === 'SL_HIT') trade.slAlertSent = true;
+      if (event === 'BE_LOCK') trade.beAlertSent = true;
     }
   }
 
@@ -1601,7 +1621,7 @@ export class AcsbScannerService {
       `• <b>Active Cooldowns:</b> ${activeCooldownCount} pairs`,
       `• <b>Error Count:</b> ${this.state.stats.errorCount}`,
       `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`,
-      `• <b>Risk Core:</b> 5x · +10.0% Net TP / -5.0% Net SL`
+      `• <b>Risk Core:</b> 5x · +5.5% Net TP / +3.2%→+0.2% BE / -8.0% Net SL`
     ].join('\n');
 
     await this.sendTelegram(html, { adminOnly: false, silent: true, waitForCooldown: false });
@@ -1755,11 +1775,47 @@ export class AcsbScannerService {
       trade.updatedAt = now;
 
       const isLong = trade.direction === 'LONG';
+      const lev = getEffectiveTradeLeverage(trade);
       const feeRoi = getTradeRoundTripFeeRoiPct(trade, this.config.roundTripFeePct);
-      const tp1Triggered = trade.tp1Hit || (isLong ? px >= trade.tp1 : px <= trade.tp1);
-      const slTriggered = isLong ? px <= trade.stopLoss : px >= trade.stopLoss;
+      const activeStop = trade.beArmed && Number.isFinite(Number(trade.beStopPrice)) && Number(trade.beStopPrice) > 0
+        ? Number(trade.beStopPrice)
+        : trade.stopLoss;
+      const slTriggered = isLong ? px <= activeStop : px >= activeStop;
+      const liveNet = Number((pctMove(trade.direction, trade.entryPrice, px) * lev - feeRoi).toFixed(4));
+      const tp1Triggered = trade.tp1Hit || (isLong ? px >= trade.tp1 : px <= trade.tp1) || liveNet >= TP1_NET_ROI_PCT;
 
-      // Single Target Mode: Immediate close upon hitting +10.0% Net ROI TP1 (NO BE/TP2/TP3 runner leakage)
+      // 1. Check active SL (BE Lock if armed, otherwise -8.0% Net SL)
+      if (slTriggered && !trade.slHit && !trade.closedByBeLock) {
+        if (trade.beArmed) {
+          trade.closedByBeLock = true;
+          trade.slHit = false;
+          trade.status = 'TP1_HIT';
+          trade.closedAt = now;
+          trade.grossPnlPct = Number((BE_LOCK_NET_ROI_PCT + feeRoi).toFixed(4));
+          trade.netPnlPct = BE_LOCK_NET_ROI_PCT;
+          trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
+          newlyClosed.push(trade);
+          mutated = true;
+          await this.syncTradeOutcomeToSupabase(trade);
+          await this.emitTelegramTradeUpdate(trade, 'BE_LOCK');
+          continue;
+        }
+        trade.slHit = true;
+        trade.slHitAt = now;
+        trade.status = 'SL_HIT';
+        trade.closedAt = now;
+        trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
+        trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
+        trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
+        newlyClosed.push(trade);
+        mutated = true;
+        await this.syncTradeOutcomeToSupabase(trade);
+        await this.emitTelegramTradeUpdate(trade, 'SL_HIT');
+        void this.triggerPostMortemCalibrationOnClose(trade);
+        continue;
+      }
+
+      // 2. Single Target Mode: Immediate close upon hitting +5.5% Net ROI TP1
       if (tp1Triggered) {
         trade.tp1Hit = true;
         trade.tp1HitAt = trade.tp1HitAt || now;
@@ -1776,20 +1832,15 @@ export class AcsbScannerService {
         continue;
       }
 
-      if (slTriggered && !trade.slHit) {
-        trade.slHit = true;
-        trade.slHitAt = now;
-        trade.status = 'SL_HIT';
-        trade.closedAt = now;
-        trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
-        trade.netPnlPct = Number((trade.grossPnlPct - feeRoi).toFixed(4));
-        trade.netPnlUsd = Number(((PAPER_NOTIONAL_USD * trade.netPnlPct) / 100).toFixed(2));
-        newlyClosed.push(trade);
+      // 3. Arm Breakeven Stop Protection when live ROI >= +3.2% Net
+      if (!trade.beArmed && liveNet >= BE_TRIGGER_NET_ROI_PCT) {
+        const beSpotOffset = (BE_LOCK_NET_ROI_PCT / 100 / lev) + (this.config.roundTripFeePct / 100);
+        const beStop = isLong ? trade.entryPrice * (1 + beSpotOffset) : trade.entryPrice * (1 - beSpotOffset);
+        trade.beArmed = true;
+        trade.beStopPrice = beStop;
+        trade.originalStopLoss = trade.originalStopLoss || trade.stopLoss;
+        trade.stopLoss = beStop;
         mutated = true;
-        await this.syncTradeOutcomeToSupabase(trade);
-        await this.emitTelegramTradeUpdate(trade, 'SL_HIT');
-        void this.triggerPostMortemCalibrationOnClose(trade);
-        continue;
       }
 
       trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
@@ -2747,10 +2798,13 @@ export class AcsbScannerService {
     };
 
     for (const trade of chronological) {
-      const isWin = trade.netPnlPct > 0;
+      const isBeLock = Boolean(trade.closedByBeLock);
+      const isWin = !isBeLock && trade.netPnlPct > 0;
       if (isWin) {
         wins += 1;
         grossProfitPct += trade.netPnlPct;
+      } else if (isBeLock) {
+        grossProfitPct += Math.max(0, trade.netPnlPct);
       } else {
         losses += 1;
         grossLossPctAbs += Math.abs(trade.netPnlPct);

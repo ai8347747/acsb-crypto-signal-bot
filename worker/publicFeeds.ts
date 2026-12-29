@@ -94,11 +94,43 @@ interface CacheEntry<T> {
 const cache = new Map<string, CacheEntry<unknown>>();
 const FAPI_BASE = 'https://fapi.binance.com';
 const BYBIT_BASE = 'https://api.bybit.com';
+const OKX_BASE = 'https://www.okx.com';
+const GATE_BASE = 'https://api.gateio.ws';
+const BITGET_BASE = 'https://api.bitget.com';
 const BYBIT_OI_URL = `${BYBIT_BASE}/v5/market/open-interest`;
 const DERIBIT_URL =
   'https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option';
 const FNG_URL = 'https://api.alternative.me/fng/?limit=2';
 const COINGECKO_GLOBAL_URL = 'https://api.coingecko.com/api/v3/global';
+
+const okxCtValCache = new Map<string, number>();
+
+async function getOkxSwapCtVal(baseAsset: string): Promise<number> {
+  const base = baseAsset.toUpperCase();
+  const cached = okxCtValCache.get(base);
+  if (cached && cached > 0) return cached;
+  const res = await fetchJsonSafe<{ data?: Array<{ instId?: string; ctVal?: string }> }>(
+    `${OKX_BASE}/api/v5/public/instruments?instType=SWAP`,
+    6000
+  );
+  if (Array.isArray(res?.data)) {
+    for (const item of res.data) {
+      const id = String(item?.instId || '');
+      if (id.endsWith('-USDT-SWAP')) {
+        const asset = id.replace(/-USDT-SWAP$/, '').toUpperCase();
+        const ctVal = parseFloat(String(item?.ctVal || ''));
+        if (asset && Number.isFinite(ctVal) && ctVal > 0) {
+          okxCtValCache.set(asset, ctVal);
+        }
+      }
+    }
+  }
+  return okxCtValCache.get(base) || (base === 'BTC' ? 0.01 : base === 'ETH' ? 0.1 : 1);
+}
+
+function toBaseAsset(symbol: string): string {
+  return String(symbol || '').toUpperCase().replace(/USDT$/, '');
+}
 
 async function fetchJsonSafe<T>(url: string, timeoutMs = 6000): Promise<T | null> {
   const ctrl = new AbortController();
@@ -130,6 +162,7 @@ function setCached<T>(key: string, data: T, ttlMs: number): void {
 
 export async function fetchOpenInterestHist(symbol: string): Promise<OpenInterestSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `oi:${sym}`;
   const hit = getCached<OpenInterestSnapshot>(cacheKey);
   if (hit) return hit;
@@ -144,7 +177,7 @@ export async function fetchOpenInterestHist(symbol: string): Promise<OpenInteres
       .filter((v) => Number.isFinite(v) && v > 0);
   }
 
-  // Real Bybit V5 Linear fallback (no geo-block on US runners)
+  // Fallback: Bybit V5 Linear
   if (history.length < 4) {
     const bybit = await fetchJsonSafe<{
       result?: { list?: Array<{ openInterest: string; timestamp: string }> };
@@ -154,6 +187,32 @@ export async function fetchOpenInterestHist(symbol: string): Promise<OpenInteres
       history = [...list]
         .reverse()
         .map((x) => parseFloat(x.openInterest))
+        .filter((v) => Number.isFinite(v) && v > 0);
+    }
+  }
+
+  // Fallback: OKX SWAP OI history (/api/v5/rubik/stat/contracts/open-interest-volume)
+  if (history.length < 4) {
+    const okxHist = await fetchJsonSafe<{ data?: Array<[string, string, string]> }>(
+      `${OKX_BASE}/api/v5/rubik/stat/contracts/open-interest-volume?ccy=${encodeURIComponent(base)}&period=15m`
+    );
+    if (Array.isArray(okxHist?.data) && okxHist.data.length >= 2) {
+      history = [...okxHist.data]
+        .reverse()
+        .slice(-30)
+        .map((r) => parseFloat(String(r?.[1] || '0')))
+        .filter((v) => Number.isFinite(v) && v > 0);
+    }
+  }
+
+  // Fallback: Gate.io Futures contract stats
+  if (history.length < 4) {
+    const gateStats = await fetchJsonSafe<Array<{ open_interest_usd?: string | number }>>(
+      `${GATE_BASE}/api/v4/futures/usdt/contract_stats?contract=${encodeURIComponent(base + '_USDT')}&interval=15m&limit=30`
+    );
+    if (Array.isArray(gateStats) && gateStats.length >= 2) {
+      history = gateStats
+        .map((r) => parseFloat(String(r?.open_interest_usd || '0')))
         .filter((v) => Number.isFinite(v) && v > 0);
     }
   }
@@ -179,6 +238,7 @@ export async function fetchBybitOpenInterest(
   symbol: string
 ): Promise<BybitOpenInterestSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `bybit_oi:${sym}`;
   const hit = getCached<BybitOpenInterestSnapshot>(cacheKey);
   if (hit) return hit;
@@ -188,12 +248,23 @@ export async function fetchBybitOpenInterest(
   }>(`${BYBIT_OI_URL}?category=linear&symbol=${encodeURIComponent(sym)}&intervalTime=15min&limit=10`);
 
   const list = json?.result?.list;
-  if (!Array.isArray(list) || list.length < 2) return null;
+  let ordered: number[] = Array.isArray(list)
+    ? [...list]
+        .reverse()
+        .map((x) => parseFloat(x.openInterest))
+        .filter((v) => Number.isFinite(v) && v > 0)
+    : [];
 
-  const ordered = [...list]
-    .reverse()
-    .map((x) => parseFloat(x.openInterest))
-    .filter((v) => Number.isFinite(v) && v > 0);
+  if (ordered.length < 2) {
+    const okxSnap = await fetchJsonSafe<{ data?: Array<{ oi?: string; oiCcy?: string }> }>(
+      `${OKX_BASE}/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(base + '-USDT-SWAP')}`
+    );
+    const val = parseFloat(String(okxSnap?.data?.[0]?.oiCcy || okxSnap?.data?.[0]?.oi || '0'));
+    if (Number.isFinite(val) && val > 0) {
+      ordered = [val, val];
+    }
+  }
+
   if (ordered.length < 2) return null;
 
   const latestOi = ordered[ordered.length - 1];
@@ -213,6 +284,7 @@ export async function fetchTopLongShortRatio(
   symbol: string
 ): Promise<TopTraderRatioSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `tls:${sym}`;
   const hit = getCached<TopTraderRatioSnapshot>(cacheKey);
   if (hit) return hit;
@@ -245,7 +317,7 @@ export async function fetchTopLongShortRatio(
     return result;
   }
 
-  // Real Bybit V5 Public Account Long/Short Ratio fallback
+  // Fallback: Bybit V5 Public Account Long/Short Ratio
   const bybitRatio = await fetchJsonSafe<{
     result?: { list?: Array<{ buyRatio?: string; sellRatio?: string }> };
   }>(`${BYBIT_BASE}/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(sym)}&period=15min&limit=5`);
@@ -264,11 +336,30 @@ export async function fetchTopLongShortRatio(
       return result;
     }
   }
+
+  // Fallback: OKX Rubik Long/Short Account Ratio
+  const okxLs = await fetchJsonSafe<{ data?: Array<[string, string]> }>(
+    `${OKX_BASE}/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=${encodeURIComponent(base)}&period=15m`
+  );
+  const ratioVal = parseFloat(String(okxLs?.data?.[0]?.[1] || '0'));
+  if (Number.isFinite(ratioVal) && ratioVal > 0) {
+    const longPct = (ratioVal / (1 + ratioVal)) * 100;
+    const result: TopTraderRatioSnapshot = {
+      symbol: sym,
+      longAccountPct: Number(longPct.toFixed(2)),
+      shortAccountPct: Number((100 - longPct).toFixed(2)),
+      longShortRatio: Number(ratioVal.toFixed(3))
+    };
+    setCached(cacheKey, result, 60_000);
+    return result;
+  }
+
   return null;
 }
 
 export async function fetchFundingRateZScore(symbol: string): Promise<FundingRateSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `funding:${sym}`;
   const hit = getCached<FundingRateSnapshot>(cacheKey);
   if (hit) return hit;
@@ -283,7 +374,7 @@ export async function fetchFundingRateZScore(symbol: string): Promise<FundingRat
       .filter((v) => Number.isFinite(v));
   }
 
-  // Real Bybit V5 Linear Funding History fallback
+  // Fallback: Bybit V5 Linear Funding History
   if (ratesPct.length < 3) {
     const bybitFunding = await fetchJsonSafe<{
       result?: { list?: Array<{ fundingRate?: string }> };
@@ -293,6 +384,32 @@ export async function fetchFundingRateZScore(symbol: string): Promise<FundingRat
       ratesPct = [...bList]
         .reverse()
         .map((r) => parseFloat(String(r.fundingRate || '')) * 100)
+        .filter((v) => Number.isFinite(v));
+    }
+  }
+
+  // Fallback: OKX SWAP Funding Rate History
+  if (ratesPct.length < 3) {
+    const okxFund = await fetchJsonSafe<{ data?: Array<{ fundingRate?: string }> }>(
+      `${OKX_BASE}/api/v5/public/funding-rate-history?instId=${encodeURIComponent(base + '-USDT-SWAP')}&limit=30`
+    );
+    if (Array.isArray(okxFund?.data) && okxFund.data.length > 0) {
+      ratesPct = [...okxFund.data]
+        .reverse()
+        .map((r) => parseFloat(String(r?.fundingRate || '')) * 100)
+        .filter((v) => Number.isFinite(v));
+    }
+  }
+
+  // Fallback: Gate.io Futures Funding Rate History
+  if (ratesPct.length < 3) {
+    const gateFund = await fetchJsonSafe<Array<{ r?: string }>>(
+      `${GATE_BASE}/api/v4/futures/usdt/funding_rate?contract=${encodeURIComponent(base + '_USDT')}&limit=30`
+    );
+    if (Array.isArray(gateFund) && gateFund.length > 0) {
+      ratesPct = [...gateFund]
+        .reverse()
+        .map((x) => parseFloat(String(x?.r || '')) * 100)
         .filter((v) => Number.isFinite(v));
     }
   }
@@ -327,50 +444,71 @@ export async function fetchOrderBookImbalanceSnapshot(
   symbol: string
 ): Promise<OrderBookFullSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `obi:${sym}`;
   const hit = getCached<OrderBookFullSnapshot>(cacheKey);
   if (hit) return hit;
 
-  let rawBids: Array<[string, string]> | undefined;
-  let rawAsks: Array<[string, string]> | undefined;
+  let parsedBids: Array<[number, number]> | null = null;
+  let parsedAsks: Array<[number, number]> | null = null;
 
-  const depth = await fetchJsonSafe<{
+  const spotDepth = await fetchJsonSafe<{
     bids?: Array<[string, string]>;
     asks?: Array<[string, string]>;
-  }>(`${FAPI_BASE}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
+  }>(`https://data-api.binance.vision/api/v3/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
+  if (spotDepth?.bids?.length && spotDepth?.asks?.length) {
+    parsedBids = spotDepth.bids.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
+    parsedAsks = spotDepth.asks.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
+  }
 
-  if (depth?.bids?.length && depth?.asks?.length) {
-    rawBids = depth.bids;
-    rawAsks = depth.asks;
-  } else {
-    // Fallback to Bybit V5 Linear Orderbook -> Binance Spot Vision Depth
+  if (!parsedBids || !parsedAsks) {
+    const fapiDepth = await fetchJsonSafe<{
+      bids?: Array<[string, string]>;
+      asks?: Array<[string, string]>;
+    }>(`${FAPI_BASE}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
+    if (fapiDepth?.bids?.length && fapiDepth?.asks?.length) {
+      parsedBids = fapiDepth.bids.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
+      parsedAsks = fapiDepth.asks.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
+    }
+  }
+
+  if (!parsedBids || !parsedAsks) {
     const bybitOb = await fetchJsonSafe<{
       result?: { b?: Array<[string, string]>; a?: Array<[string, string]> };
     }>(`${BYBIT_BASE}/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(sym)}&limit=25`);
     if (bybitOb?.result?.b?.length && bybitOb?.result?.a?.length) {
-      rawBids = bybitOb.result.b;
-      rawAsks = bybitOb.result.a;
-    } else {
-      const spotDepth = await fetchJsonSafe<{
-        bids?: Array<[string, string]>;
-        asks?: Array<[string, string]>;
-      }>(`https://data-api.binance.vision/api/v3/depth?symbol=${encodeURIComponent(sym)}&limit=20`);
-      if (spotDepth?.bids?.length && spotDepth?.asks?.length) {
-        rawBids = spotDepth.bids;
-        rawAsks = spotDepth.asks;
-      }
+      parsedBids = bybitOb.result.b.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
+      parsedAsks = bybitOb.result.a.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1])]);
     }
   }
 
-  if (!rawBids || !rawAsks) return null;
-  const parsedBids: Array<[number, number]> = rawBids
-    .slice(0, 20)
-    .map((row) => [parseFloat(row[0]), parseFloat(row[1])] as [number, number])
-    .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
-  const parsedAsks: Array<[number, number]> = rawAsks
-    .slice(0, 20)
-    .map((row) => [parseFloat(row[0]), parseFloat(row[1])] as [number, number])
-    .filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
+  if (!parsedBids || !parsedAsks) {
+    const okxOb = await fetchJsonSafe<{
+      data?: Array<{ bids?: Array<string[]>; asks?: Array<string[]> }>;
+    }>(`${OKX_BASE}/api/v5/market/books?instId=${encodeURIComponent(base + '-USDT-SWAP')}&sz=20`);
+    const b0 = okxOb?.data?.[0];
+    if (b0?.bids?.length && b0?.asks?.length) {
+      const ctVal = await getOkxSwapCtVal(base);
+      parsedBids = b0.bids.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1]) * ctVal]);
+      parsedAsks = b0.asks.slice(0, 20).map((r) => [parseFloat(r[0]), parseFloat(r[1]) * ctVal]);
+    }
+  }
+
+  if (!parsedBids || !parsedAsks) {
+    const gateOb = await fetchJsonSafe<{
+      bids?: Array<{ p?: string; s?: number }>;
+      asks?: Array<{ p?: string; s?: number }>;
+    }>(`${GATE_BASE}/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(base + '_USDT')}&limit=20`);
+    if (gateOb?.bids?.length && gateOb?.asks?.length) {
+      parsedBids = gateOb.bids.slice(0, 20).map((r) => [parseFloat(String(r.p || '0')), Number(r.s || 0)]);
+      parsedAsks = gateOb.asks.slice(0, 20).map((r) => [parseFloat(String(r.p || '0')), Number(r.s || 0)]);
+    }
+  }
+
+  if (!parsedBids || !parsedAsks) return null;
+  parsedBids = parsedBids.filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
+  parsedAsks = parsedAsks.filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q >= 0);
+  if (parsedBids.length === 0 || parsedAsks.length === 0) return null;
 
   const bidVolTop20 = parsedBids.reduce((s, row) => s + row[1], 0);
   const askVolTop20 = parsedAsks.reduce((s, row) => s + row[1], 0);
@@ -392,16 +530,29 @@ export async function fetchOrderBookImbalanceSnapshot(
 
 export async function fetchSpotPerpBasis(symbol: string): Promise<SpotPerpBasisSnapshot | null> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const cacheKey = `basis:${sym}`;
   const hit = getCached<SpotPerpBasisSnapshot>(cacheKey);
   if (hit) return hit;
 
   const [spotRes, perpRes] = await Promise.all([
-    fetchJsonSafe<{ price?: string }>(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
+    fetchJsonSafe<{ price?: string }>(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`).then(async (r) => {
+      if (r?.price) return r;
+      const okxSpot = await fetchJsonSafe<{ data?: Array<{ last?: string }> }>(
+        `${OKX_BASE}/api/v5/market/ticker?instId=${encodeURIComponent(base + '-USDT')}`
+      );
+      const p = okxSpot?.data?.[0]?.last;
+      return p ? { price: p } : null;
+    }),
     fetchJsonSafe<{ price?: string }>(`${FAPI_BASE}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`).then(async (r) => {
       if (r?.price) return r;
+      const okxPerp = await fetchJsonSafe<{ data?: Array<{ last?: string }> }>(
+        `${OKX_BASE}/api/v5/market/ticker?instId=${encodeURIComponent(base + '-USDT-SWAP')}`
+      );
+      const okxP = okxPerp?.data?.[0]?.last;
+      if (okxP) return { price: okxP };
       const bybit = await fetchJsonSafe<{ result?: { list?: Array<{ lastPrice?: string }> } }>(
-        `https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(sym)}`
+        `${BYBIT_BASE}/v5/market/tickers?category=linear&symbol=${encodeURIComponent(sym)}`
       );
       const p = bybit?.result?.list?.[0]?.lastPrice;
       return p ? { price: p } : null;
@@ -428,25 +579,109 @@ export async function fetchSpotPerpBasis(symbol: string): Promise<SpotPerpBasisS
 
 export async function fetchAggTrades(symbol: string, limit = 500): Promise<AggTradeTick[]> {
   const sym = symbol.toUpperCase();
+  const base = toBaseAsset(sym);
   const safeLimit = Math.min(Math.max(limit, 50), 1000);
   const cacheKey = `agg:${sym}:${safeLimit}`;
   const hit = getCached<AggTradeTick[]>(cacheKey);
   if (hit) return hit;
 
-  const rows = await fetchJsonSafe<Array<{ p: string; q: string; T: number; m: boolean }>>(
-    `${FAPI_BASE}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=${safeLimit}`
-  );
-  if (!Array.isArray(rows) || rows.length === 0) return [];
+  let parsed: AggTradeTick[] = [];
 
-  const parsed: AggTradeTick[] = rows
-    .map((r) => ({
+  const spotRows = await fetchJsonSafe<Array<{ p: string; q: string; T: number; m: boolean }>>(
+    `https://data-api.binance.vision/api/v3/aggTrades?symbol=${encodeURIComponent(sym)}&limit=${safeLimit}`
+  );
+  if (Array.isArray(spotRows) && spotRows.length > 0) {
+    parsed = spotRows.map((r) => ({
       price: parseFloat(r.p),
       qty: parseFloat(r.q),
       time: Number(r.T),
       isBuyerMaker: Boolean(r.m)
-    }))
-    .filter((t) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.price > 0 && t.qty > 0 && t.time > 0);
+    }));
+  }
 
+  if (parsed.length === 0) {
+    const fapiRows = await fetchJsonSafe<Array<{ p: string; q: string; T: number; m: boolean }>>(
+      `${FAPI_BASE}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=${safeLimit}`
+    );
+    if (Array.isArray(fapiRows) && fapiRows.length > 0) {
+      parsed = fapiRows.map((r) => ({
+        price: parseFloat(r.p),
+        qty: parseFloat(r.q),
+        time: Number(r.T),
+        isBuyerMaker: Boolean(r.m)
+      }));
+    }
+  }
+
+  if (parsed.length === 0) {
+    const okxTrades = await fetchJsonSafe<{
+      data?: Array<{ px?: string; sz?: string; ts?: string; side?: string }>;
+    }>(`${OKX_BASE}/api/v5/market/trades?instId=${encodeURIComponent(base + '-USDT-SWAP')}&limit=${Math.min(safeLimit, 500)}`);
+    if (Array.isArray(okxTrades?.data) && okxTrades.data.length > 0) {
+      const ctVal = await getOkxSwapCtVal(base);
+      parsed = okxTrades.data
+        .map((t) => ({
+          price: parseFloat(String(t.px || '0')),
+          qty: parseFloat(String(t.sz || '0')) * ctVal,
+          time: Number(t.ts || 0),
+          isBuyerMaker: String(t.side || '').toLowerCase() === 'sell'
+        }))
+        .sort((a, b) => a.time - b.time);
+    }
+  }
+
+  if (parsed.length === 0) {
+    const bybitTrades = await fetchJsonSafe<{
+      result?: { list?: Array<{ price?: string; size?: string; time?: string; side?: string }> };
+    }>(`${BYBIT_BASE}/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(sym)}&limit=${safeLimit}`);
+    if (Array.isArray(bybitTrades?.result?.list) && bybitTrades.result.list.length > 0) {
+      parsed = bybitTrades.result.list
+        .map((t) => ({
+          price: parseFloat(String(t.price || '0')),
+          qty: parseFloat(String(t.size || '0')),
+          time: Number(t.time || 0),
+          isBuyerMaker: String(t.side || '').toLowerCase() === 'sell'
+        }))
+        .sort((a, b) => a.time - b.time);
+    }
+  }
+
+  if (parsed.length === 0) {
+    const gateTrades = await fetchJsonSafe<Array<{ price?: string; size?: number; create_time_ms?: number }>>(
+      `${GATE_BASE}/api/v4/futures/usdt/trades?contract=${encodeURIComponent(base + '_USDT')}&limit=${Math.min(safeLimit, 500)}`
+    );
+    if (Array.isArray(gateTrades) && gateTrades.length > 0) {
+      parsed = gateTrades
+        .map((t) => {
+          const sz = Number(t.size || 0);
+          return {
+            price: parseFloat(String(t.price || '0')),
+            qty: Math.abs(sz),
+            time: Math.round(Number(t.create_time_ms || 0)),
+            isBuyerMaker: sz < 0
+          };
+        })
+        .sort((a, b) => a.time - b.time);
+    }
+  }
+
+  if (parsed.length === 0) {
+    const bgTrades = await fetchJsonSafe<{ data?: Array<{ price?: string; size?: string; ts?: string; side?: string }> }>(
+      `${BITGET_BASE}/api/v2/mix/market/fills?symbol=${encodeURIComponent(sym)}&productType=USDT-FUTURES&limit=${Math.min(safeLimit, 500)}`
+    );
+    if (Array.isArray(bgTrades?.data) && bgTrades.data.length > 0) {
+      parsed = bgTrades.data
+        .map((t) => ({
+          price: parseFloat(String(t.price || '0')),
+          qty: parseFloat(String(t.size || '0')),
+          time: Number(t.ts || 0),
+          isBuyerMaker: String(t.side || '').toLowerCase() === 'sell'
+        }))
+        .sort((a, b) => a.time - b.time);
+    }
+  }
+
+  parsed = parsed.filter((t) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.price > 0 && t.qty > 0 && t.time > 0);
   if (parsed.length > 0) {
     setCached(cacheKey, parsed, 10_000);
   }

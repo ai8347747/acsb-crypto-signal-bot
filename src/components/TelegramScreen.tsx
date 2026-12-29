@@ -299,7 +299,7 @@ export const TelegramScreen: React.FC<TelegramProps> = ({ setCurrentScreen }) =>
           <div className="flex items-center justify-between p-2.5 rounded-2xl bg-[#0B0E14] border border-slate-800">
             <div className="pr-2">
               <div className="text-xs font-bold text-white">Auto-forward Signals to this Channel</div>
-              <div className="text-[10px] text-[#94A3B8]">Send Pair, Direction, Leverage (5x), Entry, +10% Net Target & SL instantly</div>
+              <div className="text-[10px] text-[#94A3B8]">Send Pair, Direction, Leverage (5x), Entry, +5.5% Net Target &amp; -8% SL (BE @ +3.2%) instantly</div>
             </div>
             <button
               type="button"
@@ -312,11 +312,11 @@ export const TelegramScreen: React.FC<TelegramProps> = ({ setCurrentScreen }) =>
             </button>
           </div>
 
-          {/* Toggle 2: Auto-forward TP/SL Hits */}
+          {/* Toggle 2: Auto-forward TP/SL/BE Hits */}
           <div className="flex items-center justify-between p-2.5 rounded-2xl bg-[#0B0E14] border border-slate-800">
             <div className="pr-2">
-              <div className="text-xs font-bold text-white">Auto-forward +10% Target / SL Hits</div>
-              <div className="text-[10px] text-[#94A3B8]">Send real-time +10% Net ROI ✅ / SL ❌ updates with Net ROI & Duration</div>
+              <div className="text-xs font-bold text-white">Auto-forward +5.5% Target / SL / BE Hits</div>
+              <div className="text-[10px] text-[#94A3B8]">Send real-time +5.5% Net ROI ✅ / BE 🔒 / SL ❌ updates with Net ROI &amp; Duration</div>
             </div>
             <button
               type="button"

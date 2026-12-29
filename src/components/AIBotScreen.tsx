@@ -48,7 +48,7 @@ const DATE_FILTER_OPTIONS: Array<{ value: AIBotDateFilter; label: string }> = [
 const QUICK_CHIPS: Array<{ label: string; query: string; dateFilter: AIBotDateFilter }> = [
   { label: 'আজকের রিপোর্ট', query: 'আজকের রিপোর্ট', dateFilter: 'TODAY' },
   { label: 'সক্রিয় ট্রেড', query: 'সক্রিয় ট্রেড', dateFilter: 'ALL' },
-  { label: '+10% এর কাছে', query: '+10% এর কাছে', dateFilter: 'ALL' },
+  { label: '+5.5% এর কাছে', query: '+5.5% এর কাছে', dateFilter: 'ALL' },
   { label: 'ইন্ডিকেটর বিশ্লেষণ', query: 'ইন্ডিকেটর বিশ্লেষণ', dateFilter: 'ALL' },
   { label: 'টপ কয়েন', query: 'টপ কয়েন', dateFilter: 'ALL' },
   { label: 'বট হেলথ', query: 'বট হেলথ', dateFilter: 'ALL' }
@@ -434,7 +434,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                       </p>
                     </div>
                     <div className="bg-[#0B0E14] border border-emerald-500/25 rounded-xl px-2 py-1.5">
-                      <p className="text-[8.5px] text-emerald-300 uppercase font-semibold">+10% Net</p>
+                      <p className="text-[8.5px] text-emerald-300 uppercase font-semibold">+5.5% Net</p>
                       <p className="text-xs font-extrabold text-emerald-400 tabular-nums">{report.liveStats.win10Count}</p>
                     </div>
                     <div className="bg-[#0B0E14] border border-rose-500/25 rounded-xl px-2 py-1.5">
@@ -454,7 +454,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                     <div className="flex items-center justify-between">
                       <h2 className="text-xs font-extrabold text-cyan-300 flex items-center gap-1.5">
                         <BarChart3 className="w-3.5 h-3.5" />
-                        <span>Leverage Breakdown (+10% Net ROI)</span>
+                        <span>Leverage Breakdown (+5.5% Net ROI)</span>
                       </h2>
                       <span className="text-[10px] font-bold text-slate-400 tabular-nums">
                         Closed: {report.liveStats.closedCount} • Net: {fmtSigned(report.liveStats.totalNetRoiPct)}
@@ -549,17 +549,17 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                   </div>
                 )}
 
-                {/* 3. +10% Target Progress & Stop Loss Risk Alerts */}
+                {/* 3. +5.5% Target Progress & Stop Loss Risk Alerts */}
                 {showTargetCard && (
                   <div className="p-3.5 border-b border-slate-800/80 space-y-3">
                     <div>
                       <h2 className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5 mb-1.5">
                         <Target className="w-3.5 h-3.5" />
-                        <span>Near +10% Net Target (+7% to +9.9%): {report.nearTpTrades.length}</span>
+                        <span>Near +5.5% Net Target (+3.2% to +5.4%): {report.nearTpTrades.length}</span>
                       </h2>
                       {report.nearTpTrades.length === 0 ? (
                         <p className="text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-xl p-2.5">
-                          এই মুহূর্তে +7% থেকে +9.9% নেট ROI রেঞ্জে কোনো অ্যাক্টিভ ট্রেড নেই।
+                          এই মুহূর্তে +3.2% থেকে +5.4% নেট ROI রেঞ্জে কোনো অ্যাক্টিভ ট্রেড নেই।
                         </p>
                       ) : (
                         <div className="space-y-1.5">
@@ -666,7 +666,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
 
                     <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                       <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
-                        <p className="text-slate-500">+10% Wins</p>
+                        <p className="text-slate-500">+5.5% Wins</p>
                         <p className="text-sm font-extrabold text-emerald-400">{report.coinHealth.wins}</p>
                       </div>
                       <div className="bg-[#0B0E14] border border-slate-800 rounded-xl p-2">
@@ -718,12 +718,12 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                   </div>
                 )}
 
-                {/* 5. Indicator Analysis (ROI_10_PLUS Wins vs SL Losses) */}
+                {/* 5. Indicator Analysis (Target Wins vs SL Losses) */}
                 {showIndicatorAnalysisCard && (
                   <div className="p-3.5 border-b border-slate-800/80 space-y-2">
                     <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
                       <Cpu className="w-3.5 h-3.5" />
-                      <span>ROI_10_PLUS Wins vs SL Losses (Avg Indicators)</span>
+                      <span>Target Wins vs SL Losses (Avg Indicators)</span>
                     </h2>
                     <div className="overflow-x-auto rounded-xl border border-slate-800">
                       <table className="w-full text-left text-[11px] bg-[#0B0E14]">
@@ -770,7 +770,7 @@ export const AIBotScreen: React.FC<AIBotScreenProps> = ({ setCurrentScreen }) =>
                   <div className="p-3.5 border-b border-slate-800/80 space-y-2">
                     <h2 className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
                       <Trophy className="w-3.5 h-3.5" />
-                      <span>Top Performing Coins (+10% Net Wins)</span>
+                      <span>Top Performing Coins (+5.5% Net Wins)</span>
                     </h2>
                     {report.topCoins.length === 0 ? (
                       <p className="text-[11px] text-slate-400">কোনো কয়েনের ডাটা পাওয়া যায়নি।</p>

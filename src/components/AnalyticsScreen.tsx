@@ -146,10 +146,10 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </h1>
           <p className="text-xs text-blue-400 font-medium mt-1">
             {activeView === 'forward_test'
-              ? 'ALL Liquid Perps · 15m (1H/4H MTF) · ADX ≥ 25 · Score ≥ 80 (82 SHORT) · 5x Max'
+              ? 'ALL Liquid Perps · 15m F3/F8 · ADX 14–42 · Score ≥ 80 · +5.5% / -8% 5x'
               : universeCount !== null
-                ? `Live Binance Universe (${universeCount} USDT pairs) · Top 50 Volume`
-                : 'Connecting to live Binance 24hr ticker feed...'}
+                ? `Live Multi-Exchange Universe (${universeCount} USDT pairs) · Top 50 Volume`
+                : 'Connecting to live multi-exchange 24hr ticker feed...'}
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0 ml-2">
@@ -226,7 +226,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800 text-[10px] text-[#94A3B8]">
           <span className="flex items-center gap-1">
             <Radio className="w-3 h-3 text-emerald-400 animate-pulse" />
-            <span>Binance REST + WS • Updated {scanTimestampLabel}</span>
+            <span>Multi-Exchange Live Feed • Updated {scanTimestampLabel}</span>
           </span>
           <span className="text-emerald-400 font-mono font-bold">ZERO MOCK DATA</span>
         </div>
@@ -347,7 +347,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
         {loading && liveItems.length === 0 ? (
           <div className="text-center py-12 text-[#94A3B8] bg-[#131722] border border-slate-800 rounded-3xl">
             <RefreshCw className="w-5 h-5 animate-spin text-blue-400 mx-auto mb-2" />
-            <p className="text-xs">Loading live Top 50 USDT pairs from Binance...</p>
+            <p className="text-xs">Loading live Top 50 USDT pairs from exchanges...</p>
           </div>
         ) : fetchError && liveItems.length === 0 ? (
           <div className="text-center py-10 px-4 text-rose-300 bg-[#131722] border border-rose-500/30 rounded-3xl">
@@ -419,7 +419,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
                     </div>
                     <div className="text-[10px] text-[#94A3B8] font-medium flex items-center justify-end gap-1 mt-0.5">
                       {isBull ? <TrendingUp className="w-3 h-3 text-emerald-400" /> : <TrendingDown className="w-3 h-3 text-rose-400" />}
-                      <span>Binance 24H Flow</span>
+                      <span>Live 24H Flow</span>
                     </div>
                   </div>
                 </div>

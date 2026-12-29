@@ -107,7 +107,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   const [activeTab, setActiveTab] = useState<DetailTab>('tune');
   const [klines, setKlines] = useState<KlineBar[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const [wsStatus, setWsStatus] = useState<'connecting' | 'binance' | 'bybit' | 'error'>('connecting');
+  const [wsStatus, setWsStatus] = useState<'connecting' | 'binance' | 'binance_futures' | 'bybit' | 'error'>('connecting');
   const [chartError, setChartError] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const [backtestTrigger, setBacktestTrigger] = useState<number>(0);
@@ -217,16 +217,17 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
     }
     if (!telemetry || telemetry.lastClose <= 0) return null;
     const p = telemetry.lastClose;
-    const atr = telemetry.atr14 > 0 ? telemetry.atr14 : p * 0.012;
     const reading = telemetry.perIndicatorState[indicator.id];
     const isLong = reading?.bias !== 'BEARISH';
+    const tp1Move = 0.055 / 5 + 0.001; // +5.5% Net ROI @ 5x + round-trip fee
+    const slMove = 0.08 / 5 - 0.001; // -8.0% Net ROI @ 5x - round-trip fee
     return {
-      source: 'LIVE ATR LEVELS',
+      source: 'LIVE 5X LEVELS',
       direction: isLong ? ('LONG' as const) : ('SHORT' as const),
       ep: p,
-      tp1: isLong ? p + atr * 1.5 : Math.max(p * 0.1, p - atr * 1.5),
-      tp2: isLong ? p + atr * 3.0 : Math.max(p * 0.1, p - atr * 3.0),
-      sl: isLong ? Math.max(p * 0.2, p - atr * 2.0) : p + atr * 2.0
+      tp1: isLong ? p * (1 + tp1Move) : Math.max(p * 0.1, p * (1 - tp1Move)),
+      tp2: isLong ? p * (1 + tp1Move * 1.8) : Math.max(p * 0.1, p * (1 - tp1Move * 1.8)),
+      sl: isLong ? Math.max(p * 0.2, p * (1 - slMove)) : p * (1 + slMove)
     };
   }, [activeSignalForSymbol, symbol, telemetry, indicator.id]);
 
@@ -270,16 +271,20 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
 
     const connectWs = () => {
       if (!isMounted) return;
-      const useBybit = attemptCount % 3 === 2;
+      const mode = attemptCount % 3; // 0: Binance Futures, 1: Binance Spot, 2: Bybit Linear
+      const useBybit = mode === 2;
       setWsStatus('connecting');
 
       if (!useBybit) {
         try {
+          const isFutures = mode === 0;
           ws = new WebSocket(
-            `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`
+            isFutures
+              ? `wss://fstream.binance.com/ws/${symbol.toLowerCase()}@kline_${timeframe}`
+              : `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${timeframe}`
           );
           ws.onopen = () => {
-            if (isMounted) setWsStatus('binance');
+            if (isMounted) setWsStatus(isFutures ? 'binance_futures' : 'binance');
           };
           ws.onmessage = (ev) => {
             if (!isMounted) return;
@@ -711,7 +716,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
           lineWidth: 1,
           lineStyle: LineStyle.Solid,
           axisLabelVisible: true,
-          title: 'TP (+10%)'
+          title: 'TP (+5.5%)'
         }),
         candleSeries.createPriceLine({
           price: tradeLevels.sl,
@@ -719,7 +724,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: 'SL (-5%)'
+          title: 'SL (-8.0%)'
         })
       );
     }
@@ -738,7 +743,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
   const activeReading = telemetry?.perIndicatorState[indicator.id];
   const winRate = isObi
     ? performance?.allTimeWinRatePct ?? liveObi?.win_rate ?? 0
-    : performance?.allTimeWinRatePct ?? 78.5;
+    : performance?.allTimeWinRatePct ?? 0;
   const ringCircumference = 2 * Math.PI * 14;
   const ringOffset = ringCircumference * (1 - Math.min(100, Math.max(0, winRate)) / 100);
   const cardPostMortems = postMortems.filter((pm) => pm.indicatorId === indicator.id);
@@ -847,7 +852,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
             </select>
             <span className="text-slate-500">·</span>
             <span className="text-slate-400 truncate">
-              {wsStatus === 'bybit' ? 'Bybit Perp' : 'Binance Perp'}
+              {wsStatus === 'bybit' ? 'Bybit Perp' : wsStatus === 'binance' ? 'Binance Spot' : 'Binance Perp'}
             </span>
           </div>
 
@@ -882,7 +887,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
 
           <span
             className={`flex items-center gap-1 text-[10px] font-bold ${
-              wsStatus === 'binance' || wsStatus === 'bybit'
+              wsStatus === 'binance' || wsStatus === 'binance_futures' || wsStatus === 'bybit'
                 ? 'text-emerald-400'
                 : wsStatus === 'error'
                 ? 'text-rose-400'
@@ -890,7 +895,9 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
             }`}
           >
             <Radio className="w-3 h-3" />
-            {wsStatus === 'binance'
+            {wsStatus === 'binance_futures'
+              ? 'FUTURES WS'
+              : wsStatus === 'binance'
               ? 'WS LIVE'
               : wsStatus === 'bybit'
               ? 'BYBIT WS'
@@ -1217,7 +1224,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
 
           {/* Retired Python SuperTenEngine panel removed (Classic Scanner only) */}
 
-          {/* EP / TP (+10% Net) / SL (-5% Net) Levels */}
+          {/* EP / TP (+5.5% Net) / SL (-8.0% Net) Levels */}
           {tradeLevels && (
             <div className="bg-[#0F1821] border border-slate-800/90 rounded-2xl p-3.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400 mb-2">
@@ -1240,13 +1247,13 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
                   </div>
                 </div>
                 <div className="bg-[#091017] border border-emerald-500/30 rounded-xl p-2">
-                  <div className="text-[9px] text-emerald-400 font-bold">TP (+10%)</div>
+                  <div className="text-[9px] text-emerald-400 font-bold">TP (+5.5%)</div>
                   <div className="text-[11px] font-bold text-emerald-300 mt-0.5 truncate">
                     ${formatDynamicPrice(tradeLevels.tp1)}
                   </div>
                 </div>
                 <div className="bg-[#091017] border border-rose-500/30 rounded-xl p-2">
-                  <div className="text-[9px] text-rose-400 font-bold">SL (-5%)</div>
+                  <div className="text-[9px] text-rose-400 font-bold">SL (-8.0%)</div>
                   <div className="text-[11px] font-bold text-rose-300 mt-0.5 truncate">
                     ${formatDynamicPrice(tradeLevels.sl)}
                   </div>

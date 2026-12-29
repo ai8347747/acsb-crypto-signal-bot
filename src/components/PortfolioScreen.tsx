@@ -788,20 +788,20 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
               {portfolioFilter === 'today_all'
                 ? `Today (${todayDateKey}) Total (${computedSignals.length})`
                 : portfolioFilter === 'today_tp'
-                ? `Today +10% Net ROI (${computedSignals.length})`
+                ? `Today +5.5% Net ROI (${computedSignals.length})`
                 : portfolioFilter === 'today_sl'
                 ? `Today Loss Coins (${computedSignals.length})`
                 : portfolioFilter === 'today_pending'
                 ? `Today Pending (${computedSignals.length})`
                 : portfolioFilter === 'tp'
-                ? `+10% Net ROI Wins (${computedSignals.length})`
+                ? `+5.5% Net ROI Wins (${computedSignals.length})`
                 : portfolioFilter === 'sl'
                 ? `SL / Losses (${computedSignals.length})`
                 : portfolioFilter === 'pending'
                 ? `Pending Active Trades (${computedSignals.length})`
                 : portfolioFilter === 'profit10'
-                ? `Today 10%+ Profit (${computedSignals.length})`
-                : `Today 10%+ Loss (${computedSignals.length})`}
+                ? `Today +5.5%+ Profit (${computedSignals.length})`
+                : `Today SL Losses (${computedSignals.length})`}
             </span>
           </div>
           <button
@@ -849,7 +849,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           }`}
         >
           <TrendingUp className="w-3 h-3 shrink-0" />
-          <span>+10% Net ({isTodayFilter ? todayWin10Signals.length : roi10Signals.length})</span>
+          <span>+5.5% Net ({isTodayFilter ? todayWin10Signals.length : roi10Signals.length})</span>
         </button>
         <button
           type="button"
@@ -894,21 +894,21 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
               {portfolioFilter === 'today_all'
                 ? `Today's Signals (${computedSignals.length})`
                 : portfolioFilter === 'today_tp'
-                ? `Today's +10% Net ROI (${computedSignals.length})`
+                ? `Today's +5.5% Net ROI (${computedSignals.length})`
                 : portfolioFilter === 'today_sl'
                 ? `Today's Loss Coins (${computedSignals.length})`
                 : portfolioFilter === 'today_pending'
                 ? `Today's Pending (${computedSignals.length})`
                 : portfolioFilter === 'tp'
-                ? `+10% Net ROI Wins (${computedSignals.length})`
+                ? `+5.5% Net ROI Wins (${computedSignals.length})`
                 : portfolioFilter === 'sl'
                 ? `SL / Losses (${computedSignals.length})`
                 : portfolioFilter === 'pending'
                 ? `Pending Live Trades (${computedSignals.length})`
                 : portfolioFilter === 'profit10'
-                ? `Today 10%+ Profit (${computedSignals.length})`
+                ? `Today +5.5%+ Profit (${computedSignals.length})`
                 : portfolioFilter === 'loss10'
-                ? `Today 10%+ Loss (${computedSignals.length})`
+                ? `Today SL Losses (${computedSignals.length})`
                 : `All Portfolio Coins (${computedSignals.length})`}
             </span>
           </span>
@@ -931,19 +931,19 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                 : portfolioFilter === 'today_all'
                 ? 'No signals triggered today yet'
                 : portfolioFilter === 'today_tp'
-                ? 'No +10% Net ROI Coins Today Yet'
+                ? 'No +5.5% Net ROI Coins Today Yet'
                 : portfolioFilter === 'today_sl'
                 ? 'No Loss Coins Today'
                 : portfolioFilter === 'today_pending'
                 ? 'No Pending Signals Today'
                 : portfolioFilter === 'tp'
-                ? 'No +10% Net ROI Winning Trades Found'
+                ? 'No +5.5% Net ROI Winning Trades Found'
                 : portfolioFilter === 'sl'
                 ? 'No Stopped-Out Loss Trades Recorded'
                 : portfolioFilter === 'profit10'
-                ? 'No Coins Hit 10%+ Profit Today'
+                ? 'No Coins Hit +5.5% Profit Today'
                 : portfolioFilter === 'loss10'
-                ? 'No Coins Hit 10%+ Loss Today'
+                ? 'No Stopped-Out Coins Today'
                 : 'No Active Signals'}
             </div>
             <p className="text-xs text-[#94A3B8] mb-4">
@@ -1017,11 +1017,12 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                     <span className="text-[10px] text-[#94A3B8] font-mono">{sig.timeframe}</span>
                     {(sig.hit10PctRoi ||
                       sig.summaryBucket === 'ROI_10_PLUS' ||
+                      sig.summaryBucket === 'ROI_5_PLUS' ||
                       sig.lockedStatus === 'WIN_10_ROI' ||
                       sig.outcome.isTenPercentWin) && (
                       <>
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold font-mono whitespace-nowrap">
-                          +10% NET PROFIT ✅
+                          +5.5% NET PROFIT ✅
                         </span>
                         {(sig.slAfter10 ||
                           sig.stoppedOut ||
@@ -1029,10 +1030,15 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                           sig.outcome.hadRunnerStopOut ||
                           String(sig.statusLabel || sig.status || '').toUpperCase().includes('SL HIT')) && (
                           <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold font-mono whitespace-nowrap">
-                            SL after 10%
+                            SL after TP1
                           </span>
                         )}
                       </>
+                    )}
+                    {sig.summaryBucket === 'BE_LOCK' && (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 font-bold font-mono whitespace-nowrap">
+                        BE LOCKED (+0.2% NET) 🔒
+                      </span>
                     )}
                   </div>
 
@@ -1078,23 +1084,26 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         execTimestamp || sig.outcome.bestTpHit?.hitAt || sig.stoppedOutAt,
                         (() => {
                           const sLabel = String(sig.statusLabel || sig.status || '').toUpperCase();
+                          if (sig.summaryBucket === 'BE_LOCK' || sig.outcome.isBreakevenSmall) {
+                            return 'Closed (BE Lock +0.2% Net)';
+                          }
                           if (sLabel.includes('SL HIT') || sig.outcome.isStrictLoss || sig.stoppedOut) {
                             return 'Trade Closed (SL)';
                           }
                           if (
                             (sLabel === 'CLOSED' || sig.isClosedHistory) &&
-                            (sig.summaryBucket === 'ROI_10_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin)
+                            (sig.summaryBucket === 'ROI_10_PLUS' || sig.summaryBucket === 'ROI_5_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin)
                           ) {
-                            return 'Closed (+10% Net)';
+                            return 'Closed (+5.5% Net)';
                           }
-                          if (sig.summaryBucket === 'ROI_10_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin) {
-                            return '+10% Net Profit';
+                          if (sig.summaryBucket === 'ROI_10_PLUS' || sig.summaryBucket === 'ROI_5_PLUS' || sig.hit10PctRoi || sig.outcome.isTenPercentWin) {
+                            return '+5.5% Net Profit';
                           }
                           if (sLabel === 'CLOSED' || sig.isClosedHistory) {
                             return 'Trade Closed';
                           }
                           if (sig.highestTpHit >= 1 || sig.targets.some((t) => Boolean(t.hit))) {
-                            return '+10% Target Hit';
+                            return '+5.5% Target Hit';
                           }
                           if (sLabel === 'ACTIVE' || sig.entryHit || !sig.outcome.isPending) {
                             return 'Active Trade';
@@ -1181,7 +1190,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                     </div>
                   </div>
 
-                  {/* Real-Time Horizontal Price Progress Bar: SL (-5% Net) -> EP -> TP (+10% Net) */}
+                  {/* Real-Time Horizontal Price Progress Bar: SL (-8% Net) -> EP -> TP (+5.5% Net) */}
                   <div className="mt-3 pt-2.5 border-t border-slate-800/80">
                     <div className="flex items-center justify-between text-[9px] font-mono tabular-nums mb-1.5">
                       <span className="text-rose-400">
@@ -1191,7 +1200,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         EP ${formatDynamicPrice(sig.entryPrice)}
                       </span>
                       <span className="text-emerald-400 font-bold">
-                        TP (+10%) ${formatDynamicPrice(sig.tp1Price)}
+                        TP (+5.5%) ${formatDynamicPrice(sig.tp1Price)}
                       </span>
                     </div>
 
@@ -1201,7 +1210,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         className="absolute inset-y-0 left-0 rounded-l-full bg-rose-500/25"
                         style={{ width: '33%' }}
                       />
-                      {/* EP -> TP (+10% Net) Profit Zone */}
+                      {/* EP -> TP (+5.5% Net) Profit Zone */}
                       <div
                         className="absolute inset-y-0 left-[33%] rounded-r-full bg-gradient-to-r from-cyan-500/40 via-emerald-500/60 to-emerald-400/80"
                         style={{ width: `${Math.max(0, sig.progressPct - 33)}%` }}
@@ -1234,7 +1243,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                   </div>
                 </div>
 
-                {/* Single-Target Risk Grid: Target (+10% Net) vs Stop Loss (-5% Net) */}
+                {/* Single-Target Risk Grid: Target (+5.5% Net) vs Stop Loss (-8% Net) */}
                 <div className="grid grid-cols-2 gap-2 bg-[#080E14]/90 p-2 rounded-2xl border border-slate-800/80 mb-3 text-center font-mono tabular-nums text-[10px]">
                   {(() => {
                     const tp1 = sig.targets[0];
@@ -1255,7 +1264,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         }`}
                       >
                         <div className="text-[#94A3B8] text-[9px]">
-                          Target (+10% Net) {tpHit ? '✅' : ''}
+                          Target (+5.5% Net) {tpHit ? '✅' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${
@@ -1290,7 +1299,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
                         }`}
                       >
                         <div className="text-[#94A3B8] text-[9px]">
-                          Stop Loss (-5% Net) {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
+                          Stop Loss (-8% Net) {sig.stoppedOut && !isRunnerStopAfterWin ? '❌' : ''}
                         </div>
                         <div
                           className={`font-black mt-0.5 truncate ${

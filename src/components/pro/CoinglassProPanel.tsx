@@ -637,7 +637,7 @@ export const CoinglassProPanel: React.FC<CoinglassProPanelProps> = ({
               >
                 {overview?.oiChangePct !== null && overview?.oiChangePct !== undefined
                   ? `${overview.oiChangePct >= 0 ? '+' : ''}${overview.oiChangePct}% (${safePeriod} window)`
-                  : 'Binance + Bybit + OKX'}
+                  : 'Binance + Bybit + OKX + Gate'}
               </div>
             </div>
 
@@ -1003,7 +1003,7 @@ export const CoinglassProPanel: React.FC<CoinglassProPanelProps> = ({
               {filteredScreener.length === 0 && (
                 <tr>
                   <td colSpan={10} className="py-10 text-center text-slate-500">
-                    {loadingScreener ? 'Fetching live Binance, Bybit & OKX futures screener...' : 'No matching pairs'}
+                    {loadingScreener ? 'Fetching live Binance, Bybit, OKX & Gate futures screener...' : 'No matching pairs'}
                   </td>
                 </tr>
               )}

@@ -245,8 +245,8 @@ function AppContent() {
         </div>
       )}
 
-      {/* Responsive container: wide workbench for Trade Forensics & Pro Terminal, mobile-first simulator for standard tabs */}
-      <div className={`${currentScreen === 'forensics' || currentScreen === 'pro-terminal' ? 'max-w-[1440px]' : 'max-w-md'} mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden`}>
+      {/* Responsive container: wide workbench for DeltaRiver, Trade Forensics & Pro Terminal, mobile-first simulator for standard tabs */}
+      <div className={`${currentScreen === 'forensics' || currentScreen === 'pro-terminal' || currentScreen === 'deltariver' ? 'max-w-[1440px]' : 'max-w-md'} mx-auto min-h-screen bg-[#0B0E14] relative shadow-2xl overflow-x-hidden`}>
         {currentScreen === 'home' && (
           <HomeDashboard
             setCurrentScreen={setCurrentScreen}

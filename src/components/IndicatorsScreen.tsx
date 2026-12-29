@@ -578,7 +578,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
         )}
         {hasConnectionError && (
           <div className="mt-2 pt-1.5 border-t border-rose-500/30 text-[10px] font-semibold text-rose-300">
-            Feed sync delayed — retrying Binance / Bybit klines
+            Feed sync delayed — retrying multi-exchange klines
           </div>
         )}
 
@@ -647,11 +647,11 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                   <div className="font-bold text-sky-300">{todayGlobalSummary.epHit}</div>
                 </div>
                 <div>
-                  <div className="text-[8px] text-emerald-400">TP10</div>
+                  <div className="text-[8px] text-emerald-400">TP5.5</div>
                   <div className="font-bold text-emerald-300">{todayGlobalSummary.tp1Hit}</div>
                 </div>
                 <div>
-                  <div className="text-[8px] text-rose-400">SL5</div>
+                  <div className="text-[8px] text-rose-400">SL8</div>
                   <div className="font-bold text-rose-300">{todayGlobalSummary.slHit}</div>
                 </div>
                 <div>

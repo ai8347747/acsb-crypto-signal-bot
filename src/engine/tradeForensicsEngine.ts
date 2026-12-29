@@ -70,7 +70,7 @@ export const COMPLETE_INDICATOR_INVENTORY: IndicatorRegistryEntry[] = [
     timeframe: '15m / 1H / 4H',
     executionStatus: 'ACTIVE_DECISION',
     entryInfluence: 'Hard Gate (Ribbon) + ±40 TF Bias Weight',
-    exitInfluence: 'None (fixed -5% Net SL / +10% Net TP)',
+    exitInfluence: 'None (fixed -8.0% Net SL / +5.5% Net TP, BE @ +3.2%)',
     strategyWeight: 40,
     requiresExternalFeed: false
   },
@@ -1391,9 +1391,9 @@ export function normalizeTradeForForensics(
         eventTimeMs: hitMs,
         eventType: 'TP1_10PCT_LOCKED',
         price: tp1Price,
-        roiPct: 10.0,
+        roiPct: 5.5,
         source: sourceLabel,
-        details: 'Locked +10% Net ROI Milestone'
+        details: 'Locked +5.5% Net ROI Milestone'
       });
     }
   }

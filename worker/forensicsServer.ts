@@ -35,18 +35,44 @@ const INVESTIGATION_CACHE = new Map<string, { atMs: number; data: TradeForensics
 const KLINE_WINDOW_CACHE = new Map<string, { atMs: number; source: string; bars: ForensicsCandleBar[] }>();
 const CACHE_TTL_MS = 10 * 60_000;
 
+function normalizeSupabaseUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? trimmed.replace(/\/+$/, '') : '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 function getReadSupabaseClient(): SupabaseClient | null {
-  const url = (process.env.SUPABASE_URL || supabaseUrl || '').trim();
+  const envUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL || '');
+  const fallbackUrl = normalizeSupabaseUrl(supabaseUrl || '');
+  const url = envUrl || fallbackUrl;
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || supabaseAnonKey || '').trim();
   if (!url || !key) return null;
-  return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  try {
+    return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  } catch {
+    return null;
+  }
 }
 
 function getWriteSupabaseClient(): SupabaseClient | null {
-  const url = (process.env.SUPABASE_URL || supabaseUrl || '').trim();
+  const envUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL || '');
+  const fallbackUrl = normalizeSupabaseUrl(supabaseUrl || '');
+  const url = envUrl || fallbackUrl;
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  try {
+    return createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  } catch {
+    return null;
+  }
 }
 
 export function sanitizeSymbolStrict(symbol: string): string {
@@ -177,6 +203,75 @@ export async function fetchHistoricalKlinesWindow(params: {
     if (parsed.length > 0) {
       KLINE_WINDOW_CACHE.set(cacheKey, { atMs: Date.now(), source: 'BYBIT_LINEAR_V5', bars: parsed });
       return { bars: parsed, feedSource: 'BYBIT_LINEAR_V5' };
+    }
+  }
+
+  // 4. OKX SWAP public API fallback
+  if (sym.endsWith('USDT')) {
+    const baseAsset = sym.replace(/USDT$/, '');
+    const okxBarMap: Record<string, string> = {
+      '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '4h': '4H', '1d': '1D'
+    };
+    const okxParams = new URLSearchParams({
+      instId: `${baseAsset}-USDT-SWAP`,
+      bar: okxBarMap[tf] || '15m',
+      limit: String(Math.min(300, limit))
+    });
+    if (Number.isFinite(params.endTimeMs) && params.endTimeMs > 0) {
+      okxParams.set('after', String(Math.floor(params.endTimeMs + tfMs)));
+    }
+    const okxRaw = (await safeFetch(`https://www.okx.com/api/v5/market/candles?${okxParams.toString()}`)) as {
+      data?: Array<string[]>;
+    } | null;
+    const okxList = okxRaw?.data;
+    if (Array.isArray(okxList) && okxList.length > 0) {
+      const parsed: ForensicsCandleBar[] = okxList
+        .map((row) => ({
+          openTime: Number(row[0]),
+          open: parseFloat(row[1]),
+          high: parseFloat(row[2]),
+          low: parseFloat(row[3]),
+          close: parseFloat(row[4]),
+          volume: parseFloat(row[6] ?? row[5] ?? '0'),
+          closeTime: Number(row[0]) + tfMs - 1,
+          quoteVolume: parseFloat(row[7] ?? '0'),
+          takerBuyBaseVol: null
+        }))
+        .filter((b) => Number.isFinite(b.close) && b.close > 0)
+        .sort((a, b) => a.openTime - b.openTime);
+      if (parsed.length > 0) {
+        KLINE_WINDOW_CACHE.set(cacheKey, { atMs: Date.now(), source: 'OKX_SWAP_V5', bars: parsed });
+        return { bars: parsed, feedSource: 'OKX_SWAP_V5' };
+      }
+    }
+
+    // 5. Gate.io Futures public API fallback
+    const gateParams = new URLSearchParams({
+      contract: `${baseAsset}_USDT`,
+      interval: tf,
+      from: String(Math.max(0, Math.floor(params.startTimeMs / 1000))),
+      to: String(Math.floor(params.endTimeMs / 1000))
+    });
+    const gateRaw = (await safeFetch(`https://api.gateio.ws/api/v4/futures/usdt/candlesticks?${gateParams.toString()}`)) as Array<Record<string, unknown>> | null;
+    if (Array.isArray(gateRaw) && gateRaw.length > 0) {
+      const parsed: ForensicsCandleBar[] = gateRaw
+        .map((row) => ({
+          openTime: Number(row.t) * 1000,
+          open: parseFloat(String(row.o)),
+          high: parseFloat(String(row.h)),
+          low: parseFloat(String(row.l)),
+          close: parseFloat(String(row.c)),
+          volume: parseFloat(String(row.sum ?? row.v ?? '0')),
+          closeTime: Number(row.t) * 1000 + tfMs - 1,
+          quoteVolume: parseFloat(String(row.sum ?? '0')),
+          takerBuyBaseVol: null
+        }))
+        .filter((b) => Number.isFinite(b.close) && b.close > 0)
+        .sort((a, b) => a.openTime - b.openTime);
+      if (parsed.length > 0) {
+        KLINE_WINDOW_CACHE.set(cacheKey, { atMs: Date.now(), source: 'GATEIO_FUTURES_V4', bars: parsed });
+        return { bars: parsed, feedSource: 'GATEIO_FUTURES_V4' };
+      }
     }
   }
 

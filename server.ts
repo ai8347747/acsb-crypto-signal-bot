@@ -443,11 +443,113 @@ interface ServerKlineBar {
   takerBuyBaseVol: number;
 }
 
+const BINANCE_EXCLUDED_STABLE_BASES = new Set([
+  'USDC', 'FDUSD', 'TUSD', 'BUSD', 'DAI', 'USDP',
+  'EUR', 'GBP', 'AUD', 'TRY', 'BRL', 'UAH', 'RUB',
+  'USDT', 'EURI', 'AEUR', 'USDE', 'USD1', 'XUSD',
+  'BFUSD', 'RLUSD', 'USDS', 'RWUSD', 'USDEB'
+]);
+const BINANCE_CRYPTO_B_ALLOW = new Set(['BNB', 'DGB', 'TRB', 'CKB', 'SHIB', 'ARB', 'BB', 'YB']);
+const BINANCE_EXCLUDED_STOCK_BASES = new Set([
+  'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'SPY', 'QQQ', 'IWM', 'UVXY', 'TMF',
+  'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOG', 'GOOGL', 'META', 'NFLX',
+  'AMD', 'INTC', 'AVGO', 'MU', 'QCOM', 'ARM', 'TSM', 'ASML', 'SMCI', 'MRVL',
+  'MSTR', 'COIN', 'PLTR', 'HOOD', 'ORCL', 'IBM', 'BABA', 'CRWD', 'DELL', 'PYPL',
+  'GME', 'AMC', 'DJT', 'RDDT', 'JPM', 'BRKB', 'LLY', 'COST', 'AMGN', 'KBLAMINATES',
+  'CRCL', 'SPCX', 'EWY', 'EWJ', 'EWT', 'EWZ', 'TENCENT', 'XIAOMI', 'BYD', 'MEITUAN'
+]);
+const LEVERAGED_TOKEN_BASE_ALLOW = new Set(['JUP', 'SYRUP']);
+
+function isCleanUsdtSymbolServer(symbol: string): boolean {
+  const upper = String(symbol || '').toUpperCase().trim();
+  if (!/^[A-Z0-9]+USDT$/.test(upper)) return false;
+  const base = upper.replace(/USDT$/, '');
+  if (!base || base.length < 2) return false;
+  if (BINANCE_EXCLUDED_STABLE_BASES.has(base)) return false;
+  if (BINANCE_EXCLUDED_STOCK_BASES.has(base)) return false;
+  if (/(UP|DOWN|BULL|BEAR)$/.test(base) && !LEVERAGED_TOKEN_BASE_ALLOW.has(base)) return false;
+  if (base.length >= 4 && base.endsWith('B') && !BINANCE_CRYPTO_B_ALLOW.has(base)) {
+    if (BINANCE_EXCLUDED_STOCK_BASES.has(base.slice(0, -1))) return false;
+  }
+  return true;
+}
+
+const okxSwapCtValServerCache = new Map<string, number>();
+let okxSwapCtValServerFetchedAt = 0;
+
+async function getOkxSwapCtValServer(baseAsset: string): Promise<number> {
+  const cleanBase = String(baseAsset || '').toUpperCase().replace(/USDT$/, '').trim();
+  const instId = `${cleanBase}-USDT-SWAP`;
+  const now = Date.now();
+  if (okxSwapCtValServerCache.size === 0 || now - okxSwapCtValServerFetchedAt > 6 * 60 * 60 * 1000) {
+    try {
+      const json = await fetchJsonWithTimeout('https://www.okx.com/api/v5/public/instruments?instType=SWAP', 6000);
+      const list = Array.isArray(json?.data) ? json.data : [];
+      if (list.length > 0) {
+        okxSwapCtValServerFetchedAt = now;
+        for (const row of list) {
+          const id = String(row?.instId || '').toUpperCase();
+          const val = parseFloat(row?.ctVal || '0');
+          if (id && Number.isFinite(val) && val > 0) okxSwapCtValServerCache.set(id, val);
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+  const cached = okxSwapCtValServerCache.get(instId);
+  if (Number.isFinite(cached) && (cached as number) > 0) return cached as number;
+  return cleanBase === 'BTC' ? 0.01 : cleanBase === 'ETH' ? 0.1 : 1;
+}
+
+function intervalToOkxServer(interval: string): string {
+  const map: Record<string, string> = {
+    '1m': '1m',
+    '3m': '3m',
+    '5m': '5m',
+    '15m': '15m',
+    '30m': '30m',
+    '1h': '1H',
+    '2h': '2H',
+    '4h': '4H',
+    '6h': '6H',
+    '12h': '12H',
+    '1d': '1D',
+    '1w': '1W'
+  };
+  return map[String(interval || '').toLowerCase()] || '15m';
+}
+
+function intervalToGateServer(interval: string): string {
+  const map: Record<string, string> = {
+    '1m': '1m',
+    '5m': '5m',
+    '15m': '15m',
+    '30m': '30m',
+    '1h': '1h',
+    '4h': '4h',
+    '8h': '8h',
+    '1d': '1d',
+    '1w': '7d'
+  };
+  return map[String(interval || '').toLowerCase()] || '15m';
+}
+
+function finalizeServerKlines(mapped: ServerKlineBar[], now: number): ServerKlineBar[] {
+  const clean = mapped
+    .filter((b) => Number.isFinite(b.openTime) && Number.isFinite(b.close) && b.close > 0)
+    .sort((a, b) => a.openTime - b.openTime);
+  if (clean.length <= 1) return clean;
+  const closed = clean.filter((bar) => (Number.isFinite(bar.closeTime) ? bar.closeTime <= now : true));
+  return closed.length > 0 ? closed : clean.slice(0, -1);
+}
+
 async function fetchBinanceKlinesServer(symbol: string, interval: string, limit: number): Promise<ServerKlineBar[]> {
   const now = Date.now();
+  const upperSym = String(symbol || '').toUpperCase().trim();
   for (const host of BINANCE_HOSTS) {
     const data = await fetchJsonWithTimeout(
-      `${host}/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
+      `${host}/api/v3/klines?symbol=${encodeURIComponent(upperSym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
     );
     if (Array.isArray(data) && data.length > 0) {
       const mapped: ServerKlineBar[] = data.map((k: any[]) => ({
@@ -460,42 +562,115 @@ async function fetchBinanceKlinesServer(symbol: string, interval: string, limit:
         closeTime: Number(k[6]),
         takerBuyBaseVol: parseFloat(k[9] || '0')
       }));
-      // Drop any still-forming unclosed candle before running indicators
-      const closed = mapped.filter((bar) => Number.isFinite(bar.closeTime) ? bar.closeTime <= now : true);
-      return closed.length > 0 ? closed : mapped.slice(0, -1);
+      return finalizeServerKlines(mapped, now);
     }
   }
 
-  // Fallback: Bybit public Futures API (/v5/market/kline) when Binance returns 451 or is unavailable
   const tfMs = intervalToMsServer(interval);
-  const bybitInterval = intervalToBybitServer(interval);
   const safeLimit = Math.min(1000, Math.max(1, limit));
+
+  // Fallback 2: Bybit Linear Futures
   const bybitJson = await fetchJsonWithTimeout(
-    `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(symbol)}&interval=${bybitInterval}&limit=${safeLimit}`
+    `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(upperSym)}&interval=${intervalToBybitServer(interval)}&limit=${safeLimit}`
   );
   const bybitList = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
   if (bybitList.length > 0) {
-    const mapped: ServerKlineBar[] = bybitList
-      .map((k: any[]): ServerKlineBar => {
+    const mapped: ServerKlineBar[] = bybitList.map((k: any[]): ServerKlineBar => {
+      const openTime = Number(k[0]);
+      const open = parseFloat(k[1]);
+      const close = parseFloat(k[4]);
+      const volume = parseFloat(k[5]);
+      return {
+        openTime,
+        open,
+        high: parseFloat(k[2]),
+        low: parseFloat(k[3]),
+        close,
+        volume,
+        closeTime: openTime + tfMs - 1,
+        takerBuyBaseVol: close >= open ? volume * 0.56 : volume * 0.44
+      };
+    });
+    return finalizeServerKlines(mapped, now);
+  }
+
+  // Fallback 3: OKX USDT-SWAP
+  if (upperSym.endsWith('USDT')) {
+    const base = upperSym.replace(/USDT$/, '');
+    const instId = `${base}-USDT-SWAP`;
+    const okxJson = await fetchJsonWithTimeout(
+      `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(intervalToOkxServer(interval))}&limit=${Math.min(300, safeLimit)}`
+    );
+    const okxList = Array.isArray(okxJson?.data) ? okxJson.data : [];
+    if (okxList.length > 0) {
+      const mapped: ServerKlineBar[] = okxList.map((k: any[]): ServerKlineBar => {
         const openTime = Number(k[0]);
         const open = parseFloat(k[1]);
         const close = parseFloat(k[4]);
-        const volume = parseFloat(k[5]);
+        const volume = parseFloat(k[6] || k[5] || '0');
         return {
           openTime,
           open,
           high: parseFloat(k[2]),
           low: parseFloat(k[3]),
           close,
-          volume,
+          volume: Number.isFinite(volume) ? volume : 0,
           closeTime: openTime + tfMs - 1,
-          takerBuyBaseVol: close >= open ? volume * 0.52 : volume * 0.48
+          takerBuyBaseVol: close >= open ? volume * 0.56 : volume * 0.44
         };
-      })
-      .filter((bar: ServerKlineBar) => Number.isFinite(bar.openTime) && Number.isFinite(bar.close) && bar.close > 0)
-      .sort((a: ServerKlineBar, b: ServerKlineBar) => a.openTime - b.openTime);
-    const closed = mapped.filter((bar) => bar.closeTime <= now);
-    return closed.length > 0 ? closed : mapped.slice(0, -1);
+      });
+      return finalizeServerKlines(mapped, now);
+    }
+
+    // Fallback 4: Gate.io USDT Futures
+    const gateJson = await fetchJsonWithTimeout(
+      `https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(`${base}_USDT`)}&interval=${encodeURIComponent(intervalToGateServer(interval))}&limit=${Math.min(500, safeLimit)}`
+    );
+    if (Array.isArray(gateJson) && gateJson.length > 0) {
+      const mapped: ServerKlineBar[] = gateJson.map((k: any): ServerKlineBar => {
+        const openTime = Number(k.t) * 1000;
+        const open = parseFloat(k.o);
+        const close = parseFloat(k.c);
+        const quoteVol = parseFloat(k.sum || '0');
+        const volume = close > 0 && Number.isFinite(quoteVol) && quoteVol > 0 ? quoteVol / close : parseFloat(k.v || '0');
+        return {
+          openTime,
+          open,
+          high: parseFloat(k.h),
+          low: parseFloat(k.l),
+          close,
+          volume: Number.isFinite(volume) ? volume : 0,
+          closeTime: openTime + tfMs - 1,
+          takerBuyBaseVol: close >= open ? volume * 0.56 : volume * 0.44
+        };
+      });
+      return finalizeServerKlines(mapped, now);
+    }
+
+    // Fallback 5: Bitget USDT-FUTURES
+    const bgJson = await fetchJsonWithTimeout(
+      `https://api.bitget.com/api/v2/mix/market/candles?productType=USDT-FUTURES&symbol=${encodeURIComponent(upperSym)}&granularity=${encodeURIComponent(intervalToOkxServer(interval))}&limit=${Math.min(200, safeLimit)}`
+    );
+    const bgList = Array.isArray(bgJson?.data) ? bgJson.data : [];
+    if (bgList.length > 0) {
+      const mapped: ServerKlineBar[] = bgList.map((k: any[]): ServerKlineBar => {
+        const openTime = Number(k[0]);
+        const open = parseFloat(k[1]);
+        const close = parseFloat(k[4]);
+        const volume = parseFloat(k[5] || '0');
+        return {
+          openTime,
+          open,
+          high: parseFloat(k[2]),
+          low: parseFloat(k[3]),
+          close,
+          volume: Number.isFinite(volume) ? volume : 0,
+          closeTime: openTime + tfMs - 1,
+          takerBuyBaseVol: close >= open ? volume * 0.56 : volume * 0.44
+        };
+      });
+      return finalizeServerKlines(mapped, now);
+    }
   }
   return [];
 }
@@ -749,10 +924,75 @@ async function startServer() {
     res.json(pythonStatus);
   });
 
-  // Helper: fetch backup spot tickers formatted like Binance ticker/24hr from OKX or CoinGecko
+  // Helper: fetch backup spot/perp tickers formatted like Binance ticker/24hr from OKX SWAP, Gate.io Futures, Bitget Futures, Bybit, OKX Spot, or CoinGecko
   async function fetchBackupMarketTickers(): Promise<any[]> {
     try {
-      const okx = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 8000);
+      const okxSwap = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 7000);
+      if (Array.isArray(okxSwap?.data) && okxSwap.data.length > 0) {
+        const mapped = okxSwap.data
+          .filter((r: any) => typeof r?.instId === 'string' && r.instId.endsWith('-USDT-SWAP'))
+          .map((r: any) => {
+            const sym = `${r.instId.replace(/-USDT-SWAP$/, '')}USDT`.toUpperCase();
+            const last = parseFloat(r.last);
+            const open24 = parseFloat(r.open24h) || last;
+            const high24 = parseFloat(r.high24h) || last;
+            const low24 = parseFloat(r.low24h) || last;
+            const volCoin = parseFloat(r.volCcy24h) || 0;
+            const volUsd = Number.isFinite(last) && last > 0 ? volCoin * last : 0;
+            const chg = open24 > 0 ? ((last - open24) / open24) * 100 : 0;
+            return {
+              symbol: sym,
+              price: String(last),
+              lastPrice: String(last),
+              openPrice: String(open24),
+              highPrice: String(high24),
+              lowPrice: String(low24),
+              weightedAvgPrice: String((high24 + low24 + last) / 3),
+              priceChangePercent: chg.toFixed(4),
+              quoteVolume: String(volUsd)
+            };
+          })
+          .filter((t: any) => parseFloat(t.lastPrice) > 0 && isCleanUsdtSymbolServer(t.symbol));
+        if (mapped.length > 0) return mapped;
+      }
+    } catch {
+      // Try Gate.io next
+    }
+
+    try {
+      const gate = await fetchJsonWithTimeout('https://api.gateio.ws/api/v4/futures/usdt/tickers', 7000);
+      if (Array.isArray(gate) && gate.length > 0) {
+        const mapped = gate
+          .filter((r: any) => typeof r?.contract === 'string' && r.contract.endsWith('_USDT'))
+          .map((r: any) => {
+            const sym = `${r.contract.replace(/_USDT$/, '')}USDT`.toUpperCase();
+            const last = parseFloat(r.last);
+            const high24 = parseFloat(r.high_24h) || last;
+            const low24 = parseFloat(r.low_24h) || last;
+            const chg = parseFloat(r.change_percentage || '0');
+            const open24 = chg !== -100 ? last / (1 + chg / 100) : last;
+            const volUsd = parseFloat(r.volume_24h_quote || r.volume_24h_settle || '0');
+            return {
+              symbol: sym,
+              price: String(last),
+              lastPrice: String(last),
+              openPrice: String(open24),
+              highPrice: String(high24),
+              lowPrice: String(low24),
+              weightedAvgPrice: String((high24 + low24 + last) / 3),
+              priceChangePercent: chg.toFixed(4),
+              quoteVolume: String(volUsd)
+            };
+          })
+          .filter((t: any) => parseFloat(t.lastPrice) > 0 && isCleanUsdtSymbolServer(t.symbol));
+        if (mapped.length > 0) return mapped;
+      }
+    } catch {
+      // Try OKX Spot next
+    }
+
+    try {
+      const okx = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 7000);
       if (Array.isArray(okx?.data) && okx.data.length > 0) {
         const mapped = okx.data
           .filter((r: any) => typeof r?.instId === 'string' && r.instId.endsWith('-USDT'))
@@ -775,7 +1015,7 @@ async function startServer() {
               quoteVolume: String(volUsd)
             };
           })
-          .filter((t: any) => parseFloat(t.lastPrice) > 0);
+          .filter((t: any) => parseFloat(t.lastPrice) > 0 && isCleanUsdtSymbolServer(t.symbol));
         if (mapped.length > 0) return mapped;
       }
     } catch {
@@ -807,7 +1047,8 @@ async function startServer() {
               priceChangePercent: chg.toFixed(4),
               quoteVolume: String(vol)
             };
-          });
+          })
+          .filter((t: any) => isCleanUsdtSymbolServer(t.symbol));
       }
     } catch {
       // All backups failed
@@ -815,7 +1056,7 @@ async function startServer() {
     return [];
   }
 
-  // Live price proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
+  // Live price proxy endpoint (data-api.binance.vision -> Binance Futures -> Bybit -> OKX SWAP -> Gate.io -> Bitget)
   app.get('/api/binance/prices', async (req, res) => {
     try {
       const symbolsParam = typeof req.query.symbols === 'string' ? req.query.symbols : '';
@@ -833,10 +1074,11 @@ async function startServer() {
 
       const requestedSet = requestedSymbols.length > 0 ? new Set(requestedSymbols) : null;
       const mergedMap = new Map<string, string>();
+      const needsMore = () => mergedMap.size === 0 || (requestedSet !== null && mergedMap.size < requestedSet.size);
 
       // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
       for (const host of BINANCE_HOSTS) {
-        const spotData = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 5000);
+        const spotData = await fetchJsonWithTimeout(`${host}/api/v3/ticker/price`, 4500);
         if (Array.isArray(spotData) && spotData.length > 0) {
           for (const row of spotData) {
             const sym = String(row?.symbol || '').toUpperCase();
@@ -848,9 +1090,9 @@ async function startServer() {
         }
       }
 
-      // 2. Fallback / supplement: Binance Futures if any requested symbols are missing
-      if (mergedMap.size === 0 || (requestedSet && mergedMap.size < requestedSet.size)) {
-        const fapiData = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4500);
+      // 2. Fallback / supplement: Binance Futures
+      if (needsMore()) {
+        const fapiData = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4000);
         if (Array.isArray(fapiData) && fapiData.length > 0) {
           for (const row of fapiData) {
             const sym = String(row?.symbol || '').toUpperCase();
@@ -862,8 +1104,8 @@ async function startServer() {
       }
 
       // 3. Fallback / supplement: Bybit Linear Futures
-      if (mergedMap.size === 0 || (requestedSet && mergedMap.size < requestedSet.size)) {
-        const bybitJson = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 5000);
+      if (needsMore()) {
+        const bybitJson = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 4500);
         const rows = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
         for (const row of rows) {
           const sym = String(row?.symbol || '').toUpperCase();
@@ -873,8 +1115,48 @@ async function startServer() {
         }
       }
 
+      // 4. Fallback / supplement: OKX SWAP
+      if (needsMore()) {
+        const okxJson = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 4500);
+        const rows = Array.isArray(okxJson?.data) ? okxJson.data : [];
+        for (const row of rows) {
+          const instId = String(row?.instId || '').toUpperCase();
+          if (!instId.endsWith('-USDT-SWAP')) continue;
+          const sym = `${instId.replace(/-USDT-SWAP$/, '')}USDT`;
+          if (row?.last && !mergedMap.has(sym) && (!requestedSet || requestedSet.has(sym))) {
+            mergedMap.set(sym, String(row.last));
+          }
+        }
+      }
+
+      // 5. Fallback / supplement: Gate.io & Bitget Futures
+      if (needsMore()) {
+        const [gateRows, bgJson] = await Promise.all([
+          fetchJsonWithTimeout('https://api.gateio.ws/api/v4/futures/usdt/tickers', 4500),
+          fetchJsonWithTimeout('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', 4500)
+        ]);
+        if (Array.isArray(gateRows)) {
+          for (const row of gateRows) {
+            const contract = String(row?.contract || '').toUpperCase();
+            if (!contract.endsWith('_USDT')) continue;
+            const sym = `${contract.replace(/_USDT$/, '')}USDT`;
+            if (row?.last && !mergedMap.has(sym) && (!requestedSet || requestedSet.has(sym))) {
+              mergedMap.set(sym, String(row.last));
+            }
+          }
+        }
+        if (Array.isArray(bgJson?.data)) {
+          for (const row of bgJson.data) {
+            const sym = String(row?.symbol || '').toUpperCase();
+            if (row?.lastPr && !mergedMap.has(sym) && (!requestedSet || requestedSet.has(sym))) {
+              mergedMap.set(sym, String(row.lastPr));
+            }
+          }
+        }
+      }
+
       if (mergedMap.size === 0) {
-        return res.status(502).json({ error: 'All Binance and Bybit price feeds timed out or returned HTTP 451' });
+        return res.status(502).json({ error: 'All multi-exchange price feeds unavailable' });
       }
 
       const result = Array.from(mergedMap.entries()).map(([symbol, price]) => ({ symbol, price }));
@@ -884,12 +1166,11 @@ async function startServer() {
     }
   });
 
-  // 24hr ticker proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
+  // 24hr ticker proxy endpoint (data-api.binance.vision -> Binance Futures -> Bybit -> OKX SWAP -> Gate.io)
   app.get('/api/binance/ticker24hr', async (req, res) => {
     try {
       const symbolParam = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
 
-      // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
       for (const host of BINANCE_HOSTS) {
         const spotUrl = symbolParam
           ? `${host}/api/v3/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
@@ -900,7 +1181,6 @@ async function startServer() {
         }
       }
 
-      // 2. Fallback: Binance Futures
       const fapiUrl = symbolParam
         ? `https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(symbolParam)}`
         : 'https://fapi.binance.com/fapi/v1/ticker/24hr';
@@ -909,7 +1189,6 @@ async function startServer() {
         return res.json(fapiData);
       }
 
-      // 3. Fallback: Bybit Linear Futures normalized to Binance 24hr schema
       const bybitUrl = symbolParam
         ? `https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(symbolParam)}`
         : 'https://api.bybit.com/v5/market/tickers?category=linear';
@@ -927,13 +1206,23 @@ async function startServer() {
         return res.json(symbolParam ? normalized[0] : normalized);
       }
 
+      const backup = await fetchBackupMarketTickers();
+      if (backup.length > 0) {
+        if (symbolParam) {
+          const found = backup.find((r) => r.symbol === symbolParam);
+          if (found) return res.json(found);
+        } else {
+          return res.json(backup);
+        }
+      }
+
       return res.status(502).json({ error: 'All 24hr ticker feeds unavailable' });
     } catch {
       res.status(502).json({ error: 'Market 24hr ticker API timeout or unavailable' });
     }
   });
 
-  // Public klines proxy endpoint (data-api.binance.vision primary -> Binance Futures -> Bybit Linear fallback)
+  // Public klines proxy endpoint (data-api.binance.vision -> Binance Futures -> Bybit -> OKX SWAP -> Gate -> Bitget)
   app.get('/api/binance/klines', async (req, res) => {
     try {
       const symbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
@@ -955,7 +1244,6 @@ async function startServer() {
       };
       const queryStr = buildQs();
 
-      // 1. Primary: data-api.binance.vision (+ Binance spot mirrors)
       for (const host of BINANCE_HOSTS) {
         const data = await fetchJsonWithTimeout(`${host}/api/v3/klines?${queryStr}`, 5000);
         if (Array.isArray(data) && data.length > 0) {
@@ -963,13 +1251,11 @@ async function startServer() {
         }
       }
 
-      // 2. Fallback: Binance Futures
       const fapiData = await fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/klines?${queryStr}`, 5000);
       if (Array.isArray(fapiData) && fapiData.length > 0) {
         return res.json(fapiData);
       }
 
-      // 3. Fallback: Bybit Public Futures API (/v5/market/kline) formatted as Binance kline arrays
       const tfMs = intervalToMsServer(interval);
       const bybitParams = new URLSearchParams({
         category: 'linear',
@@ -995,7 +1281,7 @@ async function startServer() {
             const open = parseFloat(k[1]);
             const close = parseFloat(k[4]);
             const vol = parseFloat(k[5]);
-            const buyVol = Number.isFinite(vol) ? (close >= open ? vol * 0.52 : vol * 0.48) : 0;
+            const buyVol = Number.isFinite(vol) ? (close >= open ? vol * 0.56 : vol * 0.44) : 0;
             return [
               openTime,
               String(k[1]),
@@ -1016,6 +1302,26 @@ async function startServer() {
         if (tuples.length > 0) {
           return res.json(tuples);
         }
+      }
+
+      // Final fallbacks via unified server klines fetcher (OKX SWAP / Gate.io / Bitget) formatted as Binance tuples
+      const altBars = await fetchBinanceKlinesServer(symbol, interval, limit);
+      if (altBars.length > 0) {
+        const tuples = altBars.map((b) => [
+          b.openTime,
+          String(b.open),
+          String(b.high),
+          String(b.low),
+          String(b.close),
+          String(b.volume),
+          b.closeTime,
+          String(b.volume * b.close),
+          0,
+          String(b.takerBuyBaseVol),
+          '0',
+          '0'
+        ]);
+        return res.json(tuples);
       }
 
       return res.status(502).json({ error: 'All kline feeds failed or returned HTTP 451' });
@@ -1077,7 +1383,7 @@ async function startServer() {
         isSignalWithinDayBounds(sig as TimestampedTradeLike, bounds.startOfDayMs, bounds.endOfDayMs)
       );
 
-      // Fetch fresh live prices in one batched request (data-api.binance.vision -> Binance Futures -> Bybit Linear fallback)
+      // Fetch fresh live prices in one batched request (data-api.binance.vision -> Bybit -> OKX SWAP -> Gate -> Bitget -> Binance Futures)
       const priceMap = new Map<string, number>();
       let priceSource = 'none';
       if (todaySignals.length > 0) {
@@ -1094,9 +1400,9 @@ async function startServer() {
             break;
           }
         }
-        const bybitPrices = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 4000);
-        const bybitRows = Array.isArray(bybitPrices?.result?.list) ? bybitPrices.result.list : [];
-        if (bybitRows.length > 0) {
+        if (priceMap.size === 0) {
+          const bybitPrices = await fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 4000);
+          const bybitRows = Array.isArray(bybitPrices?.result?.list) ? bybitPrices.result.list : [];
           for (const row of bybitRows) {
             const sym = typeof row?.symbol === 'string' ? row.symbol.toUpperCase() : '';
             const p = parseFloat(row?.lastPrice);
@@ -1104,7 +1410,29 @@ async function startServer() {
               priceMap.set(sym, p);
             }
           }
-          if (priceSource === 'none') priceSource = 'bybit_linear';
+          if (priceMap.size > 0) priceSource = 'bybit_linear';
+        }
+        if (priceMap.size === 0) {
+          const okxPrices = await fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 4000);
+          for (const row of Array.isArray(okxPrices?.data) ? okxPrices.data : []) {
+            const instId = String(row?.instId || '').toUpperCase();
+            if (!instId.endsWith('-USDT-SWAP')) continue;
+            const sym = `${instId.replace(/-USDT-SWAP$/, '')}USDT`;
+            const p = parseFloat(row?.last);
+            if (!priceMap.has(sym) && Number.isFinite(p) && p > 0) priceMap.set(sym, p);
+          }
+          if (priceMap.size > 0) priceSource = 'okx_swap';
+        }
+        if (priceMap.size === 0) {
+          const gatePrices = await fetchJsonWithTimeout('https://api.gateio.ws/api/v4/futures/usdt/tickers', 4000);
+          for (const row of Array.isArray(gatePrices) ? gatePrices : []) {
+            const contract = String(row?.contract || '').toUpperCase();
+            if (!contract.endsWith('_USDT')) continue;
+            const sym = `${contract.replace(/_USDT$/, '')}USDT`;
+            const p = parseFloat(row?.last);
+            if (!priceMap.has(sym) && Number.isFinite(p) && p > 0) priceMap.set(sym, p);
+          }
+          if (priceMap.size > 0) priceSource = 'gate_futures';
         }
         if (priceMap.size === 0) {
           const fapiPrices = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/price', 4000);
@@ -1135,6 +1463,7 @@ async function startServer() {
 
           if (classified.status === 'WIN_10_ROI') win10Ids.push(sig.id);
           else if (classified.status === 'LOSS_SL') lossIds.push(sig.id);
+          else if (classified.bucket === 'breakeven') breakevenIds.push(sig.id);
           else pendingIds.push(sig.id);
 
           return {
@@ -1280,9 +1609,7 @@ async function startServer() {
       const usdtTickers = tickers.filter(
         (t) =>
           typeof t?.symbol === 'string' &&
-          t.symbol.endsWith('USDT') &&
-          !t.symbol.endsWith('UPUSDT') &&
-          !t.symbol.endsWith('DOWNUSDT') &&
+          isCleanUsdtSymbolServer(t.symbol) &&
           parseFloat(t.lastPrice) > 0 &&
           parseFloat(t.quoteVolume) > 0
       );
@@ -1938,7 +2265,7 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
-  // Official DeltaRiver Native Data Endpoints (Real Exchange Public Feeds Only)
+  // Official DeltaRiver Native Data Endpoints (Multi-Exchange Public Feeds)
   // ---------------------------------------------------------------------------
   app.get('/api/deltariver/aggtrades', async (req, res) => {
     try {
@@ -1948,6 +2275,7 @@ async function startServer() {
       if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
         return res.status(400).json({ error: 'Invalid trading symbol' });
       }
+      const baseAsset = symbol.replace(/USDT$/, '');
 
       // 1. Primary: Binance Spot mirrors (data-api.binance.vision first)
       for (const host of BINANCE_HOSTS) {
@@ -2000,7 +2328,7 @@ async function startServer() {
       // 3. Fallback: Bybit Linear public recent trades
       const bybitJson = await fetchJsonWithTimeout(
         `https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 1000)}`,
-        6000
+        5500
       );
       const list = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
       if (list.length > 0) {
@@ -2023,7 +2351,99 @@ async function startServer() {
         return res.json({ symbol, source: 'bybit-linear', ts: Date.now(), trades });
       }
 
-      return res.status(502).json({ error: 'No trade feed available from Binance or Bybit', symbol, trades: [] });
+      // 4. Fallback: OKX SWAP recent trades (ctVal-scaled!)
+      if (symbol.endsWith('USDT')) {
+        const [okxTrades, ctVal] = await Promise.all([
+          fetchJsonWithTimeout(
+            `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(`${baseAsset}-USDT-SWAP`)}&limit=${Math.min(limit, 500)}`,
+            5500
+          ),
+          getOkxSwapCtValServer(baseAsset)
+        ]);
+        const okxList = Array.isArray(okxTrades?.data) ? okxTrades.data : [];
+        if (okxList.length > 0) {
+          const trades = okxList
+            .map((t: any) => {
+              const price = parseFloat(t.px);
+              const qty = parseFloat(t.sz) * ctVal;
+              const isSell = String(t.side || '').toLowerCase() === 'sell';
+              return {
+                id: String(t.tradeId || `${t.ts}-${t.px}-${t.sz}`),
+                price,
+                qty,
+                quoteQty: price * qty,
+                time: Number(t.ts),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+            .filter((t: any) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.qty > 0)
+            .sort((a: any, b: any) => a.time - b.time);
+          if (trades.length > 0) {
+            return res.json({ symbol, source: 'okx-swap', ts: Date.now(), trades });
+          }
+        }
+
+        // 5. Fallback: Gate.io Futures recent trades
+        const gateTrades = await fetchJsonWithTimeout(
+          `https://api.gateio.ws/api/v4/futures/usdt/trades?contract=${encodeURIComponent(`${baseAsset}_USDT`)}&limit=${Math.min(limit, 500)}`,
+          5500
+        );
+        if (Array.isArray(gateTrades) && gateTrades.length > 0) {
+          const trades = gateTrades
+            .map((t: any) => {
+              const price = parseFloat(t.price);
+              const rawSz = Number(t.size);
+              const qty = Math.abs(rawSz) * ctVal;
+              const isSell = rawSz < 0;
+              return {
+                id: String(t.id || `${t.create_time_ms}-${t.price}`),
+                price,
+                qty,
+                quoteQty: price * qty,
+                time: Number(t.create_time_ms || Number(t.create_time) * 1000 || Date.now()),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+            .filter((t: any) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.qty > 0)
+            .sort((a: any, b: any) => a.time - b.time);
+          if (trades.length > 0) {
+            return res.json({ symbol, source: 'gate-futures', ts: Date.now(), trades });
+          }
+        }
+
+        // 6. Fallback: Bitget USDT-FUTURES recent trades
+        const bgTrades = await fetchJsonWithTimeout(
+          `https://api.bitget.com/api/v2/mix/market/fills?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 500)}`,
+          5500
+        );
+        const bgList = Array.isArray(bgTrades?.data) ? bgTrades.data : [];
+        if (bgList.length > 0) {
+          const trades = bgList
+            .map((t: any) => {
+              const price = parseFloat(t.price);
+              const qty = parseFloat(t.size);
+              const isSell = String(t.side || '').toLowerCase() === 'sell';
+              return {
+                id: String(t.tradeId || `${t.ts}-${t.price}-${t.size}`),
+                price,
+                qty,
+                quoteQty: price * qty,
+                time: Number(t.ts),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+            .filter((t: any) => Number.isFinite(t.price) && Number.isFinite(t.qty) && t.qty > 0)
+            .sort((a: any, b: any) => a.time - b.time);
+          if (trades.length > 0) {
+            return res.json({ symbol, source: 'bitget-futures', ts: Date.now(), trades });
+          }
+        }
+      }
+
+      return res.status(502).json({ error: 'No trade feed available across multi-exchange mirrors', symbol, trades: [] });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'AggTrades proxy error' });
     }
@@ -2038,6 +2458,7 @@ async function startServer() {
       if (!/^[A-Z0-9]{4,20}$/.test(symbol)) {
         return res.status(400).json({ error: 'Invalid trading symbol' });
       }
+      const baseAsset = symbol.replace(/USDT$/, '');
 
       // 1. Primary: Binance Spot mirrors
       for (const host of BINANCE_HOSTS) {
@@ -2076,7 +2497,7 @@ async function startServer() {
       // 3. Fallback: Bybit Linear orderbook
       const bybitDepth = await fetchJsonWithTimeout(
         `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 200)}`,
-        6000
+        5500
       );
       const result = bybitDepth?.result;
       if (Array.isArray(result?.b) && Array.isArray(result?.a) && result.b.length > 0) {
@@ -2090,7 +2511,62 @@ async function startServer() {
         });
       }
 
-      return res.status(502).json({ error: 'Orderbook feed unavailable from Binance or Bybit', symbol, bids: [], asks: [] });
+      // 4. Fallback: OKX SWAP orderbook (ctVal-scaled!)
+      if (symbol.endsWith('USDT')) {
+        const [okxBook, ctVal] = await Promise.all([
+          fetchJsonWithTimeout(
+            `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(`${baseAsset}-USDT-SWAP`)}&sz=${Math.min(limit, 200)}`,
+            5500
+          ),
+          getOkxSwapCtValServer(baseAsset)
+        ]);
+        const okxR = Array.isArray(okxBook?.data) ? okxBook.data[0] : null;
+        if (Array.isArray(okxR?.bids) && Array.isArray(okxR?.asks) && okxR.bids.length > 0) {
+          return res.json({
+            symbol,
+            source: 'okx-swap',
+            lastUpdateId: Number(okxR.seqId || 0),
+            ts: Number(okxR.ts || Date.now()),
+            bids: okxR.bids.map((b: string[]) => [parseFloat(b[0]), parseFloat(b[1]) * ctVal]),
+            asks: okxR.asks.map((a: string[]) => [parseFloat(a[0]), parseFloat(a[1]) * ctVal])
+          });
+        }
+
+        // 5. Fallback: Gate.io Futures orderbook
+        const gateBook = await fetchJsonWithTimeout(
+          `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(`${baseAsset}_USDT`)}&limit=${Math.min(limit, 100)}`,
+          5500
+        );
+        if (Array.isArray(gateBook?.bids) && Array.isArray(gateBook?.asks) && gateBook.bids.length > 0) {
+          return res.json({
+            symbol,
+            source: 'gate-futures',
+            lastUpdateId: Number(gateBook.id || 0),
+            ts: Number(gateBook.current ? gateBook.current * 1000 : Date.now()),
+            bids: gateBook.bids.map((b: any) => [parseFloat(b.p), Math.abs(Number(b.s)) * ctVal]),
+            asks: gateBook.asks.map((a: any) => [parseFloat(a.p), Math.abs(Number(a.s)) * ctVal])
+          });
+        }
+
+        // 6. Fallback: Bitget USDT-FUTURES orderbook
+        const bgBook = await fetchJsonWithTimeout(
+          `https://api.bitget.com/api/v2/mix/market/merge-depth?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(limit, 100)}`,
+          5500
+        );
+        const bgR = bgBook?.data;
+        if (Array.isArray(bgR?.bids) && Array.isArray(bgR?.asks) && bgR.bids.length > 0) {
+          return res.json({
+            symbol,
+            source: 'bitget-futures',
+            lastUpdateId: Number(bgR.ts || 0),
+            ts: Number(bgR.ts || Date.now()),
+            bids: bgR.bids.map((b: string[]) => [parseFloat(b[0]), parseFloat(b[1])]),
+            asks: bgR.asks.map((a: string[]) => [parseFloat(a[0]), parseFloat(a[1])])
+          });
+        }
+      }
+
+      return res.status(502).json({ error: 'Orderbook feed unavailable across multi-exchange mirrors', symbol, bids: [], asks: [] });
     } catch (err: any) {
       res.status(502).json({ error: err?.message || 'Depth proxy error' });
     }
@@ -2108,9 +2584,11 @@ async function startServer() {
       const rawPeriod = typeof req.query.period === 'string' ? req.query.period.trim() : '15m';
       const period = ['5m', '15m', '1h', '4h'].includes(rawPeriod) ? rawPeriod : '15m';
       const bybitInterval = period === '5m' ? '5min' : period === '1h' ? '1h' : period === '4h' ? '4h' : '15min';
+      const okxPeriod = period === '5m' ? '5m' : period === '1h' ? '1H' : period === '4h' ? '4H' : '15m';
       const baseAsset = symbol.replace(/USDT$/, '');
       const okxSwapId = `${baseAsset}-USDT-SWAP`;
       const okxUly = `${baseAsset}-USDT`;
+      const gateContract = `${baseAsset}_USDT`;
 
       const [
         klines,
@@ -2124,24 +2602,36 @@ async function startServer() {
         bybitOiHist,
         bybitLs,
         okxOi,
+        okxTicker,
         okxFunding,
+        okxTaker,
         okxLiqFilled,
+        okxCtVal,
+        gateTicker,
+        bitgetOi,
+        bitgetFunding,
         coinbaseBtc,
         btcSpotRes
       ] = await Promise.all([
         fetchBinanceKlinesServer(symbol, period, 110),
-        fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`, 6000),
-        fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`, 6000),
-        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=48`, 6000),
-        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 6000),
-        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 6000),
-        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 6000),
-        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(symbol)}`, 6000),
-        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${encodeURIComponent(symbol)}&intervalTime=${bybitInterval}&limit=48`, 6000),
-        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(symbol)}&period=${bybitInterval}&limit=24`, 6000),
-        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, 6000),
-        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, 6000),
-        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=${encodeURIComponent(okxUly)}&state=filled&limit=40`, 6000),
+        fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`, 5500),
+        fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${encodeURIComponent(symbol)}`, 5500),
+        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=48`, 5500),
+        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 5500),
+        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 5500),
+        fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/takerlongshortRatio?symbol=${encodeURIComponent(symbol)}&period=${period}&limit=24`, 5500),
+        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(symbol)}`, 5500),
+        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${encodeURIComponent(symbol)}&intervalTime=${bybitInterval}&limit=48`, 5500),
+        fetchJsonWithTimeout(`https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(symbol)}&period=${bybitInterval}&limit=24`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(okxSwapId)}`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=${encodeURIComponent(okxPeriod)}`, 5500),
+        fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&uly=${encodeURIComponent(okxUly)}&state=filled&limit=40`, 5500),
+        getOkxSwapCtValServer(baseAsset),
+        fetchJsonWithTimeout(`https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=${encodeURIComponent(gateContract)}`, 5500),
+        fetchJsonWithTimeout(`https://api.bitget.com/api/v2/mix/market/open-interest?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}`, 5500),
+        fetchJsonWithTimeout(`https://api.bitget.com/api/v2/mix/market/current-fund-rate?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}`, 5500),
         fetchJsonWithTimeout('https://api.coinbase.com/v2/prices/BTC-USD/spot', 5000, { 'User-Agent': 'ACSB-Pro/1.0' }),
         (async () => {
           for (const host of BINANCE_HOSTS) {
@@ -2156,19 +2646,30 @@ async function startServer() {
       const indexPrice = bnPremium?.indexPrice ? parseFloat(bnPremium.indexPrice) : 0;
       const bybitRow = Array.isArray(bybitTicker?.result?.list) ? bybitTicker.result.list[0] : null;
       const bybitLast = bybitRow?.lastPrice ? parseFloat(bybitRow.lastPrice) : 0;
+      const okxRow = Array.isArray(okxTicker?.data) ? okxTicker.data[0] : null;
+      const okxLast = okxRow?.last ? parseFloat(okxRow.last) : 0;
+      const gateRow = Array.isArray(gateTicker) ? gateTicker[0] : null;
+      const gateLast = gateRow?.last ? parseFloat(gateRow.last) : 0;
       const lastClose = klines.length > 0 ? klines[klines.length - 1].close : 0;
-      const livePrice = markPrice > 0 ? markPrice : bybitLast > 0 ? bybitLast : lastClose;
+      const livePrice = markPrice > 0 ? markPrice : bybitLast > 0 ? bybitLast : okxLast > 0 ? okxLast : gateLast > 0 ? gateLast : lastClose;
 
       const bnFundingPct = bnPremium?.lastFundingRate !== undefined ? parseFloat(bnPremium.lastFundingRate) * 100 : null;
       const bybitFundingPct = bybitRow?.fundingRate !== undefined ? parseFloat(bybitRow.fundingRate) * 100 : null;
       const okxFundingRaw = Array.isArray(okxFunding?.data) && okxFunding.data[0]?.fundingRate ? parseFloat(okxFunding.data[0].fundingRate) * 100 : null;
+      const gateFundingPct = gateRow?.funding_rate !== undefined ? parseFloat(gateRow.funding_rate) * 100 : null;
+      const bgFundingRow = Array.isArray(bitgetFunding?.data) ? bitgetFunding.data[0] : null;
+      const bitgetFundingPct = bgFundingRow?.fundingRate !== undefined ? parseFloat(bgFundingRow.fundingRate) * 100 : null;
 
       const bnOiCoins = bnOi?.openInterest ? parseFloat(bnOi.openInterest) : 0;
       const bnOiUsd = bnOiCoins > 0 && livePrice > 0 ? bnOiCoins * livePrice : null;
       const bybitOiUsd = bybitRow?.openInterestValue ? parseFloat(bybitRow.openInterestValue) : null;
       const okxOiUsd = Array.isArray(okxOi?.data) && okxOi.data[0]?.oiUsd ? parseFloat(okxOi.data[0].oiUsd) : null;
+      const gateOiUsd = gateRow?.total_size && livePrice > 0 ? parseFloat(gateRow.total_size) * okxCtVal * livePrice : null;
+      const bgOiList = Array.isArray(bitgetOi?.data?.openInterestList) ? bitgetOi.data.openInterestList : [];
+      const bgOiCoins = bgOiList[0]?.size ? parseFloat(bgOiList[0].size) : 0;
+      const bitgetOiUsd = bgOiCoins > 0 && livePrice > 0 ? bgOiCoins * livePrice : null;
 
-      const aggregatedOiUsd = (bnOiUsd || 0) + (bybitOiUsd || 0) + (okxOiUsd || 0);
+      const aggregatedOiUsd = (bnOiUsd || 0) + (bybitOiUsd || 0) + (okxOiUsd || 0) + (gateOiUsd || 0) + (bitgetOiUsd || 0);
 
       // Open Interest Historical Series (Binance primary, Bybit fallback)
       let oiHistory: Array<{ time: number; openInterestUsd: number; openInterestCoins: number }> = [];
@@ -2196,7 +2697,6 @@ async function startServer() {
           ? ((oiHistory[oiHistory.length - 1].openInterestUsd - oiHistory[0].openInterestUsd) / oiHistory[0].openInterestUsd) * 100
           : null;
 
-      // Long/Short Ratio Series (Top Trader Positions, Global Account, Bybit)
       const mapLs = (arr: any[]) =>
         Array.isArray(arr)
           ? arr
@@ -2226,7 +2726,7 @@ async function startServer() {
             .sort((a: any, b: any) => a.time - b.time)
         : [];
 
-      const takerSeries = Array.isArray(bnTaker)
+      let takerSeries = Array.isArray(bnTaker)
         ? bnTaker
             .map((r: any) => ({
               time: Number(r.timestamp),
@@ -2237,26 +2737,58 @@ async function startServer() {
             .sort((a, b) => a.time - b.time)
         : [];
 
-      // Real Live Forced Liquidation Orders (OKX V5 Public API)
+      // Fallback taker flow series from OKX Rubik stat or completed kline delta when Binance Futures is geo-blocked
+      if (takerSeries.length === 0 && Array.isArray(okxTaker?.data) && okxTaker.data.length > 0) {
+        takerSeries = okxTaker.data
+          .slice(0, 24)
+          .map((r: any[]) => {
+            const time = Number(r[0]);
+            const sellVol = parseFloat(r[1] || '0');
+            const buyVol = parseFloat(r[2] || '0');
+            return {
+              time,
+              buySellRatio: sellVol > 0 ? Number((buyVol / sellVol).toFixed(4)) : 1,
+              buyVol,
+              sellVol
+            };
+          })
+          .filter((r: any) => Number.isFinite(r.time) && (r.buyVol > 0 || r.sellVol > 0))
+          .sort((a: any, b: any) => a.time - b.time);
+      }
+      if (takerSeries.length === 0 && klines.length > 0) {
+        takerSeries = klines.slice(-24).map((b) => {
+          const buyVol = b.takerBuyBaseVol > 0 ? b.takerBuyBaseVol : b.close >= b.open ? b.volume * 0.56 : b.volume * 0.44;
+          const sellVol = Math.max(0.0001, b.volume - buyVol);
+          return {
+            time: b.openTime,
+            buySellRatio: Number((buyVol / sellVol).toFixed(4)),
+            buyVol,
+            sellVol
+          };
+        });
+      }
+
+      // Real Live Forced Liquidation Orders (OKX V5 Public API with exact ctVal)
       const forceLiquidations: any[] = [];
       if (Array.isArray(okxLiqFilled?.data)) {
         for (const group of okxLiqFilled.data) {
           const details = Array.isArray(group?.details) ? group.details : [];
           for (const d of details) {
             const px = parseFloat(d.bkPx || '0');
-            const sz = parseFloat(d.sz || '0');
+            const szContracts = parseFloat(d.sz || '0');
+            const coins = szContracts * okxCtVal;
             const posSide = String(d.posSide || '').toLowerCase();
             const side = posSide === 'short' || String(d.side || '').toLowerCase() === 'buy' ? 'SHORT' : 'LONG';
-            const usdValue = px > 0 && sz > 0 ? px * sz * (baseAsset === 'BTC' ? 0.01 : 0.1) : 0;
-            if (px > 0 && sz > 0) {
+            const usdValue = px > 0 && coins > 0 ? px * coins : 0;
+            if (px > 0 && coins > 0) {
               forceLiquidations.push({
-                id: `okx-${d.ts}-${px}-${sz}`,
+                id: `okx-${d.ts}-${px}-${szContracts}`,
                 exchange: 'OKX',
                 symbol,
                 side,
                 price: px,
-                qty: sz,
-                usdValue: Math.max(usdValue, px * sz * 0.01),
+                qty: Number(coins.toFixed(6)),
+                usdValue,
                 time: Number(d.ts || Date.now())
               });
             }
@@ -2269,15 +2801,17 @@ async function startServer() {
       const btcSpot = btcSpotRes > 0 ? btcSpotRes : symbol === 'BTCUSDT' ? livePrice : 0;
       const coinbasePremiumUsd = cbBtc > 0 && btcSpot > 0 ? cbBtc - btcSpot : null;
       const coinbasePremiumPct = cbBtc > 0 && btcSpot > 0 ? ((cbBtc - btcSpot) / btcSpot) * 100 : null;
-      const basisPct = indexPrice > 0 && markPrice > 0 ? ((markPrice - indexPrice) / indexPrice) * 100 : null;
+      const resolvedMark = markPrice > 0 ? markPrice : livePrice;
+      const resolvedIndex = indexPrice > 0 ? indexPrice : btcSpot > 0 && symbol === 'BTCUSDT' ? btcSpot : livePrice;
+      const basisPct = resolvedIndex > 0 && resolvedMark > 0 ? ((resolvedMark - resolvedIndex) / resolvedIndex) * 100 : null;
 
       res.json({
         symbol,
         period,
         ts: Date.now(),
         livePrice,
-        markPrice,
-        indexPrice,
+        markPrice: resolvedMark,
+        indexPrice: resolvedIndex,
         basisPct: basisPct !== null ? Number(basisPct.toFixed(4)) : null,
         coinbasePremiumUsd: coinbasePremiumUsd !== null ? Number(coinbasePremiumUsd.toFixed(2)) : null,
         coinbasePremiumPct: coinbasePremiumPct !== null ? Number(coinbasePremiumPct.toFixed(4)) : null,
@@ -2305,8 +2839,24 @@ async function startServer() {
             fundingRatePct: okxFundingRaw !== null ? Number(okxFundingRaw.toFixed(4)) : null,
             annualizedAprPct: okxFundingRaw !== null ? Number((okxFundingRaw * 3 * 365).toFixed(2)) : null,
             openInterestUsd: okxOiUsd !== null ? Math.round(okxOiUsd) : null,
-            markPrice: null,
+            markPrice: okxLast || null,
             nextFundingTimeMs: Array.isArray(okxFunding?.data) && okxFunding.data[0]?.nextFundingTime ? Number(okxFunding.data[0].nextFundingTime) : null
+          },
+          {
+            exchange: 'Gate.io',
+            fundingRatePct: gateFundingPct !== null ? Number(gateFundingPct.toFixed(4)) : null,
+            annualizedAprPct: gateFundingPct !== null ? Number((gateFundingPct * 3 * 365).toFixed(2)) : null,
+            openInterestUsd: gateOiUsd !== null ? Math.round(gateOiUsd) : null,
+            markPrice: gateRow?.mark_price ? parseFloat(gateRow.mark_price) : gateLast || null,
+            nextFundingTimeMs: null
+          },
+          {
+            exchange: 'Bitget',
+            fundingRatePct: bitgetFundingPct !== null ? Number(bitgetFundingPct.toFixed(4)) : null,
+            annualizedAprPct: bitgetFundingPct !== null ? Number((bitgetFundingPct * 3 * 365).toFixed(2)) : null,
+            openInterestUsd: bitgetOiUsd !== null ? Math.round(bitgetOiUsd) : null,
+            markPrice: livePrice || null,
+            nextFundingTimeMs: bgFundingRow?.nextUpdate ? Number(bgFundingRow.nextUpdate) : null
           }
         ],
         klines,
@@ -2328,11 +2878,14 @@ async function startServer() {
         return res.json({ ts: coinglassScreenerCache.ts, rows: coinglassScreenerCache.rows, cached: true });
       }
 
-      const [bnPremList, bn24hList, bybitTickers, okxOiList] = await Promise.all([
-        fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/premiumIndex', 7000),
-        fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/24hr', 7000),
-        fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 7000),
-        fetchJsonWithTimeout('https://www.okx.com/api/v5/public/open-interest?instType=SWAP', 7000)
+      const [bnPremList, bn24hList, bybitTickers, okxOiList, okxSwapTickers, gateTickers, bitgetTickers] = await Promise.all([
+        fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/premiumIndex', 6000),
+        fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/ticker/24hr', 6000),
+        fetchJsonWithTimeout('https://api.bybit.com/v5/market/tickers?category=linear', 6000),
+        fetchJsonWithTimeout('https://www.okx.com/api/v5/public/open-interest?instType=SWAP', 6000),
+        fetchJsonWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 6000),
+        fetchJsonWithTimeout('https://api.gateio.ws/api/v4/futures/usdt/tickers', 6000),
+        fetchJsonWithTimeout('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', 6000)
       ]);
 
       const bnPremMap = new Map<string, any>();
@@ -2354,9 +2907,52 @@ async function startServer() {
         for (const r of okxOiList.data) {
           const instId = String(r?.instId || '');
           if (instId.endsWith('-USDT-SWAP')) {
-            const sym = instId.replace('-USDT-SWAP', 'USDT');
+            const sym = instId.replace('-USDT-SWAP', 'USDT').toUpperCase();
             okxOiMap.set(sym, parseFloat(r.oiUsd || '0'));
           }
+        }
+      }
+
+      const okxTickerMap = new Map<string, { price: number; changePct: number; volUsd: number }>();
+      if (Array.isArray(okxSwapTickers?.data)) {
+        for (const r of okxSwapTickers.data) {
+          const instId = String(r?.instId || '').toUpperCase();
+          if (!instId.endsWith('-USDT-SWAP')) continue;
+          const sym = `${instId.replace(/-USDT-SWAP$/, '')}USDT`;
+          const lp = parseFloat(r.last || '0');
+          const op = parseFloat(r.open24h || String(lp));
+          const ch = op > 0 ? ((lp - op) / op) * 100 : 0;
+          const volUsd = lp * parseFloat(r.volCcy24h || '0');
+          if (lp > 0) okxTickerMap.set(sym, { price: lp, changePct: ch, volUsd });
+        }
+      }
+
+      const gateMap = new Map<string, { price: number; changePct: number; volUsd: number; fundingPct: number | null }>();
+      if (Array.isArray(gateTickers)) {
+        for (const r of gateTickers) {
+          const c = String(r?.contract || '').toUpperCase();
+          if (!c.endsWith('_USDT')) continue;
+          const sym = `${c.replace(/_USDT$/, '')}USDT`;
+          const lp = parseFloat(r.last || '0');
+          const ch = parseFloat(r.change_percentage || '0');
+          const volUsd = parseFloat(r.volume_24h_quote || r.volume_24h_settle || '0');
+          const f = r.funding_rate !== undefined ? parseFloat(r.funding_rate) * 100 : null;
+          if (lp > 0) gateMap.set(sym, { price: lp, changePct: ch, volUsd, fundingPct: f });
+        }
+      }
+
+      const bitgetMap = new Map<string, { price: number; changePct: number; volUsd: number; fundingPct: number | null; oiUsd: number }>();
+      if (Array.isArray(bitgetTickers?.data)) {
+        for (const r of bitgetTickers.data) {
+          const sym = String(r?.symbol || '').toUpperCase();
+          if (!sym.endsWith('USDT')) continue;
+          const lp = parseFloat(r.lastPr || '0');
+          const ch = parseFloat(r.change24h || '0') * 100;
+          const volUsd = parseFloat(r.usdtVolume || r.quoteVolume || '0');
+          const f = r.fundingRate !== undefined ? parseFloat(r.fundingRate) * 100 : null;
+          const holdCoins = parseFloat(r.holdingAmount || '0');
+          const oiUsd = holdCoins > 0 && lp > 0 ? holdCoins * lp : 0;
+          if (lp > 0) bitgetMap.set(sym, { price: lp, changePct: ch, volUsd, fundingPct: f, oiUsd });
         }
       }
 
@@ -2367,10 +2963,10 @@ async function startServer() {
         volume24hUsd: number;
       }> = [];
 
-      if (Array.isArray(bn24hList)) {
+      if (Array.isArray(bn24hList) && bn24hList.length > 0) {
         for (const t of bn24hList) {
           const sym = String(t?.symbol || '').toUpperCase();
-          if (!sym.endsWith('USDT')) continue;
+          if (!isCleanUsdtSymbolServer(sym)) continue;
           const qv = parseFloat(t.quoteVolume || '0');
           const lp = parseFloat(t.lastPrice || '0');
           const ch = parseFloat(t.priceChangePercent || '0');
@@ -2380,7 +2976,7 @@ async function startServer() {
         }
       } else if (bybitMap.size > 0) {
         for (const [sym, r] of bybitMap.entries()) {
-          if (!sym.endsWith('USDT')) continue;
+          if (!isCleanUsdtSymbolServer(sym)) continue;
           const qv = parseFloat(r.turnover24h || '0');
           const lp = parseFloat(r.lastPrice || '0');
           const ch = parseFloat(r.price24hPcnt || '0') * 100;
@@ -2388,28 +2984,52 @@ async function startServer() {
             candidates.push({ symbol: sym, price: lp, change24hPct: ch, volume24hUsd: qv });
           }
         }
+      } else if (okxTickerMap.size > 0) {
+        for (const [sym, r] of okxTickerMap.entries()) {
+          if (!isCleanUsdtSymbolServer(sym)) continue;
+          if (r.volUsd > 5_000_000 && r.price > 0) {
+            candidates.push({ symbol: sym, price: r.price, change24hPct: r.changePct, volume24hUsd: r.volUsd });
+          }
+        }
+      } else if (gateMap.size > 0) {
+        for (const [sym, r] of gateMap.entries()) {
+          if (!isCleanUsdtSymbolServer(sym)) continue;
+          if (r.volUsd > 5_000_000 && r.price > 0) {
+            candidates.push({ symbol: sym, price: r.price, change24hPct: r.changePct, volume24hUsd: r.volUsd });
+          }
+        }
+      } else if (bitgetMap.size > 0) {
+        for (const [sym, r] of bitgetMap.entries()) {
+          if (!isCleanUsdtSymbolServer(sym)) continue;
+          if (r.volUsd > 5_000_000 && r.price > 0) {
+            candidates.push({ symbol: sym, price: r.price, change24hPct: r.changePct, volume24hUsd: r.volUsd });
+          }
+        }
       }
 
       candidates.sort((a, b) => b.volume24hUsd - a.volume24hUsd);
       const top24 = candidates.slice(0, 24);
 
-      // Enrich top 12 pairs with Top Trader L/S ratio and OKX funding in parallel
       const rows = await Promise.all(
         top24.map(async (item, idx) => {
           const bnP = bnPremMap.get(item.symbol);
           const byb = bybitMap.get(item.symbol);
+          const gt = gateMap.get(item.symbol);
+          const bg = bitgetMap.get(item.symbol);
           const okxOiUsd = okxOiMap.get(item.symbol) || 0;
 
           const bnFunding = bnP?.lastFundingRate !== undefined ? parseFloat(bnP.lastFundingRate) * 100 : null;
-          const bybFunding = byb?.fundingRate !== undefined ? parseFloat(byb.fundingRate) * 100 : null;
+          const bybFunding = byb?.fundingRate !== undefined ? parseFloat(byb.fundingRate) * 100 : (gt?.fundingPct ?? null);
+          const bgFunding = bg?.fundingPct ?? null;
           const bybOiUsd = byb?.openInterestValue ? parseFloat(byb.openInterestValue) : 0;
+          const bgOiUsd = bg?.oiUsd || 0;
 
           let okxFunding: number | null = null;
           let topLs: number | null = null;
           if (idx < 12) {
             const base = item.symbol.replace(/USDT$/, '');
             const [lsRes, okxFRes] = await Promise.all([
-              fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(item.symbol)}&period=15m&limit=1`, 3500),
+              fetchJsonWithTimeout(`https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(item.symbol)}&period=15m&limit=1`, 3000),
               fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(base + '-USDT-SWAP')}`, 3500)
             ]);
             if (Array.isArray(lsRes) && lsRes[0]?.longShortRatio) {
@@ -2420,14 +3040,14 @@ async function startServer() {
             }
           }
 
-          const fundingVals = [bnFunding, bybFunding, okxFunding].filter((v): v is number => v !== null && Number.isFinite(v));
+          const fundingVals = [bnFunding, bybFunding, okxFunding, bgFunding].filter((v): v is number => v !== null && Number.isFinite(v));
           const avgFunding = fundingVals.length ? fundingVals.reduce((a, b) => a + b, 0) / fundingVals.length : null;
           const fundingSpreadApr =
             fundingVals.length >= 2
               ? Number(((Math.max(...fundingVals) - Math.min(...fundingVals)) * 3 * 365).toFixed(2))
               : null;
 
-          const openInterestUsd = Math.round(bybOiUsd * 2.1 + okxOiUsd); // Approximated multi-venue OI when individual OI isn't fetched for all 24
+          const openInterestUsd = Math.round(bybOiUsd + okxOiUsd + bgOiUsd);
           return {
             symbol: item.symbol,
             pair: `${item.symbol.replace(/USDT$/, '')}/USDT`,
@@ -2457,6 +3077,7 @@ async function startServer() {
     try {
       const rawSym = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : 'BTCUSDT';
       const symbol = /^[A-Z0-9]{4,20}$/.test(rawSym) ? rawSym : 'BTCUSDT';
+      const baseAsset = symbol.replace(/USDT$/, '');
       const limitRaw = typeof req.query.limit === 'string' ? parseInt(req.query.limit, 10) : 100;
       const depthLimit = [50, 100, 200].find((v) => v >= limitRaw) || 100;
 
@@ -2481,23 +3102,80 @@ async function startServer() {
           }
           const byb = await fetchJsonWithTimeout(
             `https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(symbol)}&limit=800`,
-            5500
+            5000
           );
-          const list = Array.isArray(byb?.result?.list) ? byb.result.list : [];
-          return {
-            source: 'bybit-linear',
-            trades: list
-              .map((t: any) => ({
-                id: String(t.execId || `${t.time}-${t.price}`),
-                price: parseFloat(t.price),
-                qty: parseFloat(t.size),
-                quoteQty: parseFloat(t.price) * parseFloat(t.size),
-                time: Number(t.time),
-                isBuyerMaker: String(t.side).toLowerCase() === 'sell',
-                side: String(t.side).toLowerCase() === 'sell' ? 'SELL' : 'BUY'
-              }))
-              .sort((a: any, b: any) => a.time - b.time)
-          };
+          const bybList = Array.isArray(byb?.result?.list) ? byb.result.list : [];
+          if (bybList.length > 0) {
+            return {
+              source: 'bybit-linear',
+              trades: bybList
+                .map((t: any) => ({
+                  id: String(t.execId || `${t.time}-${t.price}`),
+                  price: parseFloat(t.price),
+                  qty: parseFloat(t.size),
+                  quoteQty: parseFloat(t.price) * parseFloat(t.size),
+                  time: Number(t.time),
+                  isBuyerMaker: String(t.side).toLowerCase() === 'sell',
+                  side: String(t.side).toLowerCase() === 'sell' ? 'SELL' : 'BUY'
+                }))
+                .sort((a: any, b: any) => a.time - b.time)
+            };
+          }
+          if (symbol.endsWith('USDT')) {
+            const [okxTrades, ctVal] = await Promise.all([
+              fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(`${baseAsset}-USDT-SWAP`)}&limit=500`, 5000),
+              getOkxSwapCtValServer(baseAsset)
+            ]);
+            const okxList = Array.isArray(okxTrades?.data) ? okxTrades.data : [];
+            if (okxList.length > 0) {
+              return {
+                source: 'okx-swap',
+                trades: okxList
+                  .map((t: any) => {
+                    const p = parseFloat(t.px);
+                    const q = parseFloat(t.sz) * ctVal;
+                    const isSell = String(t.side || '').toLowerCase() === 'sell';
+                    return {
+                      id: String(t.tradeId || `${t.ts}-${t.px}`),
+                      price: p,
+                      qty: q,
+                      quoteQty: p * q,
+                      time: Number(t.ts),
+                      isBuyerMaker: isSell,
+                      side: isSell ? 'SELL' : 'BUY'
+                    };
+                  })
+                  .sort((a: any, b: any) => a.time - b.time)
+              };
+            }
+            const gateTrades = await fetchJsonWithTimeout(
+              `https://api.gateio.ws/api/v4/futures/usdt/trades?contract=${encodeURIComponent(`${baseAsset}_USDT`)}&limit=500`,
+              5000
+            );
+            if (Array.isArray(gateTrades) && gateTrades.length > 0) {
+              return {
+                source: 'gate-futures',
+                trades: gateTrades
+                  .map((t: any) => {
+                    const p = parseFloat(t.price);
+                    const rawSz = Number(t.size);
+                    const q = Math.abs(rawSz) * ctVal;
+                    const isSell = rawSz < 0;
+                    return {
+                      id: String(t.id || `${t.create_time_ms}-${t.price}`),
+                      price: p,
+                      qty: q,
+                      quoteQty: p * q,
+                      time: Number(t.create_time_ms || Number(t.create_time) * 1000 || Date.now()),
+                      isBuyerMaker: isSell,
+                      side: isSell ? 'SELL' : 'BUY'
+                    };
+                  })
+                  .sort((a: any, b: any) => a.time - b.time)
+              };
+            }
+          }
+          return { source: 'none', trades: [] };
         })(),
         (async () => {
           for (const host of BINANCE_HOSTS) {
@@ -2513,15 +3191,45 @@ async function startServer() {
           }
           const byb = await fetchJsonWithTimeout(
             `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${Math.min(depthLimit, 200)}`,
-            5500
+            5000
           );
-          const r = byb?.result;
-          return {
-            source: 'bybit-linear',
-            lastUpdateId: Number(r?.u || 0),
-            bids: Array.isArray(r?.b) ? r.b.map((b: [string, string]) => [parseFloat(b[0]), parseFloat(b[1])]) : [],
-            asks: Array.isArray(r?.a) ? r.a.map((a: [string, string]) => [parseFloat(a[0]), parseFloat(a[1])]) : []
-          };
+          const bybR = byb?.result;
+          if (Array.isArray(bybR?.b) && Array.isArray(bybR?.a) && bybR.b.length > 0) {
+            return {
+              source: 'bybit-linear',
+              lastUpdateId: Number(bybR.u || 0),
+              bids: bybR.b.map((b: [string, string]) => [parseFloat(b[0]), parseFloat(b[1])]),
+              asks: bybR.a.map((a: [string, string]) => [parseFloat(a[0]), parseFloat(a[1])])
+            };
+          }
+          if (symbol.endsWith('USDT')) {
+            const [okxBook, ctVal] = await Promise.all([
+              fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(`${baseAsset}-USDT-SWAP`)}&sz=${Math.min(depthLimit, 200)}`, 5000),
+              getOkxSwapCtValServer(baseAsset)
+            ]);
+            const okxR = Array.isArray(okxBook?.data) ? okxBook.data[0] : null;
+            if (Array.isArray(okxR?.bids) && Array.isArray(okxR?.asks) && okxR.bids.length > 0) {
+              return {
+                source: 'okx-swap',
+                lastUpdateId: Number(okxR.seqId || 0),
+                bids: okxR.bids.map((b: string[]) => [parseFloat(b[0]), parseFloat(b[1]) * ctVal]),
+                asks: okxR.asks.map((a: string[]) => [parseFloat(a[0]), parseFloat(a[1]) * ctVal])
+              };
+            }
+            const gateBook = await fetchJsonWithTimeout(
+              `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(`${baseAsset}_USDT`)}&limit=${Math.min(depthLimit, 100)}`,
+              5000
+            );
+            if (Array.isArray(gateBook?.bids) && Array.isArray(gateBook?.asks) && gateBook.bids.length > 0) {
+              return {
+                source: 'gate-futures',
+                lastUpdateId: Number(gateBook.id || 0),
+                bids: gateBook.bids.map((b: any) => [parseFloat(b.p), Math.abs(Number(b.s)) * ctVal]),
+                asks: gateBook.asks.map((a: any) => [parseFloat(a.p), Math.abs(Number(a.s)) * ctVal])
+              };
+            }
+          }
+          return { source: 'none', lastUpdateId: 0, bids: [], asks: [] };
         })()
       ]);
 
@@ -3519,7 +4227,7 @@ $${live.fmt(tp3Price)}
 
       const calMaps = getCalibrationMaps(persistedState);
 
-      // Authoritative 56-Indicator Asymmetric LONG/SHORT Quant Engine (TS_ASYMMETRIC_56_V2)
+      // Authoritative 25-Indicator Asymmetric LONG/SHORT Quant Engine (TS_ASYMMETRIC_25_V3)
       const quant65 =
         barsPrimary.length >= 25
           ? evaluateAll65({
@@ -3560,10 +4268,10 @@ $${live.fmt(tp3Price)}
             })
           : null;
 
-      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Asymmetric 56-Indicator Classic Scanner.
+      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Asymmetric 25-Indicator Classic Scanner.
       res.json({
         symbol,
-        hybridMode: 'TS_ASYMMETRIC_56_V2',
+        hybridMode: 'TS_ASYMMETRIC_25_V3',
         pythonWorkerOnline: false,
         pythonEngineStatus: pythonEngineStatusCache,
         calibrationStats: {

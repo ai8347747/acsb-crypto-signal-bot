@@ -203,8 +203,12 @@ export function buildNewSignalTelegramMessage({
     const roiPart =
       Number.isFinite(Number(tp.expectedRoiPct))
         ? ` (+${Number(tp.expectedRoiPct).toFixed(1)}% Net ROI)`
-        : ' (+10.0% Net ROI)';
-    return `🎯 <b>Target (+10% Net):</b> <code>${escapeTgHtml(pStr)}</code>${escapeTgHtml(roiPart)}`;
+        : ' (+5.5% Net ROI)';
+    const tpLabelVal =
+      Number.isFinite(Number(tp.expectedRoiPct))
+        ? `+${Number(tp.expectedRoiPct).toFixed(1)}%`
+        : '+5.5%';
+    return `🎯 <b>Target (${tpLabelVal} Net):</b> <code>${escapeTgHtml(pStr)}</code>${escapeTgHtml(roiPart)}`;
   });
 
   const lines = [
@@ -326,8 +330,12 @@ export function buildFollowUpTelegramMessage({
     titleLine = `🛑 <b>SL HIT — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
     priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n❌ <b>Stop Loss Hit:</b> <code>${escapeTgHtml(hitStr)}</code> (${signedRoi} Net ROI)`;
     slLine = `🛡 <b>Status:</b> STOPPED OUT`;
+  } else if (eventType === 'BE') {
+    titleLine = `🔒 <b>BE SL LOCKED (+${absRoi}% NET) — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
+    priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n🛡 <b>Protected Exit:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% Net ROI)`;
+    slLine = `🏁 <b>Status:</b> BREAKEVEN PROTECT`;
   } else {
-    titleLine = `✅ <b>+10% NET ROI HIT! — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
+    titleLine = `✅ <b>+5.5% NET ROI HIT! — ${escapeTgHtml(pair)}</b> (${escapeTgHtml(timeframe)} • ${escapeTgHtml(levLabel)})`;
     priceLine = `📍 <b>Original Entry:</b> <code>${escapeTgHtml(epStr)}</code>\n💰 <b>Closed Price:</b> <code>${escapeTgHtml(hitStr)}</code> (+${absRoi}% Net ROI)`;
     slLine = `🏁 <b>Status:</b> CLOSED AT TARGET`;
   }

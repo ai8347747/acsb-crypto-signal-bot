@@ -857,7 +857,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
           {loading ? (
             <div className="py-14 flex flex-col items-center justify-center text-center">
               <RefreshCw className="w-8 h-8 text-cyan-400 animate-spin mb-3" />
-              <div className="text-sm font-bold text-white">Running 65-Indicator Quantitative Audit...</div>
+              <div className="text-sm font-bold text-white">Running Multi-Factor Quantitative Audit...</div>
               <div className="text-xs text-[#94A3B8] mt-1 font-mono">
                 Reconstructing exact Entry vs Hit candles, MAE, True R-Multiple & Self-Learning weights
               </div>
@@ -1088,7 +1088,7 @@ export const SlPostMortemDrawer: React.FC<SlPostMortemDrawerProps> = ({
                 )}
               </div>
 
-              {/* Deep 65-Indicator Audit: False/Misleading vs Warned vs Neutral vs All 65 */}
+              {/* Deep Quantitative Audit: False/Misleading vs Warned vs Neutral vs All */}
               <div className="space-y-3">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button

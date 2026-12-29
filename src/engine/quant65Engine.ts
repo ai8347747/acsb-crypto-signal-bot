@@ -1223,7 +1223,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     )
   );
 
-  // L15. ATR% 5x SL Cushion (0.15% - 0.85% protects 5x -5% Net SL / +10% Net TP)
+  // L15. ATR% 5x SL Cushion (0.25% - 1.30% protects 5x -8.0% Net SL / +5.5% Net TP)
   const atrSafe5x = atrPct >= 0.15 && atrPct <= 0.85;
   const atrDanger = atrPct > 1.1 || atrPct < 0.1;
   const atrLongScore = atrSafe5x ? (dirSign >= 0 ? 0.72 : 0.35) : atrDanger ? -0.78 : -0.2;

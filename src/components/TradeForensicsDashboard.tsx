@@ -325,7 +325,7 @@ export const TradeForensicsDashboard: React.FC<TradeForensicsDashboardProps> = (
         color: '#DC2626',
         lineWidth: 2,
         lineStyle: LineStyle.Dashed,
-        title: 'SL (-5% Net)'
+        title: 'SL (-8% Net)'
       });
     }
     if (investigation.trade.tp1Price && investigation.trade.tp1Price > 0) {
@@ -334,7 +334,7 @@ export const TradeForensicsDashboard: React.FC<TradeForensicsDashboardProps> = (
         color: '#16A34A',
         lineWidth: 2,
         lineStyle: LineStyle.Dashed,
-        title: 'TP1 (+10% Net)'
+        title: 'TP1 (+5.5% Net)'
       });
     }
 

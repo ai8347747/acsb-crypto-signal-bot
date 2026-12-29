@@ -92,7 +92,7 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
       <button
         type="button"
         onClick={() => fetchStatus(true)}
-        title="Classic Scanner Engine (5x • +10% Net TP / -5% Net SL) — Tap to refresh"
+        title="Classic Scanner Engine (5x • +5.5% Net TP / -8.0% Net SL) — Tap to refresh"
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold transition-colors cursor-pointer ${
           checking && !status
             ? 'bg-slate-800/70 border-slate-700 text-slate-300'
@@ -123,7 +123,7 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
     <button
       type="button"
       onClick={() => fetchStatus(true)}
-      title="Tap to refresh Classic Scanner status (5x • +10% Net TP / -5% Net SL)"
+      title="Tap to refresh Classic Scanner status (5x • +5.5% Net TP / -8.0% Net SL)"
       className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[10px] font-mono transition-colors cursor-pointer ${
         checking && !status
           ? 'bg-[#111827] border-slate-800 text-slate-300'
@@ -143,7 +143,7 @@ export const PythonEngineStatusBadge: React.FC<PythonEngineStatusBadgeProps> = (
           {checking && !status
             ? 'Checking Classic Scanner...'
             : isOnline
-            ? `Classic Scanner Live • +10% Net TP / -5% SL${lastSyncedLabel ? ` • ${lastSyncedLabel}` : ''}`
+            ? `Classic Scanner Live • +5.5% Net TP / -8.0% SL${lastSyncedLabel ? ` • ${lastSyncedLabel}` : ''}`
             : 'Classic Scanner Reconnecting...'}
         </span>
       </div>

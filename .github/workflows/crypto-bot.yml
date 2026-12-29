@@ -90,10 +90,11 @@ jobs:
             if (typeof evaluateTriadFinalistSafe !== 'function') {
               throw new Error('evaluateTriadFinalistSafe missing');
             }
-            const n = buildNewSignalTelegramMessage({ signalId: 'CHECK-1', pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, stopLossPrice: 99.1, targets: [{ level: 1, price: 102.1, expectedRoiPct: 10 }], score: 85, riskReward: '1:2.00 (Net)' });
-            const w = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'TP1', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 102.1, roiPct: 10 });
-            const l = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'SL', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 99.1, roiPct: -5 });
-            if (!n.html.includes('+10.0% Net ROI') || !w.html.includes('+10% NET ROI HIT') || !l.html.includes('SL HIT')) {
+            const n = buildNewSignalTelegramMessage({ signalId: 'CHECK-1', pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, stopLossPrice: 98.5, targets: [{ level: 1, price: 101.2, expectedRoiPct: 5.5 }], score: 85, riskReward: '0.69:1 Net (BE)' });
+            const w = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'TP1', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 101.2, roiPct: 5.5 });
+            const b = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'BE', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 100.14, roiPct: 0.2 });
+            const l = buildFollowUpTelegramMessage({ signalId: 'CHECK-1', eventType: 'SL', targetLevel: 1, pair: 'BTC/USDT', direction: 'LONG', entryPrice: 100, eventPrice: 98.5, roiPct: -8.0 });
+            if (!n.html.includes('+5.5% Net ROI') || !w.html.includes('+5.5% NET ROI HIT') || !b.html.includes('BE SL LOCKED') || !l.html.includes('SL HIT')) {
               throw new Error('Telegram formatter smoke check failed');
             }
             const kl = Array.from({ length: 30 }, (_, i) => ({ openTime: 1700000000000 + i * 900000, open: 100 + i * 0.1, high: 100.3 + i * 0.1, low: 99.8 + i * 0.1, close: 100.1 + i * 0.1, volume: 1000, takerBuyBaseVol: 200 }));
@@ -123,13 +124,15 @@ jobs:
               exit 1
             }
           fi
-          echo "Checking bot_worker.js TRIAD_V2, LIVE mode, BaseCap=90 & ADX bounds..."
+          echo "Checking bot_worker.js TRIAD_V2, LIVE mode, BaseCap=90 & F3/F8 calibrated bounds..."
           grep -qE '^const SHADOW_MODE = false;' bot_worker.js || { echo "::error::SHADOW_MODE must be false!"; exit 1; }
-          grep -qE '^const MIN_ADX_TREND = 18;' bot_worker.js || { echo "::error::MIN_ADX_TREND must be 18!"; exit 1; }
-          grep -qE '^const MAX_ADX_TREND = 30;' bot_worker.js || { echo "::error::MAX_ADX_TREND must be 30!"; exit 1; }
-          grep -qE '^const MAX_SHORT_EMA21_DIST_ATR = 1\.6;' bot_worker.js || { echo "::error::MAX_SHORT_EMA21_DIST_ATR must be 1.6!"; exit 1; }
-          grep -qE '^const MIN_ATR14_PCT_FOR_5X = 0\.30;' bot_worker.js || { echo "::error::MIN_ATR14_PCT_FOR_5X must be 0.30!"; exit 1; }
-          grep -qE '^const MAX_ATR14_PCT_FOR_5X = 1\.10;' bot_worker.js || { echo "::error::MAX_ATR14_PCT_FOR_5X must be 1.10!"; exit 1; }
+          grep -qE '^const TP1_NET_ROI_PCT = 5\.5;' bot_worker.js || { echo "::error::TP1_NET_ROI_PCT must be 5.5!"; exit 1; }
+          grep -qE '^const STOP_LOSS_NET_ROI_PCT = 8\.0;' bot_worker.js || { echo "::error::STOP_LOSS_NET_ROI_PCT must be 8.0!"; exit 1; }
+          grep -qE '^const BE_TRIGGER_NET_ROI_PCT = 3\.2;' bot_worker.js || { echo "::error::BE_TRIGGER_NET_ROI_PCT must be 3.2!"; exit 1; }
+          grep -qE '^const MAX_RSI_PULLBACK_LONG = 43\.0;' bot_worker.js || { echo "::error::MAX_RSI_PULLBACK_LONG must be 43.0!"; exit 1; }
+          grep -qE '^const MIN_RSI_PULLBACK_SHORT = 57\.0;' bot_worker.js || { echo "::error::MIN_RSI_PULLBACK_SHORT must be 57.0!"; exit 1; }
+          grep -qE '^const MIN_ATR14_PCT_FOR_5X = 0\.25;' bot_worker.js || { echo "::error::MIN_ATR14_PCT_FOR_5X must be 0.25!"; exit 1; }
+          grep -qE '^const MAX_ATR14_PCT_FOR_5X = 1\.30;' bot_worker.js || { echo "::error::MAX_ATR14_PCT_FOR_5X must be 1.30!"; exit 1; }
           grep -qE 'fapi\.binance\.com' bot_worker.js && grep -qE '/fapi/v1/exchangeInfo' bot_worker.js || { echo "::error::bot_worker.js must use Binance Futures /fapi/v1/exchangeInfo universe!"; exit 1; }
           grep -qE 'Math\.min\(90, rawScore\)' bot_worker.js || { echo "::error::Base score must be capped at 90!"; exit 1; }
           grep -qE 'evaluateTriadFinalistSafe' bot_worker.js || { echo "::error::bot_worker.js must use evaluateTriadFinalistSafe!"; exit 1; }
@@ -144,8 +147,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           APP_BASE_URL: ${{ vars.APP_BASE_URL || 'https://ais-pre-t4wutlf4fiil222nbdsljg-356353888271.asia-southeast1.run.app' }}
           MAX_ACTIVE_TRADES: '0'
-          MIN_ADX: '18'
-          MAX_ADX: '30'
+          MIN_ADX: '14'
+          MAX_ADX: '42'
           SCAN_TIMEFRAME: '15m'
           SCAN_BATCH_SIZE: '8'
           SCAN_BATCH_DELAY_MS: '250'

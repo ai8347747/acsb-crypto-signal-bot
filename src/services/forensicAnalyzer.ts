@@ -1182,7 +1182,7 @@ export async function generateDeepForensicReport(
     }।`;
   } else if (trade.outcomeBucket === 'win10') {
     rootCauseTag = 'CLEAN_TP_WIN_10PCT';
-    headlineBn = `কেন ${trade.pair} (${trade.direction}) সফলভাবে +10%+ TP হিট করলো?`;
+    headlineBn = `কেন ${trade.pair} (${trade.direction}) সফলভাবে +5.5%+ Net TP হিট করলো?`;
     explanationBn = `প্রাথমিক শক্তি: ${detectedDrivers.join(' • ')}। এন্ট্রির সময় মাস্টার স্কোর ছিল ${scoreDisplay} এবং ${
       votedRight.length
     }টি মূল ইন্ডিকেটর (${votedRight
@@ -1194,12 +1194,12 @@ export async function generateDeepForensicReport(
     entryVsRealityBn = `এন্ট্রি ছিল ${fmtPrice(trade.entryPrice)} এবং টার্গেট প্রাইস ${fmtPrice(
       trade.exitOrCurrentPrice
     )} স্পর্শ করে +${trade.roiPct.toFixed(2)}% ROI অর্জন করেছে${
-      trade.stoppedOut ? ' (TP1 হিটের পর বাকি রানার SL/BE-তে ক্লোজ হলেও নিয়ম অনুযায়ী এটি 10%+ WIN গণ্য হয়েছে)।' : '।'
+      trade.stoppedOut ? ' (TP1 হিটের পর বাকি রানার SL/BE-তে ক্লোজ হলেও নিয়ম অনুযায়ী এটি +5.5% Net WIN গণ্য হয়েছে)।' : '।'
     }`;
   } else if (trade.outcomeBucket === 'breakeven') {
     rootCauseTag = 'BREAKEVEN_SMALL_EXIT';
     headlineBn = `${trade.pair} (${trade.direction}) — Breakeven / ছোট মুভমেন্টে ক্লোজ`;
-    explanationBn = `ট্রেডটি এন্ট্রি থেকে খুব বেশি নেগেটিভ যায়নি, কিন্তু 10%+ TP হিটের মতো পর্যাপ্ত মোমেন্টাম তৈরি হয়নি (ফলাফল: +${trade.roiPct.toFixed(2)}% ROI)।`;
+    explanationBn = `ট্রেডটি এন্ট্রি থেকে খুব বেশি নেগেটিভ যায়নি, কিন্তু +5.5% Net TP হিটের মতো পর্যাপ্ত মোমেন্টাম তৈরি হয়নি (ফলাফল: +${trade.roiPct.toFixed(2)}% ROI)।`;
     entryVsRealityBn = `এন্ট্রি ছিল ${fmtPrice(trade.entryPrice)}, এক্সিট ${fmtPrice(
       trade.exitOrCurrentPrice
     )}। রিস্ক ম্যানেজমেন্টের কারণে বড় লস থেকে রক্ষা পাওয়া গেছে।`;

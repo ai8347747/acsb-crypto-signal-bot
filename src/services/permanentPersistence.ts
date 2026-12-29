@@ -290,7 +290,7 @@ export async function persistTradePortfolio(
     hit10PctRoi?: boolean;
     hit10PctAt?: string | null;
     slHitBefore10?: boolean;
-    summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET';
+    summaryBucket?: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET';
     targets?: Array<{
       level: number;
       label?: string;
@@ -307,25 +307,35 @@ export async function persistTradePortfolio(
   if (!trade || !trade.id || !trade.symbol) return false;
 
   const outcome = classifyTradeOutcome(trade);
+  const rawBucketUpper = String(trade.summaryBucket || '').toUpperCase();
+  const isBeLock = rawBucketUpper === 'BE_LOCK' || rawBucketUpper === 'BREAKEVEN';
   const hit10 = Boolean(
     trade.hit10PctRoi ||
-      trade.summaryBucket === 'ROI_10_PLUS' ||
+      rawBucketUpper === 'ROI_10_PLUS' ||
+      rawBucketUpper === 'ROI_5_PLUS' ||
       trade.lockedStatus === 'WIN_10_ROI' ||
       outcome.isTenPercentWin
   );
-  const slBefore10 = hit10
+  const slBefore10 = hit10 || isBeLock
     ? false
     : Boolean(
         trade.slHitBefore10 ||
-          trade.summaryBucket === 'LOSS' ||
-          trade.summaryBucket === 'SL_5_NET' ||
+          rawBucketUpper === 'LOSS' ||
+          rawBucketUpper === 'SL_5_NET' ||
+          rawBucketUpper === 'SL_8_NET' ||
           trade.stoppedOut ||
           trade.lockedStatus === 'LOSS_SL'
       );
-  const summaryBucket: 'PENDING' | 'ROI_10_PLUS' | 'LOSS' | 'SL_5_NET' = hit10
-    ? 'ROI_10_PLUS'
+  const summaryBucket: 'PENDING' | 'ROI_10_PLUS' | 'ROI_5_PLUS' | 'BE_LOCK' | 'LOSS' | 'SL_5_NET' | 'SL_8_NET' = hit10
+    ? rawBucketUpper === 'ROI_5_PLUS'
+      ? 'ROI_5_PLUS'
+      : 'ROI_10_PLUS'
+    : isBeLock
+    ? 'BE_LOCK'
     : slBefore10
-    ? trade.summaryBucket === 'SL_5_NET'
+    ? rawBucketUpper === 'SL_8_NET'
+      ? 'SL_8_NET'
+      : rawBucketUpper === 'SL_5_NET'
       ? 'SL_5_NET'
       : 'LOSS'
     : 'PENDING';

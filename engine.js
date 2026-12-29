@@ -37,6 +37,24 @@ const PYTHON_TIMEOUT_MS = 30_000;
 const BINANCE_SPOT_HOSTS = ['https://data-api.binance.vision', 'https://api.binance.com'];
 const BINANCE_FAPI = 'https://fapi.binance.com';
 const BYBIT_REST = 'https://api.bybit.com';
+const OKX_REST = 'https://www.okx.com';
+const GATE_REST = 'https://api.gateio.ws';
+const okxCtValCache = new Map();
+
+async function getOkxSwapCtVal(baseAsset) {
+  const base = String(baseAsset || '').toUpperCase();
+  if (okxCtValCache.has(base)) return okxCtValCache.get(base);
+  const res = await fetchJsonSafe(`${OKX_REST}/api/v5/public/instruments?instType=SWAP`);
+  for (const row of Array.isArray(res?.data) ? res.data : []) {
+    const id = String(row?.instId || '');
+    if (id.endsWith('-USDT-SWAP')) {
+      const asset = id.replace(/-USDT-SWAP$/, '').toUpperCase();
+      const ct = parseFloat(row?.ctVal);
+      if (asset && Number.isFinite(ct) && ct > 0) okxCtValCache.set(asset, ct);
+    }
+  }
+  return okxCtValCache.get(base) || (base === 'BTC' ? 0.01 : base === 'ETH' ? 0.1 : 1);
+}
 
 async function fetchJsonSafe(url, options = {}, timeoutMs = 7000, logLabel = null) {
   const ctrl = new AbortController();
@@ -63,6 +81,7 @@ async function fetchJsonSafe(url, options = {}, timeoutMs = 7000, logLabel = nul
 
 export async function fetchMultiTfKlines(symbol, interval = '15m', limit = 250) {
   const cleanSym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const base = cleanSym.replace(/USDT$/, '');
   for (const host of BINANCE_SPOT_HOSTS) {
     const rows = await fetchJsonSafe(
       `${host}/api/v3/klines?symbol=${encodeURIComponent(cleanSym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`
@@ -80,7 +99,7 @@ export async function fetchMultiTfKlines(symbol, interval = '15m', limit = 250) 
     }
   }
 
-  // Fallback to Bybit linear klines if Binance mirror unreachable or HTTP 451
+  // Fallback: Bybit linear klines
   const tfMap = { '1m': '1', '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
   const bybitInt = tfMap[interval] || '15';
   const bybitJson = await fetchJsonSafe(
@@ -98,11 +117,46 @@ export async function fetchMultiTfKlines(symbol, interval = '15m', limit = 250) 
       takerBuyBaseVol: null
     }));
   }
+
+  // Fallback: OKX SWAP klines
+  const okxMap = { '1m': '1m', '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
+  const okxJson = await fetchJsonSafe(
+    `${OKX_REST}/api/v5/market/candles?instId=${encodeURIComponent(base + '-USDT-SWAP')}&bar=${encodeURIComponent(okxMap[interval] || '15m')}&limit=${Math.min(limit, 300)}`
+  );
+  if (Array.isArray(okxJson?.data) && okxJson.data.length > 0) {
+    return [...okxJson.data].reverse().map((k) => ({
+      openTime: Number(k[0]),
+      open: parseFloat(k[1]),
+      high: parseFloat(k[2]),
+      low: parseFloat(k[3]),
+      close: parseFloat(k[4]),
+      volume: parseFloat(k[6] || k[5]),
+      takerBuyBaseVol: null
+    }));
+  }
+
+  // Fallback: Gate.io Futures klines
+  const gateJson = await fetchJsonSafe(
+    `${GATE_REST}/api/v4/futures/usdt/candlesticks?contract=${encodeURIComponent(base + '_USDT')}&interval=${encodeURIComponent(interval)}&limit=${Math.min(limit, 300)}`
+  );
+  if (Array.isArray(gateJson) && gateJson.length > 0) {
+    return gateJson.map((k) => ({
+      openTime: Number(k.t) * 1000,
+      open: parseFloat(k.o),
+      high: parseFloat(k.h),
+      low: parseFloat(k.l),
+      close: parseFloat(k.c),
+      volume: parseFloat(k.v || '0'),
+      takerBuyBaseVol: null
+    }));
+  }
+
   return [];
 }
 
 export async function fetchLiveExchangeContext(symbol) {
   const sym = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const base = sym.replace(/USDT$/, '');
 
   const [
     spotTicker,
@@ -115,14 +169,48 @@ export async function fetchLiveExchangeContext(symbol) {
     fetchJsonSafe(`${BINANCE_SPOT_HOSTS[0]}/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`),
     fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/ticker/price?symbol=${encodeURIComponent(sym)}`).then(async (r) => {
       if (r?.price) return r;
+      const okx = await fetchJsonSafe(`${OKX_REST}/api/v5/market/ticker?instId=${encodeURIComponent(base + '-USDT-SWAP')}`);
+      const okxP = okx?.data?.[0]?.last;
+      if (okxP) return { price: okxP };
       const bybit = await fetchJsonSafe(`${BYBIT_REST}/v5/market/tickers?category=linear&symbol=${encodeURIComponent(sym)}`);
       const p = bybit?.result?.list?.[0]?.lastPrice;
       return p ? { price: p } : null;
     }),
-    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`),
-    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=500`),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/depth?symbol=${encodeURIComponent(sym)}&limit=20`).then(async (r) => {
+      if (r?.bids && r?.asks) return r;
+      const okxOb = await fetchJsonSafe(`${OKX_REST}/api/v5/market/books?instId=${encodeURIComponent(base + '-USDT-SWAP')}&sz=20`);
+      const d = okxOb?.data?.[0];
+      if (d?.bids?.length && d?.asks?.length) {
+        const ctVal = await getOkxSwapCtVal(base);
+        return {
+          bids: d.bids.map((row) => [row[0], String(parseFloat(row[1]) * ctVal)]),
+          asks: d.asks.map((row) => [row[0], String(parseFloat(row[1]) * ctVal)])
+        };
+      }
+      return null;
+    }),
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/aggTrades?symbol=${encodeURIComponent(sym)}&limit=500`).then(async (r) => {
+      if (Array.isArray(r) && r.length > 0) return r;
+      const spotAgg = await fetchJsonSafe(`${BINANCE_SPOT_HOSTS[0]}/api/v3/aggTrades?symbol=${encodeURIComponent(sym)}&limit=500`);
+      if (Array.isArray(spotAgg) && spotAgg.length > 0) return spotAgg;
+      const okxT = await fetchJsonSafe(`${OKX_REST}/api/v5/market/trades?instId=${encodeURIComponent(base + '-USDT-SWAP')}&limit=200`);
+      if (Array.isArray(okxT?.data) && okxT.data.length > 0) {
+        const ctVal = await getOkxSwapCtVal(base);
+        return okxT.data.map((t) => ({
+          p: t.px,
+          q: String(parseFloat(t.sz || '0') * ctVal),
+          T: Number(t.ts || 0),
+          m: String(t.side || '').toLowerCase() === 'sell'
+        }));
+      }
+      return [];
+    }),
     fetchJsonSafe(`${BINANCE_FAPI}/futures/data/openInterestHist?symbol=${encodeURIComponent(sym)}&period=15m&limit=30`),
-    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/fundingRate?symbol=${encodeURIComponent(sym)}&limit=30`)
+    fetchJsonSafe(`${BINANCE_FAPI}/fapi/v1/fundingRate?symbol=${encodeURIComponent(sym)}&limit=30`).then(async (r) => {
+      if (Array.isArray(r) && r.length > 0) return r;
+      const okxF = await fetchJsonSafe(`${OKX_REST}/api/v5/public/funding-rate-history?instId=${encodeURIComponent(base + '-USDT-SWAP')}&limit=30`);
+      return Array.isArray(okxF?.data) ? okxF.data : [];
+    })
   ]);
 
   const spotPrice = spotTicker?.price ? parseFloat(spotTicker.price) : null;

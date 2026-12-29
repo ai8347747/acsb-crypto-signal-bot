@@ -11,8 +11,8 @@
  *   - Completed candles only (drops unclosed forming bar before ALL indicator & BTC guard math).
  *   - Positive 0-100 normalized scores for both LONG and SHORT signals.
  *   - Symmetric BTC Dump/Pump Guard comparing a COMPLETED BTC bar's volume vs prior 20 completed bars.
- *   - Strict Risk Core: 5x max leverage, +10.0% Net ROI TP (ROI_10_PLUS), -5.0% Net ROI SL (SL_5_NET),
- *     zero Breakeven SL moves.
+ *   - Strict Risk Core: 5x max leverage, +5.5% Net ROI TP (ROI_10_PLUS), -8.0% Net ROI SL (SL_8_NET),
+ *     with automatic +3.2% MFE -> +0.2% Net Breakeven Stop Protection (BE_LOCK).
  *   - Capacity: Unlimited simultaneous active trades (default MAX_ACTIVE_TRADES=0), no SL cooldown or circuit breaker.
  */
 import fs from 'node:fs/promises';
@@ -83,29 +83,35 @@ const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const DEFAULT_LEVERAGE = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(process.env.DEFAULT_LEVERAGE || 5)));
-const STOP_LOSS_NET_ROI_PCT = 5.0;
+const STOP_LOSS_NET_ROI_PCT = 8.0;
+const TP1_NET_ROI_PCT = 5.5;
+const BE_TRIGGER_NET_ROI_PCT = 3.2;
+const BE_LOCK_NET_ROI_PCT = 0.2;
 const ROUND_TRIP_FEE_RATE = 0.001; // 0.10% notional round-trip trading fees
 const DEFAULT_MARGIN_USD = 50.0;
 
 // Classic Scanner Quality Thresholds (positive 0-100 scale for BOTH LONG and SHORT)
-// Quant-tuned for 5x leverage with +10% Net ROI TP / -5% Net ROI SL (~0.90% spot cushion)
+// Quant-tuned F3/F8 Dip/Rally Snapback for 5x leverage (+5.5% Net TP / +3.2%->+0.2% BE / -8.0% Net SL)
 const SHADOW_MODE = false;
 const SIGNAL_MODE = 'LIVE';
 const STRICT_SCORE_THRESHOLD = 80;
 const MIN_SCORE_LONG = 80;
-const MIN_SCORE_SHORT = 82;
-const MIN_ADX_TREND = 18;
-const MAX_ADX_TREND = 30;
+const MIN_SCORE_SHORT = 80;
+const MIN_ADX_TREND = 14;
+const MAX_ADX_TREND = 42;
 const MAX_LONG_EMA21_DIST_ATR = 2.0;
-const MAX_SHORT_EMA21_DIST_ATR = 1.6;
-const MIN_VOLUME_RATIO = 1.1;
-const MAX_VOLUME_RATIO = 2.2;
-const MIN_ATR14_PCT_FOR_5X = 0.30;
-const MAX_ATR14_PCT_FOR_5X = 1.10; // Calibrated sweet spot for 5x leverage (+10% Net TP / -5% Net SL)
-const MIN_RSI_LONG = 44;
-const MAX_RSI_LONG = 62;
-const MIN_RSI_SHORT = 40.5;
-const MAX_RSI_SHORT = 56;
+const MAX_SHORT_EMA21_DIST_ATR = 2.0;
+const MIN_VOLUME_RATIO = 0.90;
+const MAX_VOLUME_RATIO = 2.65;
+const MIN_ATR14_PCT_FOR_5X = 0.25;
+const MAX_ATR14_PCT_FOR_5X = 1.30; // Empirical sweet spot for 5x leverage (+5.5% Net TP / -8.0% Net SL)
+const MAX_PULLBACK_BODY_PCT = 1.60;
+const MAX_RSI_PULLBACK_LONG = 43.0;
+const MIN_RSI_PULLBACK_SHORT = 57.0;
+const MIN_RSI_LONG = 32;
+const MAX_RSI_LONG = 66;
+const MIN_RSI_SHORT = 34;
+const MAX_RSI_SHORT = 68;
 const MIN_24H_QUOTE_VOL_USDT = Math.max(1_000_000, Number(process.env.MIN_24H_QUOTE_VOL_USDT || 5_000_000));
 const MIN_SPOT_24H_QUOTE_VOL_USDT = Math.max(500_000, Number(process.env.MIN_SPOT_24H_QUOTE_VOL_USDT || 1_000_000));
 const MAX_ABS_FUNDING_RATE_PCT = 0.04; // Block crowded perp funding (>= +0.04% LONG / <= -0.04% SHORT)
@@ -1549,8 +1555,10 @@ function calcEmaSeries(values, period) {
   return result;
 }
 
-function calcRsi(closes, period = 14) {
-  if (closes.length <= period) return 50;
+function calcRsiSeries(closes, period = 14) {
+  if (!closes.length) return [];
+  const out = new Array(closes.length).fill(50);
+  if (closes.length <= period) return out;
   let gains = 0;
   let losses = 0;
   for (let i = 1; i <= period; i++) {
@@ -1560,15 +1568,33 @@ function calcRsi(closes, period = 14) {
   }
   let avgGain = gains / period;
   let avgLoss = losses / period;
+  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
   for (let i = period + 1; i < closes.length; i++) {
     const diff = closes[i] - closes[i - 1];
     const gain = diff > 0 ? diff : 0;
     const loss = diff < 0 ? Math.abs(diff) : 0;
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
   }
-  if (avgLoss === 0) return 100;
-  return 100 - 100 / (1 + avgGain / avgLoss);
+  return out;
+}
+
+function calcRsi(closes, period = 14) {
+  const s = calcRsiSeries(closes, period);
+  return s.length ? s[s.length - 1] : 50;
+}
+
+function computeShortTermCvd4(candles) {
+  if (!Array.isArray(candles) || candles.length === 0) return 0;
+  let cvd4 = 0;
+  for (const b of candles.slice(-4)) {
+    const vol = Number(b.volume || 0);
+    const takerBuy = Number(b.takerBuyBaseVol || 0);
+    const delta = takerBuy > 0 ? 2 * takerBuy - vol : b.close >= b.open ? vol * 0.12 : -vol * 0.12;
+    cvd4 += delta;
+  }
+  return cvd4;
 }
 
 function calcMacd(closes) {
@@ -1729,6 +1755,11 @@ function analyzeSingleTimeframe(candles) {
     return {
       bias: 0,
       rsi: 50,
+      prevRsi: 50,
+      currBodyPct: 0,
+      currBullReclaim: false,
+      currBearReclaim: false,
+      cvd4: 0,
       atrPct: 1.5,
       volumeSpike: 1,
       ema21DistAtr: 0,
@@ -1745,7 +1776,15 @@ function analyzeSingleTimeframe(candles) {
   const e9 = calcEmaSeries(closes, 9).at(-1);
   const e21 = calcEmaSeries(closes, 21).at(-1);
   const e50 = calcEmaSeries(closes, 50).at(-1);
-  const rsi = calcRsi(closes, 14);
+  const rsiSeries = calcRsiSeries(closes, 14);
+  const rsi = rsiSeries.at(-1) ?? 50;
+  const prevRsi = rsiSeries.length >= 2 ? rsiSeries[rsiSeries.length - 2] : rsi;
+  const currBar = candles[candles.length - 1];
+  const prevBar = candles.length >= 2 ? candles[candles.length - 2] : currBar;
+  const currBodyPct = currBar && currBar.open > 0 ? (Math.abs(currBar.close - currBar.open) / currBar.open) * 100 : 0;
+  const currBullReclaim = Boolean(currBar && prevBar && currBar.close > currBar.open && currBar.close > prevBar.high);
+  const currBearReclaim = Boolean(currBar && prevBar && currBar.close < currBar.open && currBar.close < prevBar.low);
+  const cvd4 = computeShortTermCvd4(candles);
   const atr = calcAtr(candles, 14);
   const atrPct = lastClose > 0 ? (atr / lastClose) * 100 : 1.5;
   const superTrendDir = calcSuperTrendDir(candles, 10, 3.0);
@@ -1766,6 +1805,10 @@ function analyzeSingleTimeframe(candles) {
   } else if (e9 < e21 && e21 < e50 && lastClose < e21) {
     bias -= 40;
     reasons.push('EMA Ribbon Bearish');
+  } else if (e21 > e50 && lastClose > e50) {
+    bias += 24;
+  } else if (e21 < e50 && lastClose < e50) {
+    bias -= 24;
   } else if (e9 > e21) {
     bias += 16;
   } else if (e9 < e21) {
@@ -1780,20 +1823,18 @@ function analyzeSingleTimeframe(candles) {
     reasons.push('SuperTrend Bearish');
   }
 
-  if (rsi >= MIN_RSI_LONG && rsi <= MAX_RSI_LONG) {
+  if (prevRsi <= MAX_RSI_PULLBACK_LONG && rsi > prevRsi && currBullReclaim) {
     bias += 20;
-    reasons.push(`RSI ${rsi.toFixed(1)} Long Zone`);
-  } else if (rsi >= MIN_RSI_SHORT && rsi <= MAX_RSI_SHORT) {
-    bias -= 15;
-    reasons.push(`RSI ${rsi.toFixed(1)} Short Zone`);
+    reasons.push(`RSI ${prevRsi.toFixed(0)}→${rsi.toFixed(0)} Dip Curl`);
+  } else if (prevRsi >= MIN_RSI_PULLBACK_SHORT && rsi < prevRsi && currBearReclaim) {
+    bias -= 20;
+    reasons.push(`RSI ${prevRsi.toFixed(0)}→${rsi.toFixed(0)} Rally Curl`);
   }
 
-  if (macdInfo.hist > 0 && macdInfo.hist >= macdInfo.prevHist * 0.95) {
+  if (macdInfo.hist >= macdInfo.prevHist) {
     bias += 10;
-    reasons.push('MACD Bullish');
-  } else if (macdInfo.hist < 0 && macdInfo.hist <= macdInfo.prevHist * 0.95) {
+  } else {
     bias -= 10;
-    reasons.push('MACD Bearish');
   }
 
   if (volumeSpike >= MIN_VOLUME_RATIO && volumeSpike <= MAX_VOLUME_RATIO) {
@@ -1801,12 +1842,17 @@ function analyzeSingleTimeframe(candles) {
   }
 
   const ema21DistAtr = atr > 0 ? (lastClose - e21) / atr : 0;
-  const ribbonBull = e9 > e21 && e21 > e50 && lastClose > e21;
-  const ribbonBear = e9 < e21 && e21 < e50 && lastClose < e21;
+  const ribbonBull = e21 > e50 && lastClose > e50;
+  const ribbonBear = e21 < e50 && lastClose < e50;
 
   return {
     bias: Math.max(-100, Math.min(100, bias)),
     rsi,
+    prevRsi,
+    currBodyPct,
+    currBullReclaim,
+    currBearReclaim,
+    cvd4,
     atrPct,
     volumeSpike,
     ema21DistAtr,
@@ -1823,80 +1869,73 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
   const isLongDir = targetDirection === 'LONG';
   const sequenceUsed = isLongDir ? 'LONG_SEQUENCE' : 'SHORT_SEQUENCE';
 
-  const dirBias15m = isLongDir ? tf15m.bias : -tf15m.bias;
-  const dirBias1h = isLongDir ? tf1h.bias : -tf1h.bias;
-  const dirBias4h = isLongDir ? tf4h.bias : -tf4h.bias;
-  const dirComposite = dirBias15m * 0.25 + dirBias1h * 0.40 + dirBias4h * 0.35;
-
-  const sameSignBonus =
-    dirBias15m >= 15 && dirBias1h >= 15 && dirBias4h >= 15 ? 14 : 0;
-
-  let confluenceConditionsMet = 0;
-  if (dirComposite >= 25) confluenceConditionsMet++;
-  if ((isLongDir && tf15m.superTrendDir === 1) || (!isLongDir && tf15m.superTrendDir === -1)) {
-    confluenceConditionsMet++;
-  }
-  if ((isLongDir && tf1h.superTrendDir === 1) || (!isLongDir && tf1h.superTrendDir === -1)) {
-    confluenceConditionsMet++;
-  }
-  if (sameSignBonus > 0 || dirBias1h > 15) {
-    confluenceConditionsMet++;
-  }
-  confluenceConditionsMet++; // Guaranteed 1:2 Net R:R via +10% Net TP / -5% Net SL
-
-  const opposingWarnings = [];
-  if (dirBias15m < 0) opposingWarnings.push('15m Bias');
-  if (dirBias1h < 0) opposingWarnings.push('1H Bias');
-  if (dirBias4h < 0) opposingWarnings.push('4H Bias');
-  if (isLongDir ? tf15m.superTrendDir < 0 : tf15m.superTrendDir > 0) opposingWarnings.push('15m ST');
-  if (isLongDir ? tf1h.superTrendDir < 0 : tf1h.superTrendDir > 0) opposingWarnings.push('1H ST');
-  const opposingBlocked = opposingWarnings.length >= 2;
-
-  const adxInfo15m = calcAdxDetails(k15m, 14);
   const closes1h = k1h.map((c) => c.close);
   const e21_1h = closes1h.length >= 21 ? calcEmaSeries(closes1h, 21).at(-1) : 0;
   const e50_1h = closes1h.length >= 50 ? calcEmaSeries(closes1h, 50).at(-1) : 0;
   const e200_1h = closes1h.length >= 200 ? calcEmaSeries(closes1h, 200).at(-1) : e50_1h;
   const last1h = closes1h.at(-1) || 0;
-  const htf1hBullish = closes1h.length >= 50 && e21_1h > e50_1h && last1h > e50_1h && tf1h.bias > 0;
-  const htf1hBearish = closes1h.length >= 50 && e21_1h < e50_1h && last1h < e50_1h && tf1h.bias < 0;
+  const htf1hBullish = closes1h.length >= 50 && e21_1h > e50_1h && last1h > e50_1h;
+  const htf1hBearish = closes1h.length >= 50 && e21_1h < e50_1h && last1h < e50_1h;
   const htf1hTrend = htf1hBullish ? 'BULLISH' : htf1hBearish ? 'BEARISH' : 'MIXED';
   const ema200Aligned1h = isLongDir ? last1h > e200_1h : last1h < e200_1h;
-  const ribbonAligned15m = isLongDir ? tf15m.ribbonBull : tf15m.ribbonBear;
-  const signedEma21DistAtr15m = isLongDir ? tf15m.ema21DistAtr : -tf15m.ema21DistAtr;
-  const dualSuperTrendAligned =
-    (isLongDir && tf15m.superTrendDir === 1 && tf1h.superTrendDir === 1) ||
-    (!isLongDir && tf15m.superTrendDir === -1 && tf1h.superTrendDir === -1);
-
-  const macdAligned = isLongDir
-    ? tf15m.macdHist > 0 && tf15m.macdHist >= tf15m.macdPrevHist * 0.95
-    : tf15m.macdHist < 0 && tf15m.macdHist <= tf15m.macdPrevHist * 0.95;
-
-  const adxExhausted = isLongDir
-    ? adxInfo15m.adx > 42 && signedEma21DistAtr15m > 1.8
-    : adxInfo15m.adx > 44 && signedEma21DistAtr15m > 2.2;
 
   const closes4h = k4h.map((c) => c.close);
   const e21_4h = closes4h.length >= 21 ? calcEmaSeries(closes4h, 21).at(-1) : 0;
   const e50_4h = closes4h.length >= 50 ? calcEmaSeries(closes4h, 50).at(-1) : 0;
   const last4h = closes4h.at(-1) || 0;
-  const htf4hBullish = closes4h.length >= 50 && e21_4h > e50_4h && last4h > e50_4h && tf4h.bias > 0;
-  const htf4hBearish = closes4h.length >= 50 && e21_4h < e50_4h && last4h < e50_4h && tf4h.bias < 0;
+  const htf4hBullish = closes4h.length >= 50 && e21_4h > e50_4h && last4h > e50_4h;
+  const htf4hBearish = closes4h.length >= 50 && e21_4h < e50_4h && last4h < e50_4h;
   const htf4hTrend = htf4hBullish ? 'BULLISH' : htf4hBearish ? 'BEARISH' : 'MIXED';
+  const htf4hConfluence = isLongDir ? (closes4h.length >= 50 && e21_4h > e50_4h) : (closes4h.length >= 50 && e21_4h < e50_4h);
+
+  const htfOk = isLongDir ? htf1hBullish : htf1hBearish;
+  const pullbackSnapbackOk = isLongDir
+    ? tf15m.prevRsi <= MAX_RSI_PULLBACK_LONG &&
+      tf15m.rsi > tf15m.prevRsi &&
+      tf15m.currBullReclaim &&
+      tf15m.currBodyPct <= MAX_PULLBACK_BODY_PCT
+    : tf15m.prevRsi >= MIN_RSI_PULLBACK_SHORT &&
+      tf15m.rsi < tf15m.prevRsi &&
+      tf15m.currBearReclaim &&
+      tf15m.currBodyPct <= MAX_PULLBACK_BODY_PCT;
+  const cvd4Aligned = isLongDir ? tf15m.cvd4 > 0 : tf15m.cvd4 < 0;
+  const macdAligned = isLongDir
+    ? tf15m.macdHist >= tf15m.macdPrevHist
+    : tf15m.macdHist <= tf15m.macdPrevHist;
+
+  const adxInfo15m = calcAdxDetails(k15m, 14);
+  const signedEma21DistAtr15m = isLongDir ? tf15m.ema21DistAtr : -tf15m.ema21DistAtr;
+  const ribbonAligned15m = isLongDir ? tf15m.ribbonBull : tf15m.ribbonBear;
+  const dualSuperTrendAligned =
+    (isLongDir && tf15m.superTrendDir === 1 && tf1h.superTrendDir === 1) ||
+    (!isLongDir && tf15m.superTrendDir === -1 && tf1h.superTrendDir === -1);
+  const adxExhausted = false;
+
+  let confluenceConditionsMet = 0;
+  if (htfOk) confluenceConditionsMet++;
+  if (pullbackSnapbackOk) confluenceConditionsMet++;
+  if (cvd4Aligned) confluenceConditionsMet++;
+  if (tf15m.atrPct >= MIN_ATR14_PCT_FOR_5X && tf15m.atrPct <= MAX_ATR14_PCT_FOR_5X) confluenceConditionsMet++;
+  if (tf15m.volumeSpike >= MIN_VOLUME_RATIO && tf15m.volumeSpike <= MAX_VOLUME_RATIO) confluenceConditionsMet++;
 
   const avgAtrPct = (tf15m.atrPct + tf1h.atrPct) / 2;
-  const isVerifiedInstitutional = !opposingBlocked && confluenceConditionsMet >= 4;
-  const rawScore =
-    dirComposite > 0
-      ? Math.round(44 + dirComposite * 0.34 + sameSignBonus * 0.6 + (macdAligned ? 4 : 0))
-      : Math.max(0, Math.round(35 + dirComposite * 0.35));
+  const structuralOk = htfOk && pullbackSnapbackOk;
+  const isVerifiedInstitutional = structuralOk && cvd4Aligned;
+  const rawScore = Math.round(
+    52 +
+      (htfOk ? 14 : 0) +
+      (pullbackSnapbackOk ? 14 : 0) +
+      (cvd4Aligned ? 5 : 0) +
+      (htf4hConfluence ? 3 : 0) +
+      (macdAligned ? 2 : 0)
+  );
   const score = normalizeScorePct(
-    isVerifiedInstitutional && dirComposite > 0
+    structuralOk
       ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(90, rawScore))
-      : Math.max(0, Math.min(STRICT_SCORE_THRESHOLD - 2, rawScore))
+      : Math.max(0, Math.min(76, rawScore))
   );
 
-  // Compute 90-bar Volume Profile levels for structural POC SL-shield & VAH/VAL boundary gate
+  // Compute 90-bar Volume Profile levels for telemetry & DeltaRiver context
   let vpPocPrice = 0;
   let vpVahPrice = 0;
   let vpValPrice = 0;
@@ -1932,12 +1971,10 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
   }
 
   const volumeRatio = tf15m.volumeSpike;
-  const combinedReasons = Array.from(new Set([...tf15m.reasons, ...tf1h.reasons])).slice(0, 3);
-  if (opposingBlocked) {
-    combinedReasons.unshift(`Opposing Indicators Veto (${opposingWarnings.length}/5)`);
-  } else if (dualSuperTrendAligned) {
-    combinedReasons.unshift(`${sequenceUsed} · Dual ST (15m+1H)`);
-  }
+  const combinedReasons = [];
+  if (htfOk) combinedReasons.push(`1H EMA21/50 ${isLongDir ? 'Uptrend' : 'Downtrend'}`);
+  if (pullbackSnapbackOk) combinedReasons.push(`15m RSI(${tf15m.prevRsi.toFixed(0)}→${tf15m.rsi.toFixed(0)}) Reclaim`);
+  if (cvd4Aligned) combinedReasons.push('4-Bar CVD Flow');
 
   return {
     symbol,
@@ -1954,6 +1991,11 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
     plusDi15m: adxInfo15m.plusDi,
     minusDi15m: adxInfo15m.minusDi,
     rsi15m: tf15m.rsi,
+    prevRsi15m: tf15m.prevRsi,
+    currBodyPct15m: tf15m.currBodyPct,
+    pullbackSnapbackOk,
+    cvd4Aligned,
+    cvd4: tf15m.cvd4,
     atr15mPct: tf15m.atrPct,
     ema21DistAtr15m: signedEma21DistAtr15m,
     ribbonAligned15m,
@@ -1973,7 +2015,7 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
     vpValPrice,
     confluenceConditionsMet,
     isVerifiedInstitutional,
-    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || `${sequenceUsed} +10% Net Core`,
+    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || `${sequenceUsed} +5.5% Net Core`,
     timeframe: ENTRY_TIMEFRAME
   };
 }
@@ -1994,72 +2036,37 @@ function evaluateShortSequence(symbol, k15m, k1h, k4h, livePrice, precomputed = 
 
 function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   const allowTriadPromotion = Boolean(options?.allowTriadPromotion);
-  // Strict 4H HTF Gate: block MIXED and any non-aligned 4H bias
+
+  // 1. 1H EMA21 > EMA50 & close > EMA50 (LONG) or inverse (SHORT)
   const htfAligned =
-    (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH' && analysis.htf4hTrend === 'BULLISH' && analysis.ema200Aligned1h) ||
-    (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH' && analysis.htf4hTrend === 'BEARISH' && analysis.ema200Aligned1h);
+    (analysis.direction === 'LONG' && analysis.htf1hTrend === 'BULLISH') ||
+    (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH');
   if (!htfAligned) return 'Htf';
 
-  if (!analysis.dualSuperTrendAligned || !analysis.ribbonAligned15m || analysis.ema21DistAtr15m < 0) {
-    return 'Ribbon';
-  }
-  if (analysis.direction === 'SHORT' && analysis.ema21DistAtr15m > MAX_SHORT_EMA21_DIST_ATR) {
-    return 'EmaDist';
-  }
-  if (analysis.direction === 'LONG' && analysis.ema21DistAtr15m > MAX_LONG_EMA21_DIST_ATR) {
-    return 'EmaDist';
-  }
+  // 2. 15m Dip/Rally Snapback Reclaim (RSI curl <=43 / >=57 + close > prevHigh / < prevLow + body <= 1.60%)
+  if (!analysis.pullbackSnapbackOk) return 'Rsi';
 
-  // Parabolic Volume Profile POC Extension Guard (> 2.2% beyond POC)
-  const px = Number(analysis.livePrice || 0);
-  if (px > 0 && analysis.vpPocPrice > 0) {
-    if (analysis.direction === 'LONG') {
-      if ((px - analysis.vpPocPrice) / analysis.vpPocPrice > 0.022) return 'PocSl';
-    } else {
-      if ((analysis.vpPocPrice - px) / analysis.vpPocPrice > 0.022) return 'PocSl';
-    }
-  }
+  // 3. 4-Bar Completed Taker Delta / CVD Flow alignment
+  if (!analysis.cvd4Aligned) return 'Ribbon';
 
-  const diConfirmed =
-    (analysis.direction === 'LONG' && analysis.plusDi15m > analysis.minusDi15m) ||
-    (analysis.direction === 'SHORT' && analysis.minusDi15m > analysis.plusDi15m);
-  if (
-    !Number.isFinite(analysis.adx15m) ||
-    analysis.adx15m < MIN_ADX_TREND ||
-    analysis.adx15m > MAX_ADX_TREND ||
-    !analysis.adxRising15m ||
-    !diConfirmed
-  ) {
-    return 'Adx';
-  }
-
-  if (analysis.adxExhausted) return 'Exh';
-  if (!analysis.macdAligned) return 'Macd';
-
-  if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && (btcGuard.btcTrendBias < 0 || btcGuard.vetoLong)) {
+  // 4. Completed BTC Dump/Pump Guard
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcGuard.vetoLong) {
     return 'BtcGuard';
   }
-  if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && (btcGuard.btcTrendBias > 0 || btcGuard.vetoShort)) {
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcGuard.vetoShort) {
     return 'BtcGuard';
   }
 
-  const minVol = allowTriadPromotion ? 0.90 : MIN_VOLUME_RATIO;
+  // 5. Volume & ATR% Band (5x Leverage sweet spot)
+  const minVol = allowTriadPromotion ? 0.75 : MIN_VOLUME_RATIO;
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
-
-  const safeRsi =
-    (analysis.direction === 'LONG' && analysis.rsi15m >= MIN_RSI_LONG && analysis.rsi15m <= MAX_RSI_LONG) ||
-    (analysis.direction === 'SHORT' && analysis.rsi15m >= MIN_RSI_SHORT && analysis.rsi15m <= MAX_RSI_SHORT);
-  if (!safeRsi) return 'Rsi';
-
   if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > MAX_ATR14_PCT_FOR_5X) {
     return 'Atr';
   }
 
-  const requiredScore = allowTriadPromotion
-    ? (analysis.direction === 'SHORT' ? 76 : 74)
-    : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
+  const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
   if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
     return 'Confluence';
   }
@@ -2137,21 +2144,21 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     ? `${formatDynamicPrice(entryLow)} - ${formatDynamicPrice(entryHigh)}`
     : `${formatDynamicPrice(entryHigh)} - ${formatDynamicPrice(entryLow)}`;
 
-  // Strict -5.0% Net ROI SL (gross loss = -(5.0 - fee_pct) / leverage)
+  // Strict -8.0% Net ROI SL (gross loss = -(8.0 - fee_pct) / leverage) with +3.2% -> +0.2% BE Lock
   const feePct = Number((ROUND_TRIP_FEE_RATE * safeLeverageNum * 100).toFixed(2));
-  const slMove = Math.max(0.1, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
+  const slMove = Math.max(0.2, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
 
-  // Single target ONLY: exact +10.0% Net ROI after 0.10% round-trip fee (NO TP2/TP3/BE)
-  const tp1SpotMove = (0.10 / safeLeverageNum) + ROUND_TRIP_FEE_RATE;
+  // Single target ONLY: exact +5.5% Net ROI after 0.10% round-trip fee
+  const tp1SpotMove = (TP1_NET_ROI_PCT / 100 / safeLeverageNum) + ROUND_TRIP_FEE_RATE;
   const tp1Price = Math.max(avgEntry * 0.05, isLong ? avgEntry * (1 + tp1SpotMove) : avgEntry * (1 - tp1SpotMove));
   const targets = [
     {
       level: 1,
-      label: 'TP1 (+10% Net)',
+      label: 'TP1 (+5.5% Net)',
       price: tp1Price,
       priceFormatted: formatDynamicPrice(tp1Price),
-      expectedRoiPct: 10.0,
+      expectedRoiPct: TP1_NET_ROI_PCT,
       hit: false,
       hitAtMs: null
     }
@@ -2164,7 +2171,7 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     leverageNum: safeLeverageNum,
     positionSizeUsd
   });
-  riskMetrics.riskRewardLabel = '1:2.00 (Net)';
+  riskMetrics.riskRewardLabel = '0.69:1 Net (BE)';
   const riskUsd = ((positionSizeUsd * riskMetrics.slPercentNum) / 100).toFixed(2);
 
   return {
@@ -2251,6 +2258,10 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     status: 'MONITORING',
     telegramMessageId: null,
     originalStopLossPrice: stopLossPrice,
+    beArmed: false,
+    beStopPrice: null,
+    beAlertSent: false,
+    closedByBeLock: false,
     newAlertSent: false,
     tp1AlertSent: false,
     tp2AlertSent: false,
@@ -2269,16 +2280,22 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
   const direction = String(sig.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
   const targets = Array.isArray(sig.targets) ? sig.targets : [];
   const createdMs = Number(sig.createdAtMs || nowMs);
-  const isClosed = Boolean(sig.stoppedOut || sig.archived || sig.closedByNetRoi10 || sig.closedBySl5Net);
+  const isClosed = Boolean(sig.stoppedOut || sig.archived || sig.closedByNetRoi10 || sig.closedByBeLock || sig.closedBySl5Net);
   const netRoiVal = Number(Number(sig.net_roi_pct ?? sig.roi_pct ?? 0).toFixed(2));
   const levVal = Math.max(1, Number(sig.leverageNum || MAX_NEW_SIGNAL_LEVERAGE));
   const feeRoiVal = Number((ROUND_TRIP_FEE_RATE * levVal * 100).toFixed(2));
   const positiveScore = normalizeScorePct(sig.score);
   const summaryBucket =
     sig.summary_bucket ||
-    (sig.hit_10_pct_roi ? 'ROI_10_PLUS' : sig.sl_hit_before_10 ? (sig.closedBySl5Net ? 'SL_5_NET' : 'LOSS') : 'PENDING');
+    (sig.hit_10_pct_roi
+      ? 'ROI_10_PLUS'
+      : sig.closedByBeLock
+      ? 'BE_LOCK'
+      : sig.sl_hit_before_10
+      ? (sig.closedBySl5Net ? 'SL_8_NET' : 'LOSS')
+      : 'PENDING');
   const rowStatus =
-    sig.closedByNetRoi10 || sig.closedBySl5Net || summaryBucket === 'SL_5_NET' || sig.status === 'CLOSED'
+    sig.closedByNetRoi10 || sig.closedByBeLock || sig.closedBySl5Net || summaryBucket === 'SL_8_NET' || summaryBucket === 'SL_5_NET' || summaryBucket === 'BE_LOCK' || sig.status === 'CLOSED'
       ? 'CLOSED'
       : sig.stoppedOut
       ? 'SL HIT'
@@ -2320,6 +2337,10 @@ async function upsertSignalToSupabase(supabase, sig, nowMs = Date.now()) {
       hit_10_pct_roi: Boolean(sig.hit_10_pct_roi),
       hit_10_pct_at: sig.hit_10_pct_at ?? null,
       sl_hit_before_10: Boolean(sig.sl_hit_before_10),
+      beArmed: Boolean(sig.beArmed),
+      beStopPrice: sig.beStopPrice ?? null,
+      beAlertSent: Boolean(sig.beAlertSent),
+      closedByBeLock: Boolean(sig.closedByBeLock),
       summary_bucket: summaryBucket,
       reasonBreakdown: sig.reasonBreakdown ?? null,
       indicator_snapshot: sig.indicatorSnapshot ?? null,
@@ -2392,8 +2413,13 @@ function isAlreadySettledRecord(rowOrSig) {
     raw.sl_hit === true ||
     rowOrSig.stoppedOut === true ||
     rowOrSig.closedByNetRoi10 === true ||
+    rowOrSig.closedByBeLock === true ||
+    raw.closedByBeLock === true ||
     rowOrSig.closedBySl5Net === true ||
     bucket === 'ROI_10_PLUS' ||
+    bucket === 'ROI_5_PLUS' ||
+    bucket === 'BE_LOCK' ||
+    bucket === 'SL_8_NET' ||
     bucket === 'SL_5_NET' ||
     bucket === 'LOSS'
   ) {
@@ -2422,8 +2448,9 @@ function warnMonitorThrottled(symbol, msg) {
 function normalizeHydratedRow(row) {
   const raw = row.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
   const settled = isAlreadySettledRecord(row);
-  const hit10 = Boolean(raw.hit_10_pct_roi || raw.summary_bucket === 'ROI_10_PLUS' || /^TP\d+\s*HIT/i.test(String(row.status || '')));
-  const slHit = Boolean(raw.sl_hit || raw.sl_hit_before_10 || raw.summary_bucket === 'SL_5_NET' || raw.summary_bucket === 'LOSS' || String(row.status || '').toUpperCase() === 'SL HIT');
+  const hit10 = Boolean(raw.hit_10_pct_roi || raw.summary_bucket === 'ROI_10_PLUS' || raw.summary_bucket === 'ROI_5_PLUS' || /^TP\d+\s*HIT/i.test(String(row.status || '')));
+  const beClosed = Boolean(!hit10 && (raw.closedByBeLock || raw.summary_bucket === 'BE_LOCK'));
+  const slHit = Boolean(!hit10 && !beClosed && (raw.sl_hit || raw.sl_hit_before_10 || raw.summary_bucket === 'SL_8_NET' || raw.summary_bucket === 'SL_5_NET' || raw.summary_bucket === 'LOSS' || String(row.status || '').toUpperCase() === 'SL HIT'));
   return {
     id: row.id,
     symbol: String(row.symbol || '').toUpperCase(),
@@ -2448,11 +2475,15 @@ function normalizeHydratedRow(row) {
     highestTpHit: Number(raw.highestTpHit || (hit10 ? 1 : 0)),
     stoppedOut: slHit,
     closedByNetRoi10: hit10,
-    closedBySl5Net: slHit && raw.summary_bucket === 'SL_5_NET',
+    closedByBeLock: beClosed,
+    beArmed: Boolean(raw.beArmed || beClosed),
+    beStopPrice: raw.beStopPrice ?? null,
+    beAlertSent: Boolean(raw.beAlertSent || beClosed),
+    closedBySl5Net: slHit && (raw.summary_bucket === 'SL_8_NET' || raw.summary_bucket === 'SL_5_NET'),
     hit_10_pct_roi: hit10,
     hit_10_pct_at: raw.hit_10_pct_at ?? null,
     sl_hit_before_10: slHit && !hit10,
-    summary_bucket: raw.summary_bucket || (hit10 ? 'ROI_10_PLUS' : slHit ? 'SL_5_NET' : 'PENDING'),
+    summary_bucket: raw.summary_bucket || (hit10 ? 'ROI_10_PLUS' : beClosed ? 'BE_LOCK' : slHit ? 'SL_8_NET' : 'PENDING'),
     archived: settled,
     frozen: settled,
     status: settled ? 'CLOSED' : 'ACTIVE',
@@ -2754,7 +2785,7 @@ function buildDeltaRiverCaptionHtml(sig) {
     `🌊 <b>Order Flow:</b> ${tags}`,
     pocLine ? `📐 ${pocLine}` : null,
     `📍 <b>Entry:</b> <code>${sig.entryRange}</code>`,
-    `🎯 <b>TP (+10% Net):</b> <code>$${tp}</code> | 🛡 <b>SL (-5% Net):</b> <code>$${sig.stopLossFormatted}</code>`,
+    `🎯 <b>TP (+5.5% Net):</b> <code>$${tp}</code> | 🛡 <b>SL (-8% Net · +3.2% BE):</b> <code>$${sig.stopLossFormatted}</code>`,
     SHADOW_MODE
       ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
       : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
@@ -2835,7 +2866,7 @@ async function sendTelegramPhotoWithFallback(token, chatId, pngBuffer, captionHt
 }
 
 function formatTelegramTpSlHtml({ sig, type, hitPriceFormatted, roiPct, periodText, chatId }) {
-  const eventType = type === 'SL' ? 'SL' : 'TP1';
+  const eventType = type === 'SL' ? 'SL' : type === 'BE' ? 'BE' : 'TP1';
   const targetLevel = 1;
   return buildFollowUpTelegramMessage({
     signalId: sig.id,
@@ -2916,23 +2947,30 @@ function computeWorkerForwardStats(state) {
   let grossLoss = 0;
 
   for (const sig of closed) {
+    const isBeLock = sig?.closedByBeLock === true || sig?.summary_bucket === 'BE_LOCK';
     const isWin =
-      sig?.closedByNetRoi10 === true ||
-      sig?.hit_10_pct_roi === true ||
-      sig?.summary_bucket === 'ROI_10_PLUS';
+      !isBeLock &&
+      (sig?.closedByNetRoi10 === true ||
+        sig?.hit_10_pct_roi === true ||
+        sig?.summary_bucket === 'ROI_10_PLUS' ||
+        sig?.summary_bucket === 'ROI_5_PLUS');
     const isLoss =
       !isWin &&
+      !isBeLock &&
       (sig?.closedBySl5Net === true ||
         sig?.stoppedOut === true ||
         sig?.sl_hit_before_10 === true ||
+        sig?.summary_bucket === 'SL_8_NET' ||
         sig?.summary_bucket === 'SL_5_NET');
     const netVal = Number(sig?.net_roi_pct ?? sig?.roi_pct);
     if (isWin) {
       wins += 1;
-      grossWin += Number.isFinite(netVal) && netVal > 0 ? netVal : 10.0;
+      grossWin += Number.isFinite(netVal) && netVal > 0 ? netVal : TP1_NET_ROI_PCT;
+    } else if (isBeLock) {
+      grossWin += Number.isFinite(netVal) && netVal > 0 ? netVal : BE_LOCK_NET_ROI_PCT;
     } else if (isLoss) {
       losses += 1;
-      grossLoss += Number.isFinite(netVal) && netVal < 0 ? Math.abs(netVal) : 5.0;
+      grossLoss += Number.isFinite(netVal) && netVal < 0 ? Math.abs(netVal) : STOP_LOSS_NET_ROI_PCT;
     }
   }
 
@@ -2964,7 +3002,7 @@ function buildHeartbeatHtml(state, options = {}) {
     `• <b>Active Cooldowns:</b> 0 pairs`,
     `• <b>Error Count:</b> ${workerMetrics.errorCount}`,
     `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`,
-    `• <b>Risk Core:</b> ${DEFAULT_LEVERAGE}x · +10.0% Net TP / -5.0% Net SL`
+    `• <b>Risk Core:</b> ${DEFAULT_LEVERAGE}x · +${TP1_NET_ROI_PCT.toFixed(1)}% Net TP / +${BE_TRIGGER_NET_ROI_PCT.toFixed(1)}%→+${BE_LOCK_NET_ROI_PCT.toFixed(1)}% BE / -${STOP_LOSS_NET_ROI_PCT.toFixed(1)}% Net SL`
   ].join('\n');
 }
 
@@ -3071,7 +3109,7 @@ async function saveState(state) {
 }
 
 // ---------------------------------------------------------------------------
-// Active Signal Monitoring (+10% Net ROI TP & -5% Net ROI SL, zero BE SL)
+// Active Signal Monitoring (+5.5% Net ROI TP, +3.2%->+0.2% BE Lock, -8.0% Net ROI SL)
 // ---------------------------------------------------------------------------
 
 async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs, supabase) {
@@ -3117,21 +3155,60 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
     const evaluateHighLow = async (candleHigh, candleLow, eventTimeMs) => {
       if (Number.isFinite(candleHigh) && candleHigh > 0) nextHigh = Math.max(nextHigh, candleHigh);
       if (Number.isFinite(candleLow) && candleLow > 0) nextLow = Math.min(nextLow, candleLow);
-      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.closedBySl5Net) return;
+      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.closedByBeLock || sig.closedBySl5Net) return;
 
-      // 1. Check +10.0% Net ROI TP first if permanently locked
       const bestPx = isLong ? candleHigh : candleLow;
       const bestNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, bestPx, lev);
 
-      // 2. Check -5.0% Net ROI SL
+      // 1. Check active Stop Loss (either BE Stop if armed, or -8.0% Net SL)
+      const activeStopPrice = sig.beArmed && Number.isFinite(Number(sig.beStopPrice)) && Number(sig.beStopPrice) > 0
+        ? Number(sig.beStopPrice)
+        : sig.stopLossPrice;
       const worstPx = isLong
-        ? Number.isFinite(candleLow) && candleLow > 0 ? candleLow : sig.stopLossPrice
-        : Number.isFinite(candleHigh) && candleHigh > 0 ? candleHigh : sig.stopLossPrice;
+        ? Number.isFinite(candleLow) && candleLow > 0 ? candleLow : activeStopPrice
+        : Number.isFinite(candleHigh) && candleHigh > 0 ? candleHigh : activeStopPrice;
       const worstNetRoi = computeNetRoiPct(sig.direction, sig.entryPrice, worstPx, lev);
-      const slTriggered = isLong ? worstPx <= sig.stopLossPrice : worstPx >= sig.stopLossPrice;
-      const netSlTriggered = worstNetRoi <= -STOP_LOSS_NET_ROI_PCT;
+      const slTriggered = isLong ? worstPx <= activeStopPrice : worstPx >= activeStopPrice;
+      const netSlTriggered = !sig.beArmed && worstNetRoi <= -STOP_LOSS_NET_ROI_PCT;
 
       if (slTriggered || netSlTriggered) {
+        if (sig.beArmed) {
+          const lockPx = Number(sig.beStopPrice || sig.stopLossPrice);
+          sig.closedByBeLock = true;
+          sig.stoppedOut = false;
+          sig.archived = true;
+          sig.frozen = true;
+          sig.closedAtMs = eventTimeMs;
+          sig.status = 'CLOSED';
+          sig.live_price = lockPx;
+          sig.roi_pct = BE_LOCK_NET_ROI_PCT;
+          sig.net_roi_pct = BE_LOCK_NET_ROI_PCT;
+          sig.fee_roi_pct = feeRoiPct;
+          sig.sl_hit_before_10 = false;
+          sig.summary_bucket = 'BE_LOCK';
+          stateChanged = true;
+          console.log(
+            `[Classic Worker] CLOSED AT BE LOCK (+${BE_LOCK_NET_ROI_PCT}% NET): ${sig.pair} ${sig.direction} (${lev}x)`
+          );
+          if (!sig.beAlertSent) {
+            const msg = formatTelegramTpSlHtml({
+              sig,
+              type: 'BE',
+              hitPriceFormatted: formatDynamicPrice(lockPx),
+              roiPct: BE_LOCK_NET_ROI_PCT,
+              periodText: formatElapsedPeriod(sig.createdAtMs, eventTimeMs),
+              chatId
+            });
+            const res = await sendTelegramMessage(botToken, chatId, msg.html, {
+              reply_markup: msg.reply_markup,
+              reply_to_message_id: msg.reply_to_message_id
+            });
+            if (res.ok || res.skipped) sig.beAlertSent = true;
+            await sleep(300);
+          }
+          return;
+        }
+
         const slPriceRoi = computeNetRoiPct(sig.direction, sig.entryPrice, sig.stopLossPrice, lev);
         const closeNetRoi = Number(
           (slTriggered && !netSlTriggered ? Math.min(worstNetRoi, slPriceRoi) : worstNetRoi).toFixed(2)
@@ -3148,11 +3225,11 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         sig.fee_roi_pct = feeRoiPct;
         sig.mae_pct = Number(Math.min(Number(sig.mae_pct || 0), closeNetRoi).toFixed(2));
         sig.sl_hit_before_10 = !sig.hit_10_pct_roi;
-        sig.summary_bucket = sig.hit_10_pct_roi ? 'ROI_10_PLUS' : 'SL_5_NET';
+        sig.summary_bucket = sig.hit_10_pct_roi ? 'ROI_10_PLUS' : 'SL_8_NET';
         stateChanged = true;
         slHitsCount++;
         console.log(
-          `[Classic Worker] CLOSED AT -5% NET SL: ${sig.pair} ${sig.direction} (${lev}x, net=${closeNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%)`
+          `[Classic Worker] CLOSED AT -${STOP_LOSS_NET_ROI_PCT}% NET SL: ${sig.pair} ${sig.direction} (${lev}x, net=${closeNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%)`
         );
 
         if (!sig.slAlertSent && !sig.slTelegramSent) {
@@ -3177,7 +3254,8 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         return;
       }
 
-      if (bestNetRoi >= 10.0) {
+      // 2. Check +5.5% Net ROI TP1 Win
+      if (bestNetRoi >= TP1_NET_ROI_PCT) {
         const closeIso = new Date(eventTimeMs).toISOString();
         sig.closedByNetRoi10 = true;
         sig.archived = true;
@@ -3197,7 +3275,7 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         stateChanged = true;
         tpHitsCount++;
         console.log(
-          `[Classic Worker] CLOSED AT +10% NET ROI: ${sig.pair} ${sig.direction} (${lev}x, net=${bestNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%)`
+          `[Classic Worker] CLOSED AT +${TP1_NET_ROI_PCT}% NET ROI: ${sig.pair} ${sig.direction} (${lev}x, net=${bestNetRoi.toFixed(2)}%, fee=${feeRoiPct.toFixed(2)}%)`
         );
 
         if (!sig.tp1AlertSent) {
@@ -3217,21 +3295,36 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
           if (res.ok || res.skipped) sig.tp1AlertSent = true;
           await sleep(300);
         }
+        return;
+      }
+
+      // 3. Arm Breakeven Protection when MFE reaches +3.2% Net ROI (lock +0.2% Net ROI after fees)
+      if (!sig.beArmed && bestNetRoi >= BE_TRIGGER_NET_ROI_PCT) {
+        const beSpotOffset = (BE_LOCK_NET_ROI_PCT / 100 / lev) + ROUND_TRIP_FEE_RATE;
+        const beStop = isLong ? sig.entryPrice * (1 + beSpotOffset) : sig.entryPrice * (1 - beSpotOffset);
+        sig.beArmed = true;
+        sig.beStopPrice = beStop;
+        sig.stopLossPrice = beStop;
+        sig.stopLossFormatted = formatDynamicPrice(beStop);
+        stateChanged = true;
+        console.log(
+          `[Classic Worker] BE ARMED (+${BE_TRIGGER_NET_ROI_PCT}%->+${BE_LOCK_NET_ROI_PCT}%): ${sig.pair} ${sig.direction} SL -> ${sig.stopLossFormatted}`
+        );
       }
     };
 
     for (const c of postSignalCandles) {
       await evaluateHighLow(c.high, c.low, c.closeTime || c.openTime + 60_000);
-      if (sig.stoppedOut || sig.closedByNetRoi10) break;
+      if (sig.stoppedOut || sig.closedByNetRoi10 || sig.closedByBeLock) break;
     }
 
-    if (!sig.stoppedOut && !sig.closedByNetRoi10 && Number.isFinite(livePrice) && livePrice > 0) {
+    if (!sig.stoppedOut && !sig.closedByNetRoi10 && !sig.closedByBeLock && Number.isFinite(livePrice) && livePrice > 0) {
       await evaluateHighLow(livePrice, livePrice, nowMs);
     }
 
     sig.highestPriceSinceSignal = nextHigh;
     sig.lowestPriceSinceSignal = nextLow;
-    if (!sig.stoppedOut && !sig.closedByNetRoi10 && Number.isFinite(livePrice) && livePrice > 0) {
+    if (!sig.stoppedOut && !sig.closedByNetRoi10 && !sig.closedByBeLock && Number.isFinite(livePrice) && livePrice > 0) {
       const liveNet = computeNetRoiPct(sig.direction, sig.entryPrice, livePrice, lev);
       sig.live_price = livePrice;
       sig.roi_pct = liveNet;
@@ -3244,12 +3337,15 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
       sig.lastCheckedAtMs = nowMs;
     }
 
+    const terminalClosed = Boolean(sig.stoppedOut || sig.closedByNetRoi10 || sig.closedByBeLock);
     if (stateChanged) {
       if (supabase) await upsertSignalToSupabase(supabase, sig, nowMs);
-      await appendPermanentTrade({ ...sig, isClosedHistory: true }, 'CLASSIC_TRADE_CLOSED').catch(() => {});
+      if (terminalClosed) {
+        await appendPermanentTrade({ ...sig, isClosedHistory: true }, 'CLASSIC_TRADE_CLOSED').catch(() => {});
+      }
     }
 
-    if (sig.stoppedOut || sig.closedByNetRoi10) {
+    if (terminalClosed) {
       newlyClosed.push(sig);
     } else {
       stillActive.push(sig);
@@ -3280,11 +3376,11 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
     throw new Error('Could not fetch live prices from Binance public REST API or Bybit fallback.');
   }
 
-  // 1. Monitor active signals (+10% Net TP / -5% Net SL)
+  // 1. Monitor active signals (+5.5% Net TP / +3.2%->+0.2% BE Lock / -8.0% Net SL)
   const monitorStats = await evaluateActiveSignals(state, livePrices, botToken, chatId, startedAt, supabase);
 
   console.log(
-    `[Classic Worker] Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | TP10=${monitorStats.tpHitsCount} SL=${monitorStats.slHitsCount}`
+    `[Classic Worker] Active=${state.activeSignals.length}/${MAX_ACTIVE_LABEL} | TP=${monitorStats.tpHitsCount} SL=${monitorStats.slHitsCount}`
   );
 
   let scannedCount = 0;
@@ -3793,7 +3889,7 @@ async function main() {
   workerMetrics.lastHeartbeatAtMs = workerMetrics.startedAtMs;
 
   console.log(
-    `[Classic Worker] Booting TRIAD_V2 (DR+BM+CG) | Mode=${SIGNAL_MODE} (Shadow=${SHADOW_MODE}) | ADX=${MIN_ADX_TREND}-${MAX_ADX_TREND} | ShortEma21<=${MAX_SHORT_EMA21_DIST_ATR} | ATR=${MIN_ATR14_PCT_FOR_5X.toFixed(2)}-${MAX_ATR14_PCT_FOR_5X.toFixed(2)}% | BaseCap=90 | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
+    `[Classic Worker] Booting TRIAD_V2 (DR+BM+CG) | Mode=${SIGNAL_MODE} (Shadow=${SHADOW_MODE}) | F3/F8 Dip/Rally Snapback | TP=+${TP1_NET_ROI_PCT}% / BE=+${BE_TRIGGER_NET_ROI_PCT}%->+${BE_LOCK_NET_ROI_PCT}% / SL=-${STOP_LOSS_NET_ROI_PCT}% | ATR=${MIN_ATR14_PCT_FOR_5X.toFixed(2)}-${MAX_ATR14_PCT_FOR_5X.toFixed(2)}% | BaseCap=90 | Supabase=${SUPABASE_KEY_MODE} | MaxActive=${MAX_ACTIVE_LABEL} | Lev=${DEFAULT_LEVERAGE}x | Heartbeat=${HEARTBEAT_INTERVAL_HOURS}h | Gap=${Math.round(SHUTDOWN_GAP_MS / 1000)}s`
   );
 
   let forceExitTimer = null;

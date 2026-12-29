@@ -236,7 +236,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </h1>
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
           </div>
-          <p className="text-xs text-[#94A3B8]">15m (1H/4H MTF) • ≥80% LONG / ≥82% SHORT • Unlimited Active</p>
+          <p className="text-xs text-[#94A3B8]">15m (1H Dip / 4H Align) • ≥80% F3/F8 • Unlimited Active</p>
         </div>
         <button
           onClick={() => setCurrentScreen('portfolio')}
@@ -311,7 +311,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
       {/* Live Rule Summary Banner */}
       <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl px-3 py-2 mb-3 flex items-center justify-between text-[10px] backdrop-blur-md">
         <span className="font-semibold text-slate-300">Same-Pair Mutex · Single Target</span>
-        <span className="text-emerald-400 font-mono font-bold">5x • +10.0% Net TP / -5.0% SL</span>
+        <span className="text-emerald-400 font-mono font-bold">5x • +5.5% Net TP / -8.0% SL</span>
       </div>
 
       {/* Same-Pair Mutual Exclusion & Conflict Skipped Locks (Silent — Zero Telegram Alert) */}
@@ -371,7 +371,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
               : 'No High-Confidence Signals Currently.'}
           </h2>
           <p className="text-xs text-amber-400 font-semibold mb-4 font-mono">
-            Waiting for High-Accuracy ≥80% 15m (1H/4H MTF) Setup...
+            Waiting for High-Accuracy ≥80% 15m (F3/F8 Pullback) Setup...
           </p>
 
           <div className="bg-[#0B0E14] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left text-[11px] font-mono text-[#94A3B8] space-y-1.5">
@@ -381,7 +381,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Risk &amp; Confluence:</span>
-              <span className="text-emerald-400 font-bold">5x Max • +10% Net TP / -5% Net SL</span>
+              <span className="text-emerald-400 font-bold">5x Max • +5.5% Net TP / -8.0% Net SL</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Bot Scanner Schedule:</span>
@@ -495,7 +495,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                         <span>Verified 15m + 1H/4H Confluence ({syncedSig.score}%)</span>
                       </span>
                       <span className="text-[9px] bg-emerald-500 text-slate-950 font-black px-1.5 py-0.5 rounded">
-                        5x • +10% / -5% NET
+                        5x • +5.5% / -8.0% NET
                       </span>
                     </div>
                   )}
@@ -579,7 +579,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                     </span>
                   </div>
 
-                  {/* Single Target (+10.0% Net ROI after trading fees) */}
+                  {/* Single Target (+5.5% Net ROI after trading fees) */}
                   {(() => {
                     const tp1 = sig.scalpingTargets[0];
                     const syncedTarget = syncedSig.targets.find((t) => t.level === 1);
@@ -594,16 +594,16 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                       >
                         <div className="flex items-center justify-between text-[10px] mb-1">
                           <span className="font-bold uppercase tracking-wider text-emerald-400">
-                            Target (+10.0% Net ROI)
+                            Target (+5.5% Net ROI)
                           </span>
-                          <span className="text-slate-400">After 0.10% fee</span>
+                          <span className="text-slate-400">After 0.10% fee · BE @ +3.2%</span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-black text-white">
                             {tp1?.price || 'N/A'} {isHit ? '✅ HIT' : ''}
                           </span>
                           <span className="font-black text-emerald-400">
-                            {tp1?.roi || '+10.0% Net ROI'}
+                            {tp1?.roi || '+5.5% Net ROI'}
                           </span>
                         </div>
                       </div>
@@ -621,7 +621,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                       <span className="text-white font-bold">{sig.positionSize}</span>
                     </div>
                     <div className="text-slate-300 flex items-center justify-between">
-                      <span>🎯 Risk / Reward (Net 10% Exit) :</span>
+                      <span>🎯 Risk / Reward (Net 5.5% Exit) :</span>
                       <span className="text-emerald-400 font-bold">{sig.riskReward}</span>
                     </div>
                   </div>

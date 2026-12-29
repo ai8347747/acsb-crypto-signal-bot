@@ -819,7 +819,7 @@ export const ForwardTestDashboard: React.FC = () => {
         {diagnostics && maxActiveCfg > 0 && diagnostics.rejectedMaxActiveCap > 0 && diagnostics.totalSignalsEmitted === 0 && (
           <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-3 py-2 text-[11px] text-amber-200">
             <span className="font-bold">{diagnostics.rejectedMaxActiveCap} qualified setups held</span> —{' '}
-            {atRiskCount}/{maxActiveCfg} slots are open. Close open trades at +10.0% Net TP / -5.0% Net SL or set <span className="font-mono">Max Active = 0 (Unlimited)</span> in Config.
+            {atRiskCount}/{maxActiveCfg} slots are open. Close open trades at +5.5% Net TP / -8.0% Net SL or set <span className="font-mono">Max Active = 0 (Unlimited)</span> in Config.
           </div>
         )}
 
@@ -842,7 +842,7 @@ export const ForwardTestDashboard: React.FC = () => {
               Top 5 Closest Near-Misses (Threshold: {minScoreCfg})
             </span>
             <span className="text-[10px] font-mono text-slate-500">
-              Classic Scanner (+10% Net TP / -5% Net SL)
+              Classic Scanner (+5.5% Net TP / -8.0% Net SL)
             </span>
           </div>
 
@@ -1077,12 +1077,12 @@ export const ForwardTestDashboard: React.FC = () => {
                       <span className="text-slate-200">${fmtPrice(t.entryPrice)}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500 block">SL (-5% Net)</span>
+                      <span className="text-slate-500 block">SL (-8% Net)</span>
                       <span className="text-rose-400">${fmtPrice(t.stopLoss)}</span>
                     </div>
                     <div>
                       <span className={t.tp1Hit ? 'text-emerald-400 block font-bold' : 'text-slate-500 block'}>
-                        TP (+10% Net){t.tp1Hit ? ' ✓' : ''}
+                        TP (+5.5% Net){t.tp1Hit ? ' ✓' : ''}
                       </span>
                       <span className="text-emerald-300">${fmtPrice(t.tp1)}</span>
                     </div>

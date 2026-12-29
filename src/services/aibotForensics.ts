@@ -916,34 +916,50 @@ function normalizeRow(row: Record<string, any>, fallbackSnapshot?: Record<string
   const archived = Boolean(row.archived || raw.archived || raw.frozen || status === 'CLOSED' || status === 'SL HIT' || status === 'STOPPED OUT');
   const isActive = !archived && status !== 'CLOSED' && status !== 'SL HIT' && status !== 'STOPPED OUT';
 
-  // Locked +10% NET ROI milestone check (must NEVER classify a locked win as SL Loss!)
+  // Locked +5.5% NET ROI milestone & BE_LOCK checks (must NEVER classify wins or BE locks as SL Loss!)
   const lockedStatus = String(raw.lockedStatus || raw.locked_status || '').toUpperCase();
   const summaryBucketRaw = String(raw.summary_bucket || '').toUpperCase();
   const hit10PctRoi = Boolean(
     raw.hit_10_pct_roi === true ||
       raw.is_ten_percent_win === true ||
       summaryBucketRaw === 'ROI_10_PLUS' ||
-      (status === 'CLOSED' && summaryBucketRaw === 'ROI_10_PLUS') ||
+      summaryBucketRaw === 'ROI_5_PLUS' ||
       lockedStatus === 'WIN_10_ROI' ||
-      roiPct >= 10 ||
-      mfePct >= 10
+      roiPct >= 5.5 ||
+      mfePct >= 5.5
+  );
+  const closedByBeLock = Boolean(
+    !hit10PctRoi &&
+      (raw.closedByBeLock === true ||
+        summaryBucketRaw === 'BE_LOCK' ||
+        summaryBucketRaw === 'BREAKEVEN' ||
+        status.includes('BE LOCK'))
   );
 
-  const rawSlHit = Boolean(
-    raw.sl_hit_before_10 === true ||
-      summaryBucketRaw === 'LOSS' ||
-      summaryBucketRaw === 'SL_5_NET' ||
-      status === 'SL HIT' ||
-      status === 'STOPPED OUT' ||
-      raw.sl_hit === true ||
-      raw.stoppedOut === true
-  );
+  const rawSlHit = closedByBeLock
+    ? false
+    : Boolean(
+        raw.sl_hit_before_10 === true ||
+          summaryBucketRaw === 'LOSS' ||
+          summaryBucketRaw === 'SL_5_NET' ||
+          summaryBucketRaw === 'SL_8_NET' ||
+          status === 'SL HIT' ||
+          status === 'STOPPED OUT' ||
+          raw.sl_hit === true ||
+          raw.stoppedOut === true
+      );
 
-  const slHitBefore10 = !hit10PctRoi && rawSlHit;
+  const slHitBefore10 = !hit10PctRoi && !closedByBeLock && rawSlHit;
   const summaryBucket: SummaryBucket | '' = hit10PctRoi
-    ? 'ROI_10_PLUS'
+    ? summaryBucketRaw === 'ROI_5_PLUS'
+      ? 'ROI_5_PLUS'
+      : 'ROI_10_PLUS'
+    : closedByBeLock
+    ? 'BE_LOCK'
     : slHitBefore10
-    ? summaryBucketRaw === 'SL_5_NET'
+    ? summaryBucketRaw === 'SL_8_NET'
+      ? 'SL_8_NET'
+      : summaryBucketRaw === 'SL_5_NET'
       ? 'SL_5_NET'
       : 'LOSS'
     : summaryBucketRaw === 'PENDING'
@@ -996,7 +1012,7 @@ function buildForensicFailureReason(
   const isLong = trade.direction === 'LONG';
   const mfePart =
     trade.mfePct > 0
-      ? `সর্বোচ্চ +${trade.mfePct.toFixed(1)}% MFE উঠেছিল, কিন্তু +10% ROI লক করার আগেই SL হিট করেছে`
+      ? `সর্বোচ্চ +${trade.mfePct.toFixed(1)}% MFE উঠেছিল, কিন্তু +5.5% ROI লক করার আগেই SL হিট করেছে`
       : `এন্ট্রির পর ফেভারে মুভ না করে সরাসরি SL হিট করেছে`;
 
   if (indId === 'tr_supertrend') {
@@ -1283,9 +1299,9 @@ function buildTargetAlertTrade(trade: NormalizedDbTrade): TargetAlertTrade {
   }
 
   let kind: TargetAlertTrade['kind'] = 'ACTIVE';
-  if (trade.roiPct >= 7 && trade.roiPct < 10) {
+  if (trade.roiPct >= 3.2 && trade.roiPct < 5.5) {
     kind = 'NEAR_TP10';
-  } else if (slProgressPct >= 60 || trade.roiPct <= -7 || (slProgressPct >= 45 && distanceToSlPct > 0 && distanceToSlPct <= 0.6)) {
+  } else if (slProgressPct >= 60 || trade.roiPct <= -5.5 || (slProgressPct >= 45 && distanceToSlPct > 0 && distanceToSlPct <= 0.6)) {
     kind = 'NEAR_SL';
   }
 
@@ -1535,7 +1551,9 @@ function buildCoinIndicatorDetail(trade: NormalizedDbTrade): CoinIndicatorDetail
   }
 
   const statusLabel = trade.hit10PctRoi
-    ? '+10% NET PROFIT'
+    ? '+5.5% NET PROFIT'
+    : trade.summaryBucket === 'BE_LOCK'
+    ? 'BE LOCKED (+0.2% NET)'
     : trade.slHitBefore10
     ? 'SL HIT'
     : trade.isActive
@@ -1723,28 +1741,28 @@ function buildNaturalReply(params: {
     const tpSample = nearTpTrades.slice(0, 4).map((t) => `${t.pair} (${fmtSigned(t.netRoiPct)})`).join(', ');
     const slSample = nearSlTrades.slice(0, 4).map((t) => `${t.pair} (${fmtSigned(t.netRoiPct)})`).join(', ');
     if (lang === 'BN') {
-      return `টার্গেট প্রগ্রেস ও রিস্ক অ্যালার্ট: +10% এর কাছে (+7% থেকে +9.9%) আছে ${nearTpTrades.length}টি ট্রেড${tpSample ? ` (${tpSample})` : ''}। SL এর কাছাকাছি ঝুঁকিতে আছে ${nearSlTrades.length}টি ট্রেড${slSample ? ` (${slSample})` : ''}।`;
+      return `টার্গেট প্রগ্রেস ও রিস্ক অ্যালার্ট: +5.5% এর কাছে (+3.2% থেকে +5.4%) আছে ${nearTpTrades.length}টি ট্রেড${tpSample ? ` (${tpSample})` : ''}। SL এর কাছাকাছি ঝুঁকিতে আছে ${nearSlTrades.length}টি ট্রেড${slSample ? ` (${slSample})` : ''}।`;
     }
     if (lang === 'BANGLISH') {
-      return `Target progress & risk alert: +10% er kache (+7% to +9.9%) ache ${nearTpTrades.length}ta trade${tpSample ? ` (${tpSample})` : ''}. SL er kache risk e ache ${nearSlTrades.length}ta trade${slSample ? ` (${slSample})` : ''}.`;
+      return `Target progress & risk alert: +5.5% er kache (+3.2% to +5.4%) ache ${nearTpTrades.length}ta trade${tpSample ? ` (${tpSample})` : ''}. SL er kache risk e ache ${nearSlTrades.length}ta trade${slSample ? ` (${slSample})` : ''}.`;
     }
-    return `Target Progress & Risk Alerts: ${nearTpTrades.length} active trade${nearTpTrades.length === 1 ? '' : 's'} near +10% net profit (+7% to +9.9%)${tpSample ? ` (${tpSample})` : ''}. ${nearSlTrades.length} active trade${nearSlTrades.length === 1 ? '' : 's'} nearing Stop Loss${slSample ? ` (${slSample})` : ''}.`;
+    return `Target Progress & Risk Alerts: ${nearTpTrades.length} active trade${nearTpTrades.length === 1 ? '' : 's'} near +5.5% net profit (+3.2% to +5.4%)${tpSample ? ` (${tpSample})` : ''}. ${nearSlTrades.length} active trade${nearSlTrades.length === 1 ? '' : 's'} nearing Stop Loss${slSample ? ` (${slSample})` : ''}.`;
   }
 
   if (parsed.intent === 'TOP_COINS') {
     const topStr = topCoins.slice(0, 4).map((c) => `${c.pair} (${c.wins}W/${c.losses}L, ${fmtSigned(c.totalNetRoiPct)})`).join(', ');
     if (lang === 'BN') {
       return topCoins.length > 0
-        ? `${periodLabel}-এর টপ কয়েন (+10% নেট প্রফিট অনুযায়ী): ${topStr}।`
+        ? `${periodLabel}-এর টপ কয়েন (+5.5% নেট প্রফিট অনুযায়ী): ${topStr}।`
         : `${periodLabel}-এ কোনো কয়েনের ডাটা পাওয়া যায়নি।`;
     }
     if (lang === 'BANGLISH') {
       return topCoins.length > 0
-        ? `${periodLabel}-er top coin (+10% net profit onujayi): ${topStr}.`
+        ? `${periodLabel}-er top coin (+5.5% net profit onujayi): ${topStr}.`
         : `${periodLabel}-e kono coin er data pawa jayni.`;
     }
     return topCoins.length > 0
-      ? `Top coins for ${periodLabel} by +10% Net Wins: ${topStr}.`
+      ? `Top coins for ${periodLabel} by +5.5% Net Wins: ${topStr}.`
       : `No coin records found for ${periodLabel}.`;
   }
 
@@ -1755,7 +1773,7 @@ function buildNaturalReply(params: {
     if (lang === 'BANGLISH') {
       return `Indicator analysis (win ${indicatorAnalysis.wins.sampleCount}ta vs SL loss ${indicatorAnalysis.losses.sampleCount}ta): ${indicatorAnalysis.insightBanglish}`;
     }
-    return `Indicator Analysis (${indicatorAnalysis.wins.sampleCount} ROI_10_PLUS wins vs ${indicatorAnalysis.losses.sampleCount} SL losses): ${indicatorAnalysis.insightEn}`;
+    return `Indicator Analysis (${indicatorAnalysis.wins.sampleCount} Target wins vs ${indicatorAnalysis.losses.sampleCount} SL losses): ${indicatorAnalysis.insightEn}`;
   }
 
   if (parsed.intent === 'COIN_INDICATOR' && parsed.pairLabel) {
@@ -1790,14 +1808,14 @@ function buildNaturalReply(params: {
     const extraSl = nearSlTrades.length > 0 ? nearSlTrades.length : 0;
     if (lang === 'BN') {
       const capDesc = stats.maxActiveTrades > 0 ? `ক্যাপ: ${stats.activeCount}/${stats.maxActiveTrades}, ফ্রি স্লট: ${stats.freeSlots}টি` : 'ক্যাপ: আনলিমিটেড';
-      return `এই মুহূর্তে মোট ${stats.activeCount}টি সক্রিয় ট্রেড চলছে (${capDesc})। +10% এর কাছে: ${extraTp}টি, SL রিস্কে: ${extraSl}টি।${sample ? ` চলমান: ${sample}` : ''}`;
+      return `এই মুহূর্তে মোট ${stats.activeCount}টি সক্রিয় ট্রেড চলছে (${capDesc})। +5.5% এর কাছে: ${extraTp}টি, SL রিস্কে: ${extraSl}টি।${sample ? ` চলমান: ${sample}` : ''}`;
     }
     if (lang === 'BANGLISH') {
       const capDesc = stats.maxActiveTrades > 0 ? `cap: ${stats.activeCount}/${stats.maxActiveTrades}, free slot: ${stats.freeSlots}ta` : 'cap: Unlimited';
-      return `Ekhon mot ${stats.activeCount}ta active/open trade cholche (${capDesc}). +10% er kache: ${extraTp}ta, SL risk e: ${extraSl}ta.${sample ? ` Cholman: ${sample}.` : ''}`;
+      return `Ekhon mot ${stats.activeCount}ta active/open trade cholche (${capDesc}). +5.5% er kache: ${extraTp}ta, SL risk e: ${extraSl}ta.${sample ? ` Cholman: ${sample}.` : ''}`;
     }
     const capDesc = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades} cap, ${stats.freeSlots} free slots` : 'Unlimited cap';
-    return `There are currently ${stats.activeCount} active trades (${capDesc}). Near +10%: ${extraTp}, Near SL: ${extraSl}.${sample ? ` Open: ${sample}.` : ''}`;
+    return `There are currently ${stats.activeCount} active trades (${capDesc}). Near +5.5%: ${extraTp}, Near SL: ${extraSl}.${sample ? ` Open: ${sample}.` : ''}`;
   }
 
   if (parsed.intent === 'PROFIT_SUMMARY') {
@@ -1810,12 +1828,12 @@ function buildNaturalReply(params: {
         : ` Best leverage: ${bestLev.leverage}x (${bestLev.wins} wins).`
       : '';
     if (lang === 'BN') {
-      return `${periodLabel}-এ মোট ${stats.win10Count}টি ট্রেড +10% NET PROFIT (ROI_10_PLUS) অর্জন করেছে (ফি-অ্যাডজাস্টেড)। গড় নেট ROI: ${fmtSigned(stats.avgNetRoiPct)}, উইন রেট: ${stats.winRatePct.toFixed(1)}%।${levPart}${sample ? ` পেয়ার: ${sample}` : ''}`;
+      return `${periodLabel}-এ মোট ${stats.win10Count}টি ট্রেড +5.5% NET PROFIT অর্জন করেছে (ফি-অ্যাডজাস্টেড)। গড় নেট ROI: ${fmtSigned(stats.avgNetRoiPct)}, উইন রেট: ${stats.winRatePct.toFixed(1)}%।${levPart}${sample ? ` পেয়ার: ${sample}` : ''}`;
     }
     if (lang === 'BANGLISH') {
-      return `${periodLabel}-e mot ${stats.win10Count}ta trade +10% NET PROFIT (ROI_10_PLUS) korse (fee-adjusted). Avg net ROI: ${fmtSigned(stats.avgNetRoiPct)}, Win Rate: ${stats.winRatePct.toFixed(1)}%.${levPart}${sample ? ` Pair: ${sample}.` : ''}`;
+      return `${periodLabel}-e mot ${stats.win10Count}ta trade +5.5% NET PROFIT korse (fee-adjusted). Avg net ROI: ${fmtSigned(stats.avgNetRoiPct)}, Win Rate: ${stats.winRatePct.toFixed(1)}%.${levPart}${sample ? ` Pair: ${sample}.` : ''}`;
     }
-    return `In ${periodLabel}, ${stats.win10Count} trade${stats.win10Count === 1 ? '' : 's'} hit +10% NET PROFIT (ROI_10_PLUS) after fees. Avg Net ROI: ${fmtSigned(stats.avgNetRoiPct)}, Win Rate: ${stats.winRatePct.toFixed(1)}%.${levPart}${sample ? ` Pairs: ${sample}.` : ''}`;
+    return `In ${periodLabel}, ${stats.win10Count} trade${stats.win10Count === 1 ? '' : 's'} hit +5.5% NET PROFIT after fees. Avg Net ROI: ${fmtSigned(stats.avgNetRoiPct)}, Win Rate: ${stats.winRatePct.toFixed(1)}%.${levPart}${sample ? ` Pairs: ${sample}.` : ''}`;
   }
 
   if (parsed.intent === 'LOSS_SUMMARY') {
@@ -1823,35 +1841,35 @@ function buildNaturalReply(params: {
     const exclNote =
       totalLocked10Excluded > 0
         ? lang === 'BN'
-          ? ` (${totalLocked10Excluded}টি লকড +10% প্রফিট ট্রেড লস থেকে বাদ দেওয়া হয়েছে)`
+          ? ` (${totalLocked10Excluded}টি লকড +5.5% প্রফিট ট্রেড লস থেকে বাদ দেওয়া হয়েছে)`
           : lang === 'BANGLISH'
-          ? ` (${totalLocked10Excluded}ta locked +10% profit trade loss theke bad deya hoyeche)`
-          : ` (${totalLocked10Excluded} locked +10% net win${totalLocked10Excluded === 1 ? '' : 's'} excluded)`
+          ? ` (${totalLocked10Excluded}ta locked +5.5% profit trade loss theke bad deya hoyeche)`
+          : ` (${totalLocked10Excluded} locked +5.5% net win${totalLocked10Excluded === 1 ? '' : 's'} excluded)`
         : '';
     if (lang === 'BN') {
-      return `${periodLabel}-এ +10% নেট প্রফিটের আগে ${stats.lossCount}টি ট্রেড SL হিট করেছে${exclNote}। মোট ট্রেড: ${stats.total}টি, +10% প্রফিট: ${stats.win10Count}টি।${sample ? ` লস পেয়ার: ${sample}` : ''}`;
+      return `${periodLabel}-এ +5.5% নেট প্রফিটের আগে ${stats.lossCount}টি ট্রেড SL হিট করেছে${exclNote}। মোট ট্রেড: ${stats.total}টি, +5.5% প্রফিট: ${stats.win10Count}টি।${sample ? ` লস পেয়ার: ${sample}` : ''}`;
     }
     if (lang === 'BANGLISH') {
-      return `${periodLabel}-e +10% net profit er age ${stats.lossCount}ta trade SL hit korse${exclNote}. Mot trade: ${stats.total}ta, +10% profit: ${stats.win10Count}ta.${sample ? ` Loss pair: ${sample}.` : ''}`;
+      return `${periodLabel}-e +5.5% net profit er age ${stats.lossCount}ta trade SL hit korse${exclNote}. Mot trade: ${stats.total}ta, +5.5% profit: ${stats.win10Count}ta.${sample ? ` Loss pair: ${sample}.` : ''}`;
     }
-    return `In ${periodLabel}, ${stats.lossCount} trade${stats.lossCount === 1 ? '' : 's'} hit SL before reaching +10% net profit${exclNote}. Total trades: ${stats.total}, +10% Net Wins: ${stats.win10Count}.${sample ? ` Loss pairs: ${sample}.` : ''}`;
+    return `In ${periodLabel}, ${stats.lossCount} trade${stats.lossCount === 1 ? '' : 's'} hit SL before reaching +5.5% net profit${exclNote}. Total trades: ${stats.total}, +5.5% Net Wins: ${stats.win10Count}.${sample ? ` Loss pairs: ${sample}.` : ''}`;
   }
 
   if (parsed.intent === 'WIN_RATE_SUMMARY') {
     const levPart = bestLev
       ? lang === 'BN'
-        ? ` সেরা লিভারেজ: ${bestLev.leverage}x (${bestLev.wins}টি +10% উইন)।`
+        ? ` সেরা লিভারেজ: ${bestLev.leverage}x (${bestLev.wins}টি +5.5% উইন)।`
         : lang === 'BANGLISH'
-        ? ` Best leverage: ${bestLev.leverage}x (${bestLev.wins}ta +10% win).`
+        ? ` Best leverage: ${bestLev.leverage}x (${bestLev.wins}ta +5.5% win).`
         : ` Best leverage: ${bestLev.leverage}x (${bestLev.wins} wins).`
       : '';
     if (lang === 'BN') {
-      return `${periodLabel}-এ উইন রেট ${stats.winRatePct.toFixed(1)}% (${stats.win10Count}টি +10% নেট প্রফিট বনাম ${stats.lossCount}টি SL লস)। মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)}, গড়: ${fmtSigned(stats.avgNetRoiPct)}।${levPart}`;
+      return `${periodLabel}-এ উইন রেট ${stats.winRatePct.toFixed(1)}% (${stats.win10Count}টি +5.5% নেট প্রফিট বনাম ${stats.lossCount}টি SL লস)। মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)}, গড়: ${fmtSigned(stats.avgNetRoiPct)}।${levPart}`;
     }
     if (lang === 'BANGLISH') {
-      return `${periodLabel}-e win rate ${stats.winRatePct.toFixed(1)}% (${stats.win10Count}ta +10% net profit vs ${stats.lossCount}ta SL loss). Total net ROI: ${fmtSigned(stats.totalNetRoiPct)}, avg: ${fmtSigned(stats.avgNetRoiPct)}.${levPart}`;
+      return `${periodLabel}-e win rate ${stats.winRatePct.toFixed(1)}% (${stats.win10Count}ta +5.5% net profit vs ${stats.lossCount}ta SL loss). Total net ROI: ${fmtSigned(stats.totalNetRoiPct)}, avg: ${fmtSigned(stats.avgNetRoiPct)}.${levPart}`;
     }
-    return `For ${periodLabel}, true Win Rate is ${stats.winRatePct.toFixed(1)}% (${stats.win10Count} +10% Net Wins vs ${stats.lossCount} SL Losses). Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)}, Avg: ${fmtSigned(stats.avgNetRoiPct)}.${levPart}`;
+    return `For ${periodLabel}, true Win Rate is ${stats.winRatePct.toFixed(1)}% (${stats.win10Count} +5.5% Net Wins vs ${stats.lossCount} SL Losses). Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)}, Avg: ${fmtSigned(stats.avgNetRoiPct)}.${levPart}`;
   }
 
   if (parsed.intent === 'PAIR_POSTMORTEM' && parsed.pairLabel) {
@@ -1870,12 +1888,12 @@ function buildNaturalReply(params: {
       ? `currently ACTIVE (${coinHealth.activeTrade.direction} ${coinHealth.activeTrade.leverage}x, live Net ROI: ${fmtSigned(coinHealth.activeTrade.netRoiPct)})`
       : 'not currently ACTIVE';
     if (lang === 'BN') {
-      return `${coinHealth.pair}: ${activePartBn}। ইতিহাস: মোট ${coinHealth.totalTrades}টি ট্রেড — +10% প্রফিট: ${coinHealth.wins}টি, SL লস: ${coinHealth.losses}টি, উইন রেট: ${coinHealth.winRatePct.toFixed(1)}%।`;
+      return `${coinHealth.pair}: ${activePartBn}। ইতিহাস: মোট ${coinHealth.totalTrades}টি ট্রেড — +5.5% প্রফিট: ${coinHealth.wins}টি, SL লস: ${coinHealth.losses}টি, উইন রেট: ${coinHealth.winRatePct.toFixed(1)}%।`;
     }
     if (lang === 'BANGLISH') {
-      return `${coinHealth.pair}: ${activePartBg}. History: mot ${coinHealth.totalTrades}ta trade — +10% profit: ${coinHealth.wins}ta, SL loss: ${coinHealth.losses}ta, win rate: ${coinHealth.winRatePct.toFixed(1)}%.`;
+      return `${coinHealth.pair}: ${activePartBg}. History: mot ${coinHealth.totalTrades}ta trade — +5.5% profit: ${coinHealth.wins}ta, SL loss: ${coinHealth.losses}ta, win rate: ${coinHealth.winRatePct.toFixed(1)}%.`;
     }
-    return `${coinHealth.pair} is ${activePartEn}. History: ${coinHealth.totalTrades} total — ${coinHealth.wins} +10% Net Wins vs ${coinHealth.losses} SL Losses (${coinHealth.winRatePct.toFixed(1)}% win rate).`;
+    return `${coinHealth.pair} is ${activePartEn}. History: ${coinHealth.totalTrades} total — ${coinHealth.wins} +5.5% Net Wins vs ${coinHealth.losses} SL Losses (${coinHealth.winRatePct.toFixed(1)}% win rate).`;
   }
 
   if (parsed.intent === 'INDICATOR_BLAME' && topCulprit) {
@@ -1891,9 +1909,9 @@ function buildNaturalReply(params: {
   if (parsed.intent === 'ALL_SL_AUDIT') {
     const activeLabel = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades}` : `${stats.activeCount} (Unlimited)`;
     if (stats.lossCount === 0) {
-      if (lang === 'BN') return `${periodLabel}-এ কোনো পিওর SL-hit লস ট্রেড নেই! (মোট ট্রেড: ${stats.total}, +10% নেট প্রফিট: ${stats.win10Count}, অ্যাক্টিভ: ${activeLabel})`;
-      if (lang === 'BANGLISH') return `${periodLabel}-e kono pure SL-hit loss trade nei! (Mot trade: ${stats.total}, +10% net profit: ${stats.win10Count}, active: ${activeLabel})`;
-      return `No SL-hit losses before +10% net profit in ${periodLabel}! (Total: ${stats.total}, +10% Net Wins: ${stats.win10Count}, Active: ${activeLabel})`;
+      if (lang === 'BN') return `${periodLabel}-এ কোনো পিওর SL-hit লস ট্রেড নেই! (মোট ট্রেড: ${stats.total}, +5.5% নেট প্রফিট: ${stats.win10Count}, অ্যাক্টিভ: ${activeLabel})`;
+      if (lang === 'BANGLISH') return `${periodLabel}-e kono pure SL-hit loss trade nei! (Mot trade: ${stats.total}, +5.5% net profit: ${stats.win10Count}, active: ${activeLabel})`;
+      return `No SL-hit losses before +5.5% net profit in ${periodLabel}! (Total: ${stats.total}, +5.5% Net Wins: ${stats.win10Count}, Active: ${activeLabel})`;
     }
     const culpritPart = topCulprit
       ? lang === 'BN'
@@ -1914,19 +1932,19 @@ function buildNaturalReply(params: {
   // PORTFOLIO_SUMMARY (friendly complete live summary + best leverage insight)
   const levPart = bestLev
     ? lang === 'BN'
-      ? ` সেরা লিভারেজ: ${bestLev.leverage}x (${bestLev.wins}টি +10% উইন)।`
+      ? ` সেরা লিভারেজ: ${bestLev.leverage}x (${bestLev.wins}টি +5.5% উইন)।`
       : lang === 'BANGLISH'
       ? ` Best leverage: ${bestLev.leverage}x (${bestLev.wins}ta win).`
       : ` Best leverage: ${bestLev.leverage}x (${bestLev.wins} wins).`
     : '';
   const activeLabel = stats.maxActiveTrades > 0 ? `${stats.activeCount}/${stats.maxActiveTrades}` : `${stats.activeCount} (Unlimited)`;
   if (lang === 'BN') {
-    return `${periodLabel} রিপোর্ট: ক্লোজড ${stats.closedCount}টি | +10% নেট প্রফিট: ${stats.win10Count}টি | SL লস: ${stats.lossCount}টি | উইন রেট: ${stats.winRatePct.toFixed(1)}% | মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)} | অ্যাক্টিভ: ${activeLabel}।${levPart}`;
+    return `${periodLabel} রিপোর্ট: ক্লোজড ${stats.closedCount}টি | +5.5% নেট প্রফিট: ${stats.win10Count}টি | SL লস: ${stats.lossCount}টি | উইন রেট: ${stats.winRatePct.toFixed(1)}% | মোট নেট ROI: ${fmtSigned(stats.totalNetRoiPct)} | অ্যাক্টিভ: ${activeLabel}।${levPart}`;
   }
   if (lang === 'BANGLISH') {
-    return `${periodLabel} report: closed ${stats.closedCount}ta | +10% net profit: ${stats.win10Count}ta | SL loss: ${stats.lossCount}ta | win rate: ${stats.winRatePct.toFixed(1)}% | total net ROI: ${fmtSigned(stats.totalNetRoiPct)} | active: ${activeLabel}.${levPart}`;
+    return `${periodLabel} report: closed ${stats.closedCount}ta | +5.5% net profit: ${stats.win10Count}ta | SL loss: ${stats.lossCount}ta | win rate: ${stats.winRatePct.toFixed(1)}% | total net ROI: ${fmtSigned(stats.totalNetRoiPct)} | active: ${activeLabel}.${levPart}`;
   }
-  return `${periodLabel} report: ${stats.closedCount} closed | +10% Net Wins: ${stats.win10Count} | SL Losses: ${stats.lossCount} | Win Rate: ${stats.winRatePct.toFixed(1)}% | Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)} | Active: ${activeLabel}.${levPart}`;
+  return `${periodLabel} report: ${stats.closedCount} closed | +5.5% Net Wins: ${stats.win10Count} | SL Losses: ${stats.lossCount} | Win Rate: ${stats.winRatePct.toFixed(1)}% | Total Net ROI: ${fmtSigned(stats.totalNetRoiPct)} | Active: ${activeLabel}.${levPart}`;
 }
 
 /**
@@ -2063,9 +2081,9 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
   const dateOnlyPool = allowedDateKeys ? allTrades.filter((t) => allowedDateKeys.has(t.dateKey)) : allTrades;
   const win10Trades = filteredPool.filter((t) => t.hit10PctRoi);
   const slLossTrades = filteredPool
-    .filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET'))
+    .filter((t) => !t.hit10PctRoi && t.summaryBucket !== 'BE_LOCK' && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET' || t.summaryBucket === 'SL_8_NET'))
     .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
-  const pendingTrades = filteredPool.filter((t) => !t.hit10PctRoi && !t.slHitBefore10);
+  const pendingTrades = filteredPool.filter((t) => !t.hit10PctRoi && t.summaryBucket !== 'BE_LOCK' && !t.slHitBefore10);
   const closedTrades = filteredPool.filter((t) => t.archived);
   const totalLocked10Excluded = filteredPool.filter((t) => t.hit10PctRoi && (t.status === 'SL HIT' || t.rawData.sl_hit === true)).length;
   const decided = win10Trades.length + slLossTrades.length;
@@ -2090,7 +2108,7 @@ export async function runReadOnlySupabaseSlAudit(parsed: ParsedAIBotQuery): Prom
   // Analyst breakdowns
   const leverageBreakdown = buildLeverageBreakdown(filteredPool.length > 0 ? filteredPool : dateOnlyPool);
   const allWinsPool = dateOnlyPool.filter((t) => t.hit10PctRoi);
-  const allLossesPool = dateOnlyPool.filter((t) => !t.hit10PctRoi && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET'));
+  const allLossesPool = dateOnlyPool.filter((t) => !t.hit10PctRoi && t.summaryBucket !== 'BE_LOCK' && (t.slHitBefore10 || t.summaryBucket === 'LOSS' || t.summaryBucket === 'SL_5_NET' || t.summaryBucket === 'SL_8_NET'));
   const indicatorAnalysis = buildIndicatorAnalysisSummary(
     allWinsPool.length > 0 || allLossesPool.length > 0 ? allWinsPool : allTrades.filter((t) => t.hit10PctRoi),
     allWinsPool.length > 0 || allLossesPool.length > 0 ? allLossesPool : allTrades.filter((t) => !t.hit10PctRoi && t.slHitBefore10)
@@ -2241,7 +2259,7 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
   lines.push(report.replyText);
   lines.push('');
   lines.push(
-    `Active: ${report.liveStats.maxActiveTrades > 0 ? `${report.liveStats.activeCount}/${report.liveStats.maxActiveTrades} (Free: ${report.liveStats.freeSlots})` : `${report.liveStats.activeCount} (Unlimited)`} | +10% Net Wins: ${report.liveStats.win10Count} | SL Losses: ${report.liveStats.lossCount} | Win Rate: ${report.liveStats.winRatePct}%`
+    `Active: ${report.liveStats.maxActiveTrades > 0 ? `${report.liveStats.activeCount}/${report.liveStats.maxActiveTrades} (Free: ${report.liveStats.freeSlots})` : `${report.liveStats.activeCount} (Unlimited)`} | +5.5% Net Wins: ${report.liveStats.win10Count} | SL Losses: ${report.liveStats.lossCount} | Win Rate: ${report.liveStats.winRatePct}%`
   );
 
   if (report.leverageBreakdown.some((l) => l.total > 0)) {
@@ -2256,8 +2274,8 @@ export function formatFullAuditReportText(report: AIBotAuditReport): string {
 
   if (report.nearTpTrades.length > 0 || report.nearSlTrades.length > 0) {
     lines.push('');
-    lines.push(`🎯 Near +10% Net ROI: ${report.nearTpTrades.length} | ⚠️ Near SL: ${report.nearSlTrades.length}`);
-    report.nearTpTrades.forEach((t) => lines.push(`  [NEAR +10%] ${t.pair} ${t.direction} ${t.leverage}x: ${t.netRoiPct >= 0 ? '+' : ''}${t.netRoiPct}%`));
+    lines.push(`🎯 Near +5.5% Net ROI: ${report.nearTpTrades.length} | ⚠️ Near SL: ${report.nearSlTrades.length}`);
+    report.nearTpTrades.forEach((t) => lines.push(`  [NEAR +5.5%] ${t.pair} ${t.direction} ${t.leverage}x: ${t.netRoiPct >= 0 ? '+' : ''}${t.netRoiPct}%`));
     report.nearSlTrades.forEach((t) => lines.push(`  [NEAR SL] ${t.pair} ${t.direction} ${t.leverage}x: ${t.netRoiPct >= 0 ? '+' : ''}${t.netRoiPct}% (SL dist ${t.distanceToSlPct}%)`));
   }
 

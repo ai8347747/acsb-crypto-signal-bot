@@ -71,6 +71,28 @@ async function fetchJsonTimeout(url, timeoutMs = 3500) {
   }
 }
 
+const okxCtValCache = { map: new Map(), fetchedAtMs: 0 };
+
+async function getOkxSwapCtVal(instId, timeoutMs = 3000) {
+  const now = Date.now();
+  if (okxCtValCache.map.size === 0 || now - okxCtValCache.fetchedAtMs > 60 * 60_000) {
+    const res = await fetchJsonTimeout('https://www.okx.com/api/v5/public/instruments?instType=SWAP', timeoutMs);
+    if (Array.isArray(res?.data) && res.data.length > 0) {
+      const nextMap = new Map();
+      for (const inst of res.data) {
+        const id = String(inst?.instId || '').toUpperCase();
+        const ctVal = toNum(inst?.ctVal, 0);
+        if (id && ctVal > 0) nextMap.set(id, ctVal);
+      }
+      if (nextMap.size > 0) {
+        okxCtValCache.map = nextMap;
+        okxCtValCache.fetchedAtMs = now;
+      }
+    }
+  }
+  return okxCtValCache.map.get(String(instId || '').toUpperCase()) || 1;
+}
+
 export async function fetchLightweightDeltaRiverMarketData(symbol, options = {}) {
   const cleanSym = String(symbol || '').trim().toUpperCase();
   const timeoutMs = Math.max(1500, Math.min(6000, Number(options.timeoutMs || 3500)));
@@ -82,6 +104,7 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
   let tradesSource = 'TAKER';
   let depth = null;
   let depthSource = 'NONE';
+  const okxInstId = cleanSym.endsWith('USDT') ? `${cleanSym.replace(/USDT$/, '')}-USDT-SWAP` : '';
 
   // Run aggTrades and depth20 in parallel with safe exchange fallback
   const [tradesRes, depthRes] = await Promise.allSettled([
@@ -144,17 +167,20 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
       }
       if (cleanSym.endsWith('USDT')) {
         const base = cleanSym.replace(/USDT$/, '');
-        const okx = await fetchJsonTimeout(
-          `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(`${base}-USDT-SWAP`)}&limit=100`,
-          timeoutMs
-        );
+        const [okx, ctVal] = await Promise.all([
+          fetchJsonTimeout(
+            `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(okxInstId)}&limit=100`,
+            timeoutMs
+          ),
+          getOkxSwapCtVal(okxInstId, timeoutMs)
+        ]);
         const oList = Array.isArray(okx?.data) ? okx.data : [];
         if (oList.length > 0) {
           return {
             source: 'okx-swap',
             list: oList.map((t) => {
               const p = toNum(t.px);
-              const q = toNum(t.sz);
+              const q = toNum(t.sz) * ctVal;
               const isSell = String(t.side || '').toLowerCase() === 'sell';
               return {
                 id: String(t.tradeId || `${t.ts}-${t.px}`),
@@ -162,6 +188,30 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
                 qty: q,
                 quoteQty: p * q,
                 time: toNum(t.ts),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+          };
+        }
+        const gateTrades = await fetchJsonTimeout(
+          `https://api.gateio.ws/api/v4/futures/usdt/trades?contract=${encodeURIComponent(`${base}_USDT`)}&limit=100`,
+          timeoutMs
+        );
+        if (Array.isArray(gateTrades) && gateTrades.length > 0) {
+          return {
+            source: 'gate-futures',
+            list: gateTrades.map((t) => {
+              const p = toNum(t.price);
+              const signedSz = toNum(t.size);
+              const isSell = signedSz < 0;
+              const q = Math.abs(signedSz);
+              return {
+                id: String(t.id || `${t.create_time_ms}-${t.price}`),
+                price: p,
+                qty: q,
+                quoteQty: p * q,
+                time: toNum(t.create_time_ms, toNum(t.create_time) * 1000),
                 isBuyerMaker: isSell,
                 side: isSell ? 'SELL' : 'BUY'
               };
@@ -230,17 +280,32 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
       }
       if (cleanSym.endsWith('USDT')) {
         const base = cleanSym.replace(/USDT$/, '');
-        const okxBook = await fetchJsonTimeout(
-          `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(`${base}-USDT-SWAP`)}&sz=20`,
-          timeoutMs
-        );
+        const [okxBook, ctVal] = await Promise.all([
+          fetchJsonTimeout(
+            `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(okxInstId)}&sz=20`,
+            timeoutMs
+          ),
+          getOkxSwapCtVal(okxInstId, timeoutMs)
+        ]);
         const ob = Array.isArray(okxBook?.data) ? okxBook.data[0] : null;
         if (Array.isArray(ob?.bids) && Array.isArray(ob?.asks) && ob.bids.length > 0 && ob.asks.length > 0) {
           return {
             source: 'okx-swap',
-            bids: ob.bids.map((r) => [toNum(r[0]), toNum(r[1])]),
-            asks: ob.asks.map((r) => [toNum(r[0]), toNum(r[1])]),
+            bids: ob.bids.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal]),
+            asks: ob.asks.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal]),
             ts: toNum(ob.ts, Date.now())
+          };
+        }
+        const gateBook = await fetchJsonTimeout(
+          `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(`${base}_USDT`)}&limit=20`,
+          timeoutMs
+        );
+        if (Array.isArray(gateBook?.bids) && Array.isArray(gateBook?.asks) && gateBook.bids.length > 0 && gateBook.asks.length > 0) {
+          return {
+            source: 'gate-futures',
+            bids: gateBook.bids.map((r) => [toNum(r.p), toNum(r.s)]),
+            asks: gateBook.asks.map((r) => [toNum(r.p), toNum(r.s)]),
+            ts: Date.now()
           };
         }
         const bgBook = await fetchJsonTimeout(
@@ -443,9 +508,11 @@ export function computeDeltaRiverBonusFromSnapshot({
     domImbalancePct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
   }
 
-  // 5. Recent CVD slope + Stacked Imbalance detection (for Hard Order-Flow Vetoes)
+  // 5. Recent CVD slope + Recent 20-bar CVD window + Stacked Imbalance detection
   const cvdTail = cvdSeries.slice(-5);
   const cvdSlope = cvdTail.length >= 2 ? cvdTail[cvdTail.length - 1].cvd - cvdTail[0].cvd : 0;
+  const recentWindow20 = cvdSeries.slice(-20);
+  const recentCvd = recentWindow20.reduce((s, r) => s + r.barDelta, 0);
   const fallingCvd = cvdSlope < 0 || clusterDelta < 0;
   const risingCvd = cvdSlope > 0 || clusterDelta > 0;
 
@@ -497,13 +564,16 @@ export function computeDeltaRiverBonusFromSnapshot({
   let shortConfirmed = true;
   let longConfirmed = true;
 
-  // Parabolic Volume Profile extension guard (2.2% max away from POC prevents extreme mean-reversion traps without choking trend breakouts)
-  const MAX_POC_DIST_PCT = 0.022;
+  // Parabolic Volume Profile extension guard (2.4% max away from POC prevents extreme mean-reversion traps without choking clean setups)
+  const MAX_POC_DIST_PCT = 0.024;
 
   if (isLong) {
-    const hasPosCvd = runningCvd > 0 && cvdSlope >= 0;
+    const hasPosRecentCvd = (recentCvd > 0 || runningCvd > 0) && cvdSlope >= 0;
+    const hasFreshReclaimFlow = cvdSlope > 0 && clusterDelta > 0;
     const strongBidAbsorption = domImbalancePct >= 15 && clusterDelta > 0;
-    longConfirmed = runningCvd >= 0 ? (hasPosCvd || clusterDelta > 0 || domImbalancePct >= 8) : strongBidAbsorption;
+    longConfirmed = recentCvd >= 0
+      ? (hasPosRecentCvd || clusterDelta > 0 || domImbalancePct >= 8)
+      : (hasFreshReclaimFlow || strongBidAbsorption);
 
     if (stackedSellImbalance && fallingCvd) {
       hardVeto = true;
@@ -513,14 +583,14 @@ export function computeDeltaRiverBonusFromSnapshot({
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_ASK_WALL';
       vetoReason = 'Blocked LONG: Heavy Ask Wall directly above entry with falling CVD';
-    } else if (runningCvd < 0 && clusterDelta < 0) {
+    } else if (recentCvd < 0 && clusterDelta < 0 && cvdSlope <= 0) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_NEG_FLOW';
-      vetoReason = `Blocked LONG: Both cumulative CVD (${runningCvd.toFixed(0)}) and recent Delta (${clusterDelta.toFixed(0)}) are negative`;
-    } else if (runningCvd < 0 && domImbalancePct < 15) {
+      vetoReason = `Blocked LONG: Both 20-bar CVD (${recentCvd.toFixed(0)}) and recent Delta (${clusterDelta.toFixed(0)}) are negative`;
+    } else if (recentCvd < 0 && cvdSlope <= 0 && domImbalancePct < 15) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_NEG_CVD';
-      vetoReason = `Blocked LONG: Negative cumulative CVD (${runningCvd.toFixed(0)}) without strong bid absorption (DOM ${domImbalancePct.toFixed(1)}%)`;
+      vetoReason = `Blocked LONG: Negative 20-bar CVD (${recentCvd.toFixed(0)}) without strong bid absorption (DOM ${domImbalancePct.toFixed(1)}%)`;
     } else if (pocPrice > 0 && (price - pocPrice) / pocPrice > MAX_POC_DIST_PCT) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_SL_ABOVE_POC';
@@ -528,14 +598,17 @@ export function computeDeltaRiverBonusFromSnapshot({
     } else if (!longConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_LONG_UNCONFIRMED';
-      vetoReason = `Blocked LONG: Insufficient bullish order flow (CVD=${runningCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
+      vetoReason = `Blocked LONG: Insufficient bullish order flow (RecentCVD=${recentCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
     }
   } else {
     const pocHvnSupplyRejection =
       (nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone;
-    const cvdNeg = runningCvd < 0 || (clusterDelta < 0 && cvdSlope < 0);
-    const bearishDomOrRejection = domImbalancePct <= -8 || (pocHvnSupplyRejection && domImbalancePct <= -2);
-    shortConfirmed = cvdNeg && bearishDomOrRejection;
+    const cvdNeg = recentCvd < 0 || (clusterDelta < 0 && cvdSlope < 0);
+    const bearishOrderFlowOrDom =
+      domImbalancePct <= -3 ||
+      (pocHvnSupplyRejection && domImbalancePct <= 2) ||
+      (cvdSlope < 0 && clusterDelta < 0);
+    shortConfirmed = cvdNeg && bearishOrderFlowOrDom;
 
     if (stackedBuyImbalance && risingCvd) {
       hardVeto = true;
@@ -552,7 +625,7 @@ export function computeDeltaRiverBonusFromSnapshot({
     } else if (!shortConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_SHORT_UNCONFIRMED';
-      vetoReason = `Blocked SHORT: Needs CVD<0 (${cvdNeg ? 'OK' : 'NO'}) & Bearish DOM/POC/HVN/Supply (${bearishDomOrRejection ? 'OK' : 'NO'})`;
+      vetoReason = `Blocked SHORT: Needs recent CVD<0 (${cvdNeg ? 'OK' : 'NO'}) & Bearish flow/DOM/Supply (${bearishOrderFlowOrDom ? 'OK' : 'NO'})`;
     }
   }
 
@@ -913,13 +986,14 @@ export async function fetchBybitFuturesSentimentFallback(symbol, timeoutMs = 450
 }
 
 /**
- * CoinGlass Pro Multi-Venue Live Derivatives Collector (Binance Futures + Bybit Linear + OKX Swaps).
+ * CoinGlass Pro Multi-Venue Live Derivatives Collector (Binance + Bybit + OKX + Gate.io + Bitget).
  * Pure public APIs with strict per-venue timeout and fail-open behavior inside geo-restricted runners.
  */
 export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
   const cleanSym = String(symbol || '').trim().toUpperCase();
   const baseAsset = cleanSym.replace(/USDT$/, '');
   const okxSwapId = `${baseAsset}-USDT-SWAP`;
+  const gateContract = `${baseAsset}_USDT`;
   const empty = {
     symbol: cleanSym,
     avgFundingPct: null,
@@ -943,7 +1017,10 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     bybOiRes,
     bybLsRes,
     okxOiRes,
-    okxFundRes
+    okxFundRes,
+    okxTakerRes,
+    gateContractRes,
+    bitgetTickerRes
   ] = await Promise.allSettled([
     fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`, timeoutMs),
     fetchJsonTimeout(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(cleanSym)}&period=15m&limit=6`, timeoutMs),
@@ -953,7 +1030,10 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     fetchJsonTimeout(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${encodeURIComponent(cleanSym)}&intervalTime=15min&limit=6`, timeoutMs),
     fetchJsonTimeout(`https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(cleanSym)}&period=15min&limit=1`, timeoutMs),
     fetchJsonTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, timeoutMs),
-    fetchJsonTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, timeoutMs)
+    fetchJsonTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, timeoutMs),
+    fetchJsonTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=15m`, timeoutMs),
+    fetchJsonTimeout(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${encodeURIComponent(gateContract)}`, timeoutMs),
+    fetchJsonTimeout(`https://api.bitget.com/api/v2/mix/market/ticker?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}`, timeoutMs)
   ]);
 
   const sources = [];
@@ -981,7 +1061,31 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
   const okxOiUsd = okxOiRow?.oiUsd ? toNum(okxOiRow.oiUsd, 0) : 0;
   if (okxFundingPct !== null || okxOiUsd > 0) sources.push('OKX');
 
-  const fVals = [binanceFundingPct, bybitFundingPct, okxFundingPct].filter((v) => v !== null && Number.isFinite(v));
+  const gateRow = gateContractRes.status === 'fulfilled' ? gateContractRes.value : null;
+  const gateFundingPct =
+    gateRow?.funding_rate !== undefined && Number.isFinite(Number(gateRow.funding_rate))
+      ? Number((Number(gateRow.funding_rate) * 100).toFixed(4))
+      : null;
+  const gateOiUsd =
+    gateRow?.position_size && gateRow?.mark_price && gateRow?.quanto_multiplier
+      ? toNum(gateRow.position_size, 0) * toNum(gateRow.quanto_multiplier, 1) * toNum(gateRow.mark_price, 0)
+      : 0;
+  if (gateFundingPct !== null || gateOiUsd > 0) sources.push('Gate.io');
+
+  const bitgetRow = bitgetTickerRes.status === 'fulfilled' ? bitgetTickerRes.value?.data?.[0] : null;
+  const bitgetFundingPct =
+    bitgetRow?.fundingRate !== undefined && Number.isFinite(Number(bitgetRow.fundingRate))
+      ? Number((Number(bitgetRow.fundingRate) * 100).toFixed(4))
+      : null;
+  const bitgetOiUsd =
+    bitgetRow?.holdingAmount && bitgetRow?.lastPr
+      ? toNum(bitgetRow.holdingAmount, 0) * toNum(bitgetRow.lastPr, 0)
+      : 0;
+  if (bitgetFundingPct !== null || bitgetOiUsd > 0) sources.push('Bitget');
+
+  const fVals = [binanceFundingPct, bybitFundingPct, okxFundingPct, gateFundingPct, bitgetFundingPct].filter(
+    (v) => v !== null && Number.isFinite(v)
+  );
   const avgFundingPct = fVals.length > 0 ? Number((fVals.reduce((s, x) => s + x, 0) / fVals.length).toFixed(4)) : null;
 
   let bnOiUsd = 0;
@@ -1019,6 +1123,12 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     const latest = bnTaker[bnTaker.length - 1];
     const r = toNum(latest?.buySellRatio, 0);
     if (r > 0) takerBuySellRatio = Number(r.toFixed(3));
+  } else if (okxTakerRes.status === 'fulfilled' && Array.isArray(okxTakerRes.value?.data) && okxTakerRes.value.data.length > 0) {
+    const row = okxTakerRes.value.data[0];
+    // OKX rubik taker-volume row: [ts, sellVol, buyVol]
+    const sellVol = toNum(row?.[1], 0);
+    const buyVol = toNum(row?.[2], 0);
+    if (sellVol > 0 && buyVol > 0) takerBuySellRatio = Number((buyVol / sellVol).toFixed(3));
   }
 
   return {
@@ -1027,7 +1137,9 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     binanceFundingPct,
     bybitFundingPct,
     okxFundingPct,
-    aggregatedOiUsd: Math.round(bnOiUsd + bybitOiUsd + okxOiUsd),
+    gateFundingPct,
+    bitgetFundingPct,
+    aggregatedOiUsd: Math.round(bnOiUsd + bybitOiUsd + okxOiUsd + gateOiUsd + bitgetOiUsd),
     oiChangePct,
     topLongShortRatio,
     takerBuySellRatio,
