@@ -222,11 +222,10 @@ const SUPER_TEN_META: Record<string, { name: string; category: string }> = {
   osc_rsi_14: { name: 'RSI (14)', category: 'Oscillators' },
   osc_ttm_squeeze: { name: 'TTM Squeeze (BB vs KC)', category: 'Oscillators' },
   of_session_vwap: { name: 'Session VWAP & ±2σ Bands', category: 'Orderflow' },
-  of_cvd: { name: 'Cumulative Volume Delta (CVD)', category: 'Orderflow' },
   smc_fvg: { name: 'Fair Value Gap (FVG)', category: 'SMC' },
   smc_mtf_align: { name: 'MTF Trend Alignment (1H/4H)', category: 'SMC' },
-  ml_btc_dump_guard: { name: 'BTC Dump Guard', category: 'Quant ML' },
-  ml_obi_dom: { name: 'Orderbook Imbalance (OBI)', category: 'Quant ML' }
+  ml_btc_dump_guard: { name: 'BTC Dump Guard', category: 'Quant ML' }
+  // of_cvd delegated to DeltaRiver; ml_obi_dom delegated to Bookmap
 };
 
 export function normalizePairQuery(raw: string): {

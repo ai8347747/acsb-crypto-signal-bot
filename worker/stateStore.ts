@@ -111,12 +111,11 @@ export interface PersistedConfluenceState {
   updatedAt: number;
 }
 
+// Order-flow/CVD/VPVR, DOM/L2 liquidity, and Funding/OI (#24 ml_oi_regime, #31 ml_funding_skew) checks are delegated to DeltaRiver, Bookmap, and CoinGlass
 const VETO_CAPABLE_INDICATORS = new Set([
   'smc_chop_14',
   'ml_btc_dump_guard',
-  'vol_mean_rev_z',
-  'ml_funding_skew',
-  'ml_oi_regime'
+  'vol_mean_rev_z'
 ]);
 
 export function recordTradeCalibration(

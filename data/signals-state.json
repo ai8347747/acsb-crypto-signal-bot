@@ -1,55 +1,246 @@
 {
   "version": 2,
   "engine": "CLASSIC_SCANNER",
-  "lastRunAt": "2026-12-29T03:53:45.467Z",
+  "lastRunAt": "2026-12-29T04:20:59.342Z",
   "lastScanSummary": {
     "engine": "CLASSIC_SCANNER",
     "scannedPairs": 151,
     "universeSize": 151,
-    "activeSignalsCount": 0,
+    "activeSignalsCount": 1,
     "maxActiveTrades": 0,
-    "newSignalsGenerated": 0,
+    "newSignalsGenerated": 1,
     "tpHitsThisRun": 0,
     "slHitsThisRun": 0,
     "conflictResolutionMode": "STRICT",
     "oppositeFlipCooldownMinutes": 20,
     "conflictSkippedCount": 0,
     "mutexLockCount": 0,
-    "lockBlocks": [],
+    "lockBlocks": [
+      {
+        "symbol": "PIPPINUSDT",
+        "pair": "PIPPIN/USDT",
+        "direction": "SHORT",
+        "badge": "VETO: DR_VETO_SHORT_SL_BELOW_POC",
+        "reason": "Blocked SHORT: Parabolic extension -6.60% below POC ($0.010481)",
+        "score": 87,
+        "blockedAtMs": 1798518067268
+      },
+      {
+        "symbol": "THEUSDT",
+        "pair": "THE/USDT",
+        "direction": "SHORT",
+        "badge": "VETO: DR_VETO_SHORT_SL_BELOW_POC",
+        "reason": "Blocked SHORT: Parabolic extension -5.30% below POC ($0.021932)",
+        "score": 87,
+        "blockedAtMs": 1798518067913
+      },
+      {
+        "symbol": "IDUSDT",
+        "pair": "ID/USDT",
+        "direction": "SHORT",
+        "badge": "VETO: DR_SHORT_UNCONFIRMED",
+        "reason": "Blocked SHORT: Needs recent CVD<0 (OK) & Bearish flow/DOM/Supply (NO)",
+        "score": 87,
+        "blockedAtMs": 1798518070802
+      }
+    ],
     "topScores": [
       {
-        "symbol": "HUMAUSDT",
+        "symbol": "RIVERUSDT",
         "direction": "LONG",
         "sequenceUsed": "LONG_SEQUENCE",
         "score": 90
       },
       {
-        "symbol": "USELESSUSDT",
+        "symbol": "MAGICUSDT",
         "direction": "SHORT",
         "sequenceUsed": "SHORT_SEQUENCE",
-        "score": 82
+        "score": 90
       },
       {
-        "symbol": "MAGMAUSDT",
-        "direction": "LONG",
-        "sequenceUsed": "LONG_SEQUENCE",
-        "score": 76
+        "symbol": "PIPPINUSDT",
+        "direction": "SHORT",
+        "sequenceUsed": "SHORT_SEQUENCE",
+        "score": 87
       },
       {
-        "symbol": "ZECUSDT",
-        "direction": "LONG",
-        "sequenceUsed": "LONG_SEQUENCE",
-        "score": 76
+        "symbol": "THEUSDT",
+        "direction": "SHORT",
+        "sequenceUsed": "SHORT_SEQUENCE",
+        "score": 87
       },
       {
-        "symbol": "HOMEUSDT",
-        "direction": "LONG",
-        "sequenceUsed": "LONG_SEQUENCE",
-        "score": 76
+        "symbol": "DYMUSDT",
+        "direction": "SHORT",
+        "sequenceUsed": "SHORT_SEQUENCE",
+        "score": 87
       }
     ]
   },
-  "activeSignals": [],
+  "activeSignals": [
+    {
+      "id": "acsb-dymusdt-1798518069810",
+      "symbol": "DYMUSDT",
+      "pair": "DYM/USDT",
+      "direction": "SHORT",
+      "leverageNum": 5,
+      "leverageLabel": "Cross 5x",
+      "entryPrice": 0.008374,
+      "entryRange": "0.0083531 - 0.0083949",
+      "stopLossPrice": 0.00849961,
+      "stopLossFormatted": "0.0084996",
+      "stopLossDetail": "(-1.50% | -7.5% gross)",
+      "targets": [
+        {
+          "level": 1,
+          "label": "TP1 (+5.5% Net)",
+          "price": 0.008273512,
+          "priceFormatted": "0.0082735",
+          "expectedRoiPct": 5.5,
+          "hit": false,
+          "hitAtMs": null
+        }
+      ],
+      "margin": 50,
+      "marginLabel": "$50.00 (Risk $3.75 / 1.50%)",
+      "positionSizeUsd": 250,
+      "positionSizeLabel": "$250.00 (1.50% SL)",
+      "riskReward": "0.69:1 Net (BE)",
+      "baseScore": 87,
+      "score": 100,
+      "deltaRiverBonus": {
+        "bonusPoints": 15,
+        "triadBonusPoints": 17,
+        "confirmedPillars": 2,
+        "maxBonus": 15,
+        "matchedTags": [
+          "CVD-",
+          "Supply Zone",
+          "Ask Wall",
+          "Taker 0.74"
+        ],
+        "feedMode": "LIVE",
+        "stale": false,
+        "tradesSource": "binance-spot",
+        "depthSource": "binance-spot",
+        "cvd": -75237044.1,
+        "cvdSlope": -193661.2,
+        "clusterDelta": -302945.2,
+        "domImbalancePct": 28.6,
+        "stackedBuyImbalance": false,
+        "stackedSellImbalance": false,
+        "hasBidWall": true,
+        "hasAskWall": true,
+        "bookmap": {
+          "buyIcebergCount": 0,
+          "sellIcebergCount": 0,
+          "upStopRunCount": 0,
+          "downStopRunCount": 0,
+          "majorBidWallNear": true,
+          "majorAskWallNear": false,
+          "majorBidWallUsd": 5030,
+          "majorAskWallUsd": 0,
+          "bookmapBonusPoints": 0,
+          "bookmapTags": []
+        },
+        "coinglass": {
+          "magnetBias": "SHORT_SQUEEZE_MAGNET",
+          "totalLongLiqUsd": 437949,
+          "totalShortLiqUsd": 582843,
+          "longSlZoneUsd": 1458,
+          "shortSlZoneUsd": 45465,
+          "avgFundingPct": -0.0147,
+          "oiChangePct": -0.73,
+          "takerBuySellRatio": 0.742,
+          "topLongShortRatio": 1.26,
+          "aggregatedOiUsd": 3970934,
+          "sources": [
+            "Binance",
+            "Bybit",
+            "Gate.io",
+            "Bitget"
+          ],
+          "bonusPoints": 2,
+          "hardVeto": false,
+          "vetoCode": null,
+          "vetoReason": null,
+          "tags": [
+            "Taker 0.74"
+          ]
+        },
+        "hardVeto": false,
+        "vetoCode": null,
+        "vetoReason": null,
+        "shortConfirmed": true,
+        "pocPrice": 0.0082849375,
+        "vahPrice": 0.008857,
+        "valPrice": 0.008221375000000001,
+        "summaryLine": "Triad +17 (LIVE, 2/3) · CVD-, Supply Zone, Ask Wall, Taker 0.74"
+      },
+      "deltaRiverTags": [
+        "CVD-",
+        "Supply Zone",
+        "Ask Wall",
+        "Taker 0.74"
+      ],
+      "shadowMode": false,
+      "signalMode": "LIVE",
+      "autoExecution": false,
+      "analysisSentiment": "Bearish",
+      "reasonBreakdown": "1H EMA21/50 Downtrend | 15m RSI(62→61) Reclaim | 4-Bar CVD Flow",
+      "indicatorSnapshot": {
+        "engine": "CLASSIC_SCANNER",
+        "sequenceUsed": "SHORT_SEQUENCE",
+        "adx15m": 21.14,
+        "adxPrev15m": 20.29,
+        "adxRising15m": true,
+        "plusDi15m": 22.6,
+        "minusDi15m": 11.6,
+        "rsi15m": 61.31,
+        "atr15mPct": 0.588,
+        "ema21DistAtr15m": -1.08,
+        "ribbonAligned15m": false,
+        "ema200Aligned1h": false,
+        "st15m": -1,
+        "st1h": -1,
+        "macdHist15m": 0.000014,
+        "volumeRatio": 1,
+        "htf1hTrend": "BEARISH",
+        "htf4hTrend": "BULLISH",
+        "btcTrendBias": 29.6,
+        "btcVolRatio": 0.66,
+        "btcDrop1BarPct": 0.194,
+        "btcDrop4BarPct": 0.659,
+        "fundingRatePct": -0.041,
+        "oiChangePct": -0.45,
+        "topLongShortRatio": 2.206
+      },
+      "source": "CLASSIC_SCANNER_WORKER",
+      "timeframe": "15m",
+      "exchange": "Binance",
+      "createdAtMs": 1798518069810,
+      "lastCheckedAtMs": 1798518069810,
+      "highestPriceSinceSignal": 0.008374,
+      "lowestPriceSinceSignal": 0.008374,
+      "highestTpHit": 0,
+      "stoppedOut": false,
+      "stoppedOutAtMs": null,
+      "status": "MONITORING",
+      "telegramMessageId": null,
+      "originalStopLossPrice": 0.00849961,
+      "beArmed": false,
+      "beStopPrice": null,
+      "beAlertSent": false,
+      "closedByBeLock": false,
+      "newAlertSent": false,
+      "tp1AlertSent": false,
+      "tp2AlertSent": false,
+      "slAlertSent": false,
+      "entryTelegramSent": false,
+      "slTelegramSent": false,
+      "triadPromoted": false
+    }
+  ],
   "closedSignals": [
     {
       "id": "ft-riverusdt-1798043275133",

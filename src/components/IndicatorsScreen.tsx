@@ -369,61 +369,69 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
     return ind.enabled && !pausedByRegime;
   }).length;
 
-  const longSeqSummary = useMemo(() => {
-    const longInds = indicators.filter((i) => i.sequenceSide === 'LONG');
+  // Order-flow/CVD/VPVR (LONG #18 of_cvd, SHORT #20 of_delta_slope, #22 of_vpvr),
+  // DOM/L2 liquidity (SHORT #32 ml_obi_dom), and Funding/OI (LONG #24 ml_oi_regime, SHORT #31 ml_funding_skew)
+  // are delegated to DeltaRiver, Bookmap, and CoinGlass. Sequence scorePct weights strictly over remaining active TA/Trend/Risk filters.
+  const computeActiveSeqSummary = (side: 'LONG' | 'SHORT') => {
+    const seqInds = indicators.filter((i) => i.sequenceSide === side);
     let passed = 0;
     let waiting = 0;
     let blocked = 0;
     let unavailable = 0;
-    longInds.forEach((ind) => {
-      const st = telemetry?.perIndicatorState[ind.id]?.sequenceStatus;
-      if (st === 'PASS') passed++;
-      else if (st === 'VETO') blocked++;
-      else if (st === 'UNAVAILABLE') unavailable++;
-      else waiting++;
-    });
-    const scorePct = longInds.length > 0 ? Math.round((passed / longInds.length) * 100) : 0;
-    return {
-      direction: 'LONG' as const,
-      scorePct,
-      passedCount: passed,
-      waitingCount: waiting,
-      blockedCount: blocked,
-      unavailableCount: unavailable,
-      totalCount: longInds.length,
-      action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
-      vetoReasons: (quant65?.longSequence?.vetoReasons ?? []) as string[],
-      topPassingNames: (quant65?.longSequence?.topPassingNames ?? []) as string[]
-    };
-  }, [quant65, indicators, telemetry]);
+    let activeWeightSum = 0;
+    let passWeightSum = 0;
+    let vetoPenaltySum = 0;
 
-  const shortSeqSummary = useMemo(() => {
-    const shortInds = indicators.filter((i) => i.sequenceSide === 'SHORT');
-    let passed = 0;
-    let waiting = 0;
-    let blocked = 0;
-    let unavailable = 0;
-    shortInds.forEach((ind) => {
-      const st = telemetry?.perIndicatorState[ind.id]?.sequenceStatus;
-      if (st === 'PASS') passed++;
-      else if (st === 'VETO') blocked++;
-      else if (st === 'UNAVAILABLE') unavailable++;
-      else waiting++;
+    seqInds.forEach((ind) => {
+      const pausedByRegime = regimeAutoPauseEnabled && isSidewaysRegime && ind.category === 'Trend';
+      const reading = telemetry?.perIndicatorState[ind.id];
+      const st = reading?.sequenceStatus;
+      if (st === 'UNAVAILABLE') {
+        unavailable++;
+        return;
+      }
+      if (!ind.enabled || pausedByRegime) {
+        return;
+      }
+      const w = Math.max(0.1, ind.weight * (ind.voteMultiplier / 3) * (reading?.dynamicWeight ?? 0.5));
+      activeWeightSum += w;
+      if (st === 'PASS') {
+        passed++;
+        passWeightSum += w;
+      } else if (st === 'VETO') {
+        blocked++;
+        vetoPenaltySum += w * 0.45;
+      } else {
+        waiting++;
+      }
     });
-    const scorePct = shortInds.length > 0 ? Math.round((passed / shortInds.length) * 100) : 0;
+
+    const rawScorePct = activeWeightSum > 0 ? ((passWeightSum - vetoPenaltySum) / activeWeightSum) * 100 : 0;
+    const scorePct = Math.max(0, Math.min(100, Math.round(rawScorePct)));
+    const qSeq = side === 'LONG' ? quant65?.longSequence : quant65?.shortSequence;
     return {
-      direction: 'SHORT' as const,
+      direction: side,
       scorePct,
       passedCount: passed,
       waitingCount: waiting,
       blockedCount: blocked,
       unavailableCount: unavailable,
-      totalCount: shortInds.length,
+      totalCount: seqInds.length,
       action: blocked > 0 ? ('BLOCKED' as const) : scorePct >= 75 ? ('SIGNAL_READY' as const) : ('BUILDING' as const),
-      vetoReasons: (quant65?.shortSequence?.vetoReasons ?? []) as string[],
-      topPassingNames: (quant65?.shortSequence?.topPassingNames ?? []) as string[]
+      vetoReasons: (qSeq?.vetoReasons ?? []) as string[],
+      topPassingNames: (qSeq?.topPassingNames ?? []) as string[]
     };
-  }, [quant65, indicators, telemetry]);
+  };
+
+  const longSeqSummary = useMemo(
+    () => computeActiveSeqSummary('LONG'),
+    [quant65, indicators, telemetry, regimeAutoPauseEnabled, isSidewaysRegime]
+  );
+
+  const shortSeqSummary = useMemo(
+    () => computeActiveSeqSummary('SHORT'),
+    [quant65, indicators, telemetry, regimeAutoPauseEnabled, isSidewaysRegime]
+  );
 
   const filteredIndicators = indicators.filter((ind) => {
     const perf = perIndicatorPerf[ind.id];
@@ -946,7 +954,7 @@ export const IndicatorsScreen: React.FC<InstitutionalTerminalProps> = ({ setCurr
                           isLongGroup ? 'text-emerald-300' : 'text-rose-300'
                         }`}
                       >
-                        {group} · {groupItems.length} Steps
+                        {group} · {groupItems.length} {groupItems.length === 1 ? 'Step' : 'Steps'}
                       </div>
                       <div className="text-[10px] font-mono tabular-nums text-slate-400">
                         {activeInGroup}/{groupItems.length} ON · {seqSummary.scorePct}% Aligned · {seqSummary.passedCount} PASS

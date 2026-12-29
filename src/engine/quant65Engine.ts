@@ -1,17 +1,19 @@
 /**
  * Pure TypeScript Zero-Mock Asymmetric Quantitative Engine
- * Reorganized into two dedicated directional search pipelines (56 total active indicators):
- *   1. LONG SEQUENCE  (24 ordered indicators, #01..#24) -> Searches & approves LONG setups only
- *   2. SHORT SEQUENCE (32 ordered indicators, #01..#32) -> Searches & approves SHORT setups only
+ * Reorganized into two dedicated directional search pipelines (50 active indicators):
+ *   1. LONG SEQUENCE  (22 ordered indicators, #01..#22) -> Searches & approves LONG setups only
+ *   2. SHORT SEQUENCE (28 ordered indicators, #01..#28) -> Searches & approves SHORT setups only
  *
  * Key upgrades:
- * - Zero dead/redundant/always-neutral stubs (17 low-value indicators permanently removed).
+ * - Zero dead/redundant/always-neutral stubs; redundant Order-flow (LONG #18 CVD Spread,
+ *   SHORT #20 Net Delta/CVD Slope, SHORT #22 VPVR/POC), Funding/OI (LONG #24 OI Regime,
+ *   SHORT #31 Funding Crowd/Rate), and L2 Orderbook OBI (SHORT #32) are delegated directly
+ *   to DeltaRiver, Bookmap, and CoinGlass.
  * - Added empirically validated asymmetric indicators from 428 live forward-tested trades:
  *     * long_adx_exhaustion_guard (prevents 0W/19L ADX>42 overextended LONG chases)
  *     * osc_macd_bear (7W/0L = 100% WR SHORT edge)
  *     * short_htf_bear_lock, short_ema_ribbon_bear (75% WR), short_supertrend_bear,
  *       short_adx_bear_impulse, short_rsi_zone, short_atr_cushion
- * - Up-to-date fallbacks for Bybit OHLCV delta (close-location volume delta) & 30-bar funding history.
  * - Real-time LONG & SHORT directional pipeline verdicts alongside backward-compatible cluster scores.
  */
 
@@ -27,7 +29,8 @@ export type QuantClusterName =
   | 'Quantitative & Statistical ML';
 
 export type QuantIndicator65Id =
-  // === LONG SEQUENCE (24 ordered indicators, #01..#24) ===
+  // === LONG SEQUENCE (22 ordered indicators, #01..#22) ===
+  // Order-flow (#18 CVD Spread) and Funding/OI (#24 ΔOI Regime) are delegated to DeltaRiver and CoinGlass.
   | 'smc_mtf_align'
   | 'ml_btc_dump_guard'
   | 'tr_ema_ribbon'
@@ -45,14 +48,14 @@ export type QuantIndicator65Id =
   | 'vol_atr_pct'
   | 'of_vol_sma20'
   | 'of_session_vwap'
-  | 'of_cvd'
   | 'of_obv'
   | 'smc_order_blocks'
   | 'smc_wyckoff'
   | 'smc_fib_gp'
   | 'ml_lorentzian_knn'
-  | 'ml_oi_regime'
-  // === SHORT SEQUENCE (32 ordered indicators, #01..#32) ===
+  // === SHORT SEQUENCE (28 ordered indicators, #01..#28) ===
+  // Order-flow (#20 Net Delta/CVD Slope, #22 VPVR/POC), DOM/L2 (#32 OBI), and Funding/OI (#31)
+  // are delegated to DeltaRiver, Bookmap, and CoinGlass.
   | 'short_htf_bear_lock'
   | 'ml_btc_beta'
   | 'short_ema_ribbon_bear'
@@ -72,9 +75,7 @@ export type QuantIndicator65Id =
   | 'vol_mean_rev_z'
   | 'short_atr_cushion'
   | 'of_vol_climax'
-  | 'of_delta_slope'
   | 'of_cmf_20'
-  | 'of_vpvr'
   | 'of_force_index'
   | 'smc_bos_choch'
   | 'smc_fvg'
@@ -82,9 +83,7 @@ export type QuantIndicator65Id =
   | 'smc_wick_sweep'
   | 'smc_chop_14'
   | 'smc_weis_wave'
-  | 'ml_spot_perp_basis'
-  | 'ml_funding_skew'
-  | 'ml_obi_dom';
+  | 'ml_spot_perp_basis';
 
 export interface QuantCandleBar {
   openTime: number;
@@ -278,13 +277,11 @@ export const LONG_SEQUENCE_ORDER: QuantIndicator65Id[] = [
   'vol_atr_pct',
   'of_vol_sma20',
   'of_session_vwap',
-  'of_cvd',
   'of_obv',
   'smc_order_blocks',
   'smc_wyckoff',
   'smc_fib_gp',
-  'ml_lorentzian_knn',
-  'ml_oi_regime'
+  'ml_lorentzian_knn'
 ];
 
 export const SHORT_SEQUENCE_ORDER: QuantIndicator65Id[] = [
@@ -307,9 +304,7 @@ export const SHORT_SEQUENCE_ORDER: QuantIndicator65Id[] = [
   'vol_mean_rev_z',
   'short_atr_cushion',
   'of_vol_climax',
-  'of_delta_slope',
   'of_cmf_20',
-  'of_vpvr',
   'of_force_index',
   'smc_bos_choch',
   'smc_fvg',
@@ -317,9 +312,7 @@ export const SHORT_SEQUENCE_ORDER: QuantIndicator65Id[] = [
   'smc_wick_sweep',
   'smc_chop_14',
   'smc_weis_wave',
-  'ml_spot_perp_basis',
-  'ml_funding_skew',
-  'ml_obi_dom'
+  'ml_spot_perp_basis'
 ];
 
 const SEQUENCE_LOOKUP = new Map<QuantIndicator65Id, { side: QuantSequenceSide; step: number }>();
@@ -799,29 +792,10 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
   const btcDumpVeto = btcSourceLive && (btcLastRetPct < -1.2 || btc4BarPct < -1.8 || ((btcLastRetPct <= -0.60 || btc4BarPct <= -1.25) && btcVolRatio >= 1.25));
   const btcPumpVeto = btcSourceLive && (btcLastRetPct > 1.2 || btc4BarPct > 1.8 || ((btcLastRetPct >= 0.55 || btc4BarPct >= 1.10) && btcVolRatio >= 1.10));
 
-  // Shared Volume Delta (real takerBuyBaseVol / aggTrades OR close-location volume delta fallback)
-  const hasRealTaker = bars.some((b) => typeof b.takerBuyBaseVol === 'number' && Number.isFinite(b.takerBuyBaseVol) && b.takerBuyBaseVol > 0);
-  const barDeltas = bars.map((b) => {
-    if (typeof b.takerBuyBaseVol === 'number' && Number.isFinite(b.takerBuyBaseVol) && b.takerBuyBaseVol > 0) {
-      return 2 * b.takerBuyBaseVol - b.volume;
-    }
-    const sp = b.high - b.low;
-    return sp > 1e-12 ? ((2 * b.close - b.high - b.low) / sp) * b.volume : 0;
-  });
-  const deltaModeLabel = hasRealTaker ? 'TakerVol' : 'CLV-Delta';
-  const cvdArr: number[] = [];
-  let cSum = 0;
-  for (const d of barDeltas) {
-    cSum += d;
-    cvdArr.push(cSum);
-  }
-  const cvdEma = emaSeries(cvdArr, 14);
-  const cvdSpread = cvdArr.map((v, i) => v - cvdEma[i]);
-  const { rawZ: cvdZ, scaled: cvdScore } = zScoreLast(cvdSpread, 50);
-
-  const deltaEma5 = emaSeries(barDeltas, 5);
-  const slopeArr = deltaEma5.map((v, i) => (i >= 5 ? v - deltaEma5[i - 5] : 0));
-  const { rawZ: dsZ, scaled: dsScore } = zScoreLast(slopeArr, 50);
+  // Order-flow CVD Spread (#18 of_cvd), Net Delta 5-Bar Slope (#20 of_delta_slope),
+  // and VPVR/POC (#22 of_vpvr) checks are delegated to DeltaRiver.
+  // Funding/OI checks (#24 ml_oi_regime, #31 ml_funding_skew) are delegated to CoinGlass.
+  // L2/DOM orderbook imbalance (#32 ml_obi_dom) is delegated to Bookmap.
 
   // Order Blocks & Fair Value Gaps (shared SMC detection)
   const unmitigatedObs: QuantZoneBox[] = [];
@@ -1294,21 +1268,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     )
   );
 
-  // L18. Cumulative Volume Delta (CVD) w/ Close-Location Fallback
-  indicators.push(
-    makeInd(
-      'of_cvd',
-      'Cumulative Volume Delta (CVD)',
-      clFlow,
-      cvdScore > 0.15 ? 'BULLISH' : cvdScore < -0.15 ? 'BEARISH' : 'NEUTRAL',
-      cvdScore,
-      cvdZ,
-      Math.max(25, Math.abs(cvdScore) * 100),
-      `CVD Spread Z=${cvdZ >= 0 ? '+' : ''}${cvdZ.toFixed(2)}σ (${deltaModeLabel})`,
-      getWr('of_cvd'),
-      volRegimeFit
-    )
-  );
+  // Order-flow Cumulative Volume / CVD Spread (#18 of_cvd) removed — delegated to DeltaRiver.
 
   // L19. On-Balance Volume (OBV)
   const obv: number[] = [0];
@@ -1450,70 +1410,10 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     );
   }
 
-  // L24. Open Interest & Positioning Regime
-  if (Array.isArray(input.openInterestHistory) && input.openInterestHistory.length >= 4) {
-    const oi = input.openInterestHistory;
-    const prevOi = oi[Math.max(0, oi.length - 4)];
-    const oiDelta = prevOi > 0 ? ((oi[oi.length - 1] - prevOi) / prevOi) * 100 : 0;
-    const pPrev = closes[Math.max(0, n - 4)];
-    const pDelta = pPrev > 0 ? ((lastClose - pPrev) / pPrev) * 100 : 0;
-    let oiSig: QuantSignalDirection = 'NEUTRAL';
-    let oiScore = 0;
-    let oiLabel = 'Balanced OI';
-    if (pDelta > 0 && oiDelta >= 0.15) {
-      oiSig = 'BULLISH';
-      oiScore = clipUnit(Math.max(0.45, Math.min(1, oiDelta / 2.5)));
-      oiLabel = 'New Long Buildup';
-    } else if (pDelta < 0 && oiDelta >= 0.15) {
-      oiSig = 'BEARISH';
-      oiScore = -clipUnit(Math.max(0.45, Math.min(1, oiDelta / 2.5)));
-      oiLabel = 'Short Buildup Pressure';
-    } else if (pDelta > 0 && oiDelta < -0.25) {
-      oiSig = 'BEARISH';
-      oiScore = -0.6;
-      oiLabel = 'Short Squeeze Fade Risk';
-    } else if (pDelta < 0 && oiDelta < -0.25) {
-      oiSig = 'BULLISH';
-      oiScore = 0.45;
-      oiLabel = 'Long Flush Exhaustion';
-    }
-    indicators.push(
-      makeInd(
-        'ml_oi_regime',
-        'Open Interest Long Buildup',
-        clMl,
-        oiSig,
-        oiScore,
-        oiDelta,
-        Math.max(35, Math.min(95, Math.abs(oiDelta) * 45 + 35)),
-        `${oiLabel} (ΔP=${pDelta >= 0 ? '+' : ''}${pDelta.toFixed(2)}%, ΔOI=${oiDelta >= 0 ? '+' : ''}${oiDelta.toFixed(2)}%)`,
-        getWr('ml_oi_regime'),
-        mlRegimeFit
-      )
-    );
-  } else {
-    // Deterministic volume participation fallback when OI series unavailable (e.g. spot-only pair or historical slice)
-    const pPrev4 = closes[Math.max(0, n - 4)];
-    const p4Pct = pPrev4 > 0 ? ((lastClose - pPrev4) / pPrev4) * 100 : 0;
-    const partScore = clipUnit(Math.tanh(p4Pct * 0.6) * (volRatioNow >= 1.0 ? 0.8 : 0.45));
-    indicators.push(
-      makeInd(
-        'ml_oi_regime',
-        'Open Interest Long Buildup',
-        clMl,
-        partScore > 0.25 ? 'BULLISH' : partScore < -0.25 ? 'BEARISH' : 'NEUTRAL',
-        partScore,
-        p4Pct,
-        Math.max(30, Math.abs(partScore) * 100),
-        `Participation Proxy (4b=${p4Pct >= 0 ? '+' : ''}${p4Pct.toFixed(2)}%, Vol=${volRatioNow.toFixed(2)}x)`,
-        getWr('ml_oi_regime'),
-        mlRegimeFit
-      )
-    );
-  }
+  // Funding/OI & ΔOI Regime (#24 ml_oi_regime) removed — delegated to CoinGlass.
 
   // =========================================================================
-  // PART 2: SHORT SEQUENCE (#01..#32) — Searches & approves SHORT setups ONLY
+  // PART 2: SHORT SEQUENCE (#01..#28) — Searches & approves SHORT setups ONLY
   // =========================================================================
 
   // S01. NEW: HTF 1H/4H Bearish Macro Lock
@@ -1965,21 +1865,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     )
   );
 
-  // S20. Net Delta 5-Bar Slope (w/ Close-Location Fallback)
-  indicators.push(
-    makeInd(
-      'of_delta_slope',
-      'Net Delta 5-Bar Slope',
-      clFlow,
-      dsScore < -0.15 ? 'BEARISH' : dsScore > 0.15 ? 'BULLISH' : 'NEUTRAL',
-      dsScore,
-      dsZ,
-      Math.max(25, Math.abs(dsScore) * 100),
-      `5-bar Delta Slope Z=${dsZ >= 0 ? '+' : ''}${dsZ.toFixed(2)}σ (${deltaModeLabel})`,
-      getWr('of_delta_slope'),
-      volRegimeFit
-    )
-  );
+  // Order-flow Net Delta / CVD Slope (#20 of_delta_slope) removed — delegated to DeltaRiver.
 
   // S21. Chaikin Money Flow (CMF 20)
   const cmfSlice = bars.slice(-Math.min(20, n));
@@ -2008,51 +1894,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     )
   );
 
-  // S22. VPVR Value Area Rejection
-  const vpvrBars = bars.slice(-Math.min(60, n));
-  const vLo = Math.min(...vpvrBars.map((b) => b.low));
-  const vHi = Math.max(...vpvrBars.map((b) => b.high));
-  const bins = new Array<number>(24).fill(0);
-  const vStep = Math.max((vHi - vLo) / 24, 1e-12);
-  for (const b of vpvrBars) {
-    const bi = Math.max(0, Math.min(23, Math.floor((b.close - vLo) / vStep)));
-    bins[bi] += b.volume;
-  }
-  let pocIdx = 0;
-  for (let i = 1; i < 24; i++) if (bins[i] > bins[pocIdx]) pocIdx = i;
-  const totalVol = bins.reduce((a, b) => a + b, 0);
-  let vaVol = bins[pocIdx];
-  let vaLo = pocIdx;
-  let vaHi = pocIdx;
-  while (vaVol < totalVol * 0.7 && (vaLo > 0 || vaHi < 23)) {
-    const nextLo = vaLo > 0 ? bins[vaLo - 1] : -1;
-    const nextHi = vaHi < 23 ? bins[vaHi + 1] : -1;
-    if (nextHi >= nextLo) {
-      vaHi++;
-      vaVol += Math.max(0, nextHi);
-    } else {
-      vaLo--;
-      vaVol += Math.max(0, nextLo);
-    }
-  }
-  const pocPrice = vLo + (pocIdx + 0.5) * vStep;
-  const valPrice = vLo + vaLo * vStep;
-  const vahPrice = vLo + (vaHi + 1) * vStep;
-  const vpvrScore = clipUnit(lastClose > vahPrice ? 0.8 : lastClose < valPrice ? -0.8 : ((lastClose - pocPrice) / Math.max(vahPrice - valPrice, atr14)) * 0.85);
-  indicators.push(
-    makeInd(
-      'of_vpvr',
-      'VPVR Value Area Breakdown',
-      clFlow,
-      vpvrScore < -0.18 ? 'BEARISH' : vpvrScore > 0.25 ? 'BULLISH' : 'NEUTRAL',
-      vpvrScore,
-      pocPrice,
-      Math.max(30, Math.abs(vpvrScore) * 100),
-      `Close ${lastClose >= pocPrice ? 'above' : 'below'} POC=${pocPrice.toPrecision(5)} [VAL=${valPrice.toPrecision(5)}, VAH=${vahPrice.toPrecision(5)}]`,
-      getWr('of_vpvr'),
-      volRegimeFit
-    )
-  );
+  // Order-flow VPVR Value Area / POC (#22 of_vpvr) removed — delegated to DeltaRiver.
 
   // S23. Force Index (13)
   const rawForce = bars.map((b, i) => (i > 0 ? (b.close - bars[i - 1].close) * b.volume : 0));
@@ -2255,101 +2097,8 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     );
   }
 
-  // S31. Funding Rate Z-Score & Short-Squeeze Shield
-  if (Array.isArray(input.fundingRatesPct) && input.fundingRatesPct.length >= 3) {
-    const fArr = input.fundingRatesPct;
-    const { rawZ: fZ } = zScoreLast(fArr, 30);
-    const latestF = fArr[fArr.length - 1];
-    const fMean = mean(fArr);
-    const fSd = Math.max(stdDev(fArr), 1e-9);
-    const fSkew = mean(fArr.map((x) => ((x - fMean) / fSd) ** 3));
-    const crowdedShortVeto = latestF <= -0.04 || fZ < -1.8;
-    const crowdedLongBear = latestF >= 0.03 || fZ > 1.8;
-    const fSig: QuantSignalDirection = crowdedShortVeto ? 'BULLISH' : crowdedLongBear ? 'BEARISH' : 'NEUTRAL';
-    indicators.push(
-      makeInd(
-        'ml_funding_skew',
-        'Funding Crowd & Squeeze Shield',
-        clMl,
-        fSig,
-        clipUnit(-fZ / 2.2),
-        latestF,
-        Math.max(35, Math.min(100, Math.abs(fZ) * 40 + 25)),
-        `Funding=${latestF.toFixed(4)}%, Z=${fZ >= 0 ? '+' : ''}${fZ.toFixed(2)}σ, Skew=${fSkew.toFixed(2)} (${crowdedShortVeto ? 'SHORT CROWD SQUEEZE VETO' : crowdedLongBear ? 'Crowded Longs' : 'Clear'})`,
-        getWr('ml_funding_skew'),
-        mlRegimeFit,
-        { vetoShort: crowdedShortVeto }
-      )
-    );
-  } else if (Array.isArray(input.fundingRatesPct) && input.fundingRatesPct.length > 0) {
-    const latestF = input.fundingRatesPct[0];
-    const fSig: QuantSignalDirection = latestF <= -0.04 ? 'BULLISH' : latestF >= 0.03 ? 'BEARISH' : 'NEUTRAL';
-    indicators.push(
-      makeInd(
-        'ml_funding_skew',
-        'Funding Crowd & Squeeze Shield',
-        clMl,
-        fSig,
-        clipUnit(-latestF * 18),
-        latestF,
-        Math.max(30, Math.min(95, Math.abs(latestF) * 1800)),
-        `Live Funding=${latestF.toFixed(4)}% (${latestF <= -0.04 ? 'SHORT SQUEEZE VETO' : 'Neutral/Healthy'})`,
-        getWr('ml_funding_skew'),
-        mlRegimeFit
-      )
-    );
-  } else {
-    indicators.push(
-      makeInd(
-        'ml_funding_skew',
-        'Funding Crowd & Squeeze Shield',
-        clMl,
-        'NEUTRAL',
-        0,
-        0,
-        35,
-        'Funding Spot/Neutral Equilibrium (no crowded squeeze)',
-        getWr('ml_funding_skew'),
-        mlRegimeFit
-      )
-    );
-  }
-
-  // S32. Orderbook Imbalance (OBI Top-20 Binance/Bybit L2 Depth)
-  if (input.orderbook && input.orderbook.bids.length > 0 && input.orderbook.asks.length > 0) {
-    const bidVol = input.orderbook.bids.slice(0, 20).reduce((s, r) => s + r[1], 0);
-    const askVol = input.orderbook.asks.slice(0, 20).reduce((s, r) => s + r[1], 0);
-    const obi = bidVol + askVol > 1e-9 ? (bidVol - askVol) / (bidVol + askVol) : 0;
-    indicators.push(
-      makeInd(
-        'ml_obi_dom',
-        'L2 Orderbook Ask Wall Pressure (OBI)',
-        clMl,
-        obi > 0.28 ? 'BULLISH' : obi < -0.28 ? 'BEARISH' : 'NEUTRAL',
-        clipUnit(obi * 1.6),
-        obi,
-        Math.max(30, Math.min(100, Math.abs(obi) * 140)),
-        `Top-20 OBI=${obi >= 0 ? '+' : ''}${obi.toFixed(3)} (${obi < -0.28 ? 'Ask Supply Wall' : obi > 0.28 ? 'Bid Support Wall' : 'Balanced Book'})`,
-        getWr('ml_obi_dom'),
-        mlRegimeFit
-      )
-    );
-  } else {
-    indicators.push(
-      makeInd(
-        'ml_obi_dom',
-        'L2 Orderbook Ask Wall Pressure (OBI)',
-        clMl,
-        'DATA_UNAVAILABLE',
-        null,
-        null,
-        null,
-        'DATA_UNAVAILABLE: Live L2 orderbook snapshot not attached for historical slice',
-        getWr('ml_obi_dom'),
-        mlRegimeFit
-      )
-    );
-  }
+  // Order-flow (Net Delta/CVD Slope #20, VPVR/POC #22), DOM/L2 OBI (#32), and Funding/OI (#31)
+  // checks are delegated to DeltaRiver, Bookmap, and CoinGlass.
 
   // Apply self-learning weight multipliers & veto modes
   const vetoMap = input.vetoModes || {};
@@ -2362,7 +2111,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     ind.vetoMode = vetoMap[ind.id] === 'SOFT_WARNING' ? 'SOFT_WARNING' : 'HARD_VETO';
   }
 
-  // Sort indicators strictly into LONG SEQUENCE (#01..#24) then SHORT SEQUENCE (#01..#32)
+  // Sort indicators strictly into LONG SEQUENCE (#01..#22) then SHORT SEQUENCE (#01..#28)
   indicators.sort((a, b) => {
     if (a.sequenceSide !== b.sequenceSide) return a.sequenceSide === 'LONG' ? -1 : 1;
     return a.seqStep - b.seqStep;
@@ -2396,7 +2145,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
     const action: DirectionalSequenceSummary['action'] =
       blocked.filter((x) => x.vetoMode === 'HARD_VETO' && ['smc_mtf_align', 'short_htf_bear_lock', 'ml_btc_dump_guard', 'ml_btc_beta', 'long_adx_exhaustion_guard', 'tr_supertrend', 'short_supertrend_bear'].includes(x.id)).length > 0
         ? 'BLOCKED'
-        : scorePct >= 62 && passed.length >= Math.ceil(group.length * 0.55) && vetoReasons.length <= 2
+        : scorePct >= 62 && passed.length >= Math.ceil(active.length * 0.55) && vetoReasons.length <= 2
         ? 'SIGNAL_READY'
         : 'BUILDING';
 
@@ -2492,7 +2241,7 @@ export function evaluateAll65(input: Quant65Input): Quant65EvaluationResult {
   return {
     symbol: input.symbol.toUpperCase(),
     timeframe: input.timeframe || '15m',
-    engine: 'TS_ASYMMETRIC_56_V2',
+    engine: 'TS_ASYMMETRIC_50_V4',
     timestamp: Date.now(),
     lastClose,
     masterScore,
@@ -2563,7 +2312,7 @@ export function buildIndicatorAuditExplanation(params: {
 
   if (isFailed) {
     if (outcomeIsTp) {
-      if (['ml_btc_dump_guard', 'ml_btc_beta', 'long_adx_exhaustion_guard', 'smc_chop_14', 'vol_mean_rev_z', 'ml_funding_skew', 'ml_oi_regime'].includes(indId)) {
+      if (['ml_btc_dump_guard', 'ml_btc_beta', 'long_adx_exhaustion_guard', 'smc_chop_14', 'vol_mean_rev_z'].includes(indId)) {
         return `False Veto Alert: Printed ${eSignal} (${eNote}) against a profitable ${direction} move. Veto threshold was overly restrictive in ${regime} (CHOP=${chop14.toFixed(1)}).`;
       }
       if (indId.startsWith('tr_') || indId.startsWith('short_ema') || indId.startsWith('short_supertrend')) {

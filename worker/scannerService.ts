@@ -111,7 +111,6 @@ const MIN_DISCOVERY_VOLUME_USD = 15_000_000;
 const MAX_DISCOVERY_PAIRS = 70;
 const BATCH_CONCURRENCY = 5;
 const BATCH_DELAY_MS = 120;
-const MAX_ABS_FUNDING_RATE_PCT = 0.04;
 
 export type ForwardTradeStatus = 'ACTIVE' | 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT';
 
@@ -2281,17 +2280,7 @@ export class AcsbScannerService {
           continue;
         }
 
-        // Crowded Binance Futures funding guard (non-fatal if mirror unreachable)
-        const fundingPct = await this.exchange.fetchFundingRatePct(setup.symbol);
-        if (fundingPct !== null) {
-          const crowdedLong = setup.direction === 'LONG' && fundingPct >= MAX_ABS_FUNDING_RATE_PCT;
-          const crowdedShort = setup.direction === 'SHORT' && fundingPct <= -MAX_ABS_FUNDING_RATE_PCT;
-          if (crowdedLong || crowdedShort) {
-            rejectedConfluence += 1;
-            console.log(`[Funding Guard] Skipped ${setup.symbol} ${setup.direction}: funding=${fundingPct}%`);
-            continue;
-          }
-        }
+        // Funding Crowd/Rate & OI/Liq veto checks are delegated to CoinGlass inside evaluateTriadFinalistSafe() below.
 
         const dedupWindowMs = Math.max(MIN_DEDUP_COOLDOWN_MS, this.config.coinCooldownMs);
         const sb = getScannerSupabase();

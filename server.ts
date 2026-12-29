@@ -4227,7 +4227,7 @@ $${live.fmt(tp3Price)}
 
       const calMaps = getCalibrationMaps(persistedState);
 
-      // Authoritative 25-Indicator Asymmetric LONG/SHORT Quant Engine (TS_ASYMMETRIC_25_V3)
+      // Authoritative Asymmetric LONG/SHORT Quant Engine (TS_ASYMMETRIC_50_V4; order-flow/CVD/VPVR, DOM/L2, Funding/OI delegated to DeltaRiver, Bookmap, CoinGlass)
       const quant65 =
         barsPrimary.length >= 25
           ? evaluateAll65({
@@ -4268,10 +4268,10 @@ $${live.fmt(tp3Price)}
             })
           : null;
 
-      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Asymmetric 25-Indicator Classic Scanner.
+      // SUPER TEN / OBI Python bridges retired — ACSB runs exclusively on Classic Scanner + TS_ASYMMETRIC_50_V4.
       res.json({
         symbol,
-        hybridMode: 'TS_ASYMMETRIC_25_V3',
+        hybridMode: 'TS_ASYMMETRIC_50_V4',
         pythonWorkerOnline: false,
         pythonEngineStatus: pythonEngineStatusCache,
         calibrationStats: {

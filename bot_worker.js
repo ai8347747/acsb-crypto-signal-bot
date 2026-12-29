@@ -114,9 +114,7 @@ const MIN_RSI_SHORT = 34;
 const MAX_RSI_SHORT = 68;
 const MIN_24H_QUOTE_VOL_USDT = Math.max(1_000_000, Number(process.env.MIN_24H_QUOTE_VOL_USDT || 5_000_000));
 const MIN_SPOT_24H_QUOTE_VOL_USDT = Math.max(500_000, Number(process.env.MIN_SPOT_24H_QUOTE_VOL_USDT || 1_000_000));
-const MAX_ABS_FUNDING_RATE_PCT = 0.04; // Block crowded perp funding (>= +0.04% LONG / <= -0.04% SHORT)
-const MAX_TOP_LS_LONG = 2.8;
-const MIN_TOP_LS_SHORT = 0.35;
+// Standalone funding/L-S crowd veto (#31) delegated to CoinGlass inside evaluateTriadFinalistSafe()
 
 // Active Capacity & Dedup (0 / 'UNLIMITED' = Unlimited simultaneous active trades)
 const rawMaxActiveEnv = String(process.env.MAX_ACTIVE_TRADES || '').trim().toUpperCase();
@@ -3591,31 +3589,8 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           continue;
         }
 
-        // Gate 10: Live Binance Futures Funding & Top Trader Crowd Guard (fetched only for passing candidates)
-        const futuresSentiment = await fetchFuturesSentiment(symbol);
-        const crowdedFundingLong =
-          futuresSentiment.fundingRatePct !== null &&
-          analysis.direction === 'LONG' &&
-          futuresSentiment.fundingRatePct >= MAX_ABS_FUNDING_RATE_PCT;
-        const crowdedFundingShort =
-          futuresSentiment.fundingRatePct !== null &&
-          analysis.direction === 'SHORT' &&
-          futuresSentiment.fundingRatePct <= -MAX_ABS_FUNDING_RATE_PCT;
-        const crowdedLsLong =
-          futuresSentiment.topLongShortRatio !== null &&
-          analysis.direction === 'LONG' &&
-          futuresSentiment.topLongShortRatio > MAX_TOP_LS_LONG;
-        const crowdedLsShort =
-          futuresSentiment.topLongShortRatio !== null &&
-          analysis.direction === 'SHORT' &&
-          futuresSentiment.topLongShortRatio < MIN_TOP_LS_SHORT;
-        if (crowdedFundingLong || crowdedFundingShort || crowdedLsLong || crowdedLsShort) {
-          rejectCounts.Funding++;
-          console.log(
-            `[Crowd Guard] Skipped ${symbol} ${analysis.direction}: funding=${futuresSentiment.fundingRatePct ?? 'n/a'}% topLS=${futuresSentiment.topLongShortRatio ?? 'n/a'}`
-          );
-          continue;
-        }
+        // Gate 10: Fetch Futures sentiment snapshot for metadata only; Funding/OI/Long-Short crowd vetoes are delegated to CoinGlass inside evaluateTriadFinalistSafe().
+        const futuresSentiment = await fetchFuturesSentiment(symbol).catch(() => null);
 
         // Refresh fresh live ticker price for finalist (eliminates 30-90s scan-start stale price, slippage & mid-scan BTC dump)
         let freshPrice = item.livePrice;

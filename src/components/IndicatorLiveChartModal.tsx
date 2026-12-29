@@ -131,7 +131,8 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
     if (superTen) setLiveSuperTen(superTen);
   }, [superTen]);
 
-  const isObi = indicator.id === 'ml_obi_dom';
+  // DOM/L2 orderbook imbalance is delegated to Bookmap
+  const isObi = false;
   const isSuperTen = SUPER_TEN_IDS.includes(indicator.id);
 
   // Retired Python AccurateOBIEngine and SuperTenEngine endpoints removed (Classic Scanner only).
@@ -632,7 +633,7 @@ export const IndicatorLiveChartModal: React.FC<IndicatorDetailViewProps> = ({
       o3.setData(times.map((t, i) => ({ time: t, value: anchor[i] })));
     }
 
-    // Lower oscillator pane (Net Delta Slope / RSI Centered / MACD 12,26,9)
+    // Lower oscillator pane (Orderflow Momentum / RSI Centered / MACD 12,26,9)
     if (
       indicator.id === 'osc_rsi_14' ||
       indicator.id === 'short_rsi_zone' ||

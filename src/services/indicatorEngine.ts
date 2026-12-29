@@ -30,11 +30,8 @@ export const SUPER_TEN_IDS: IndicatorId[] = [
   'osc_rsi_14',
   'osc_macd',
   'of_vol_sma20',
-  'of_cvd',
-  'ml_oi_regime',
   'smc_mtf_align',
-  'ml_btc_dump_guard',
-  'ml_obi_dom'
+  'ml_btc_dump_guard'
 ];
 
 export type FailureRootCauseTag =
@@ -297,7 +294,9 @@ export interface PersistedIndicatorEngineState {
   updatedAt: number;
 }
 
-const STORAGE_KEY = 'acsb_indicator_engine_v8';
+const LEGACY_STORAGE_KEY_V8 = 'acsb_indicator_engine_v8';
+const LEGACY_STORAGE_KEY_V9 = 'acsb_indicator_engine_v9';
+const STORAGE_KEY = 'acsb_indicator_engine_v10';
 const FIRESTORE_COLLECTION = 'acsb_indicator_engine';
 
 function makeIndCfg(opts: {
@@ -358,8 +357,9 @@ function makeIndCfg(opts: {
 
 export const DEFAULT_INDICATORS: IndicatorConfig[] = [
   // =========================================================================
-  // 1. DEDICATED LONG SEQUENCE (12 active live TRIAD_V2 indicators, #01..#12)
-  // Matches bot_worker.js + deltaRiverBonus.js (dead/unused UI indicators removed)
+  // 1. DEDICATED LONG SEQUENCE (10 core TA, Trend & Risk filters, #01..#10)
+  // Order-flow (#18 CVD Spread) and Funding/OI (#24 ΔOI Regime) checks are
+  // delegated to DeltaRiver and CoinGlass. Rebalanced weights sum strictly to 100.
   // =========================================================================
   makeIndCfg({
     id: 'smc_mtf_align',
@@ -402,7 +402,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 3,
     clusterName: 'Trend & Moving Averages',
     description: 'Confirms bullish EMA 9 > 21 > 50 alignment with close above EMA21 and stretch capped at 2.0 ATR.',
-    weight: 12,
+    weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 21
   }),
@@ -417,7 +417,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 4,
     clusterName: 'Trend & Moving Averages',
     description: 'Requires price above dynamic ATR(10,3) trailing support across both 15m and 1H to qualify LONG setups.',
-    weight: 12,
+    weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 10
   }),
@@ -432,7 +432,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 5,
     clusterName: 'Trend & Moving Averages',
     description: 'Enforces rising ADX(14) strictly inside 18-30 with +DI > -DI (historical 25-30 band = 43.5% W/R vs 0% in 31-40).',
-    weight: 13,
+    weight: 10,
     voteMultiplier: 5,
     lengthPeriod: 14
   }),
@@ -447,7 +447,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 6,
     clusterName: 'Trend & Moving Averages',
     description: 'Hard-vetoes overextended LONG chases when ADX(14) > 42 and price is stretched > 1.8x ATR above EMA21.',
-    weight: 12,
+    weight: 9,
     voteMultiplier: 5,
     lengthPeriod: 14
   }),
@@ -462,7 +462,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 7,
     clusterName: 'Oscillators & Volatility',
     description: 'Confirms positive and expanding MACD(12,26,9) histogram momentum (+4 score bonus) before approving LONG entries.',
-    weight: 12,
+    weight: 10,
     voteMultiplier: 5,
     lengthPeriod: 12
   }),
@@ -477,7 +477,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 8,
     clusterName: 'Oscillators & Volatility',
     description: 'Detects 15m overextended pullbacks (prevRSI <= 43 curling up) followed by a reclaim close above prior high.',
-    weight: 11,
+    weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 14,
     rsiLow: 30,
@@ -494,7 +494,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 9,
     clusterName: 'Oscillators & Volatility',
     description: 'Ensures 15m ATR% sits inside 0.25%-1.30% so 5x -8.0% Net SL (+3.2% BE lock) positions avoid dead chop and extreme spikes.',
-    weight: 10,
+    weight: 8,
     voteMultiplier: 4,
     lengthPeriod: 14
   }),
@@ -509,44 +509,16 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 10,
     clusterName: 'Volume, VPVR & Orderflow',
     description: 'Requires 0.90x-2.65x 20-bar average volume (0.75x minimum for Triad promotion) and rejects blow-off exhaustion.',
-    weight: 10,
+    weight: 8,
     voteMultiplier: 4,
     lengthPeriod: 20
   }),
-  makeIndCfg({
-    id: 'of_cvd',
-    title: 'Cumulative Volume Delta (CVD)',
-    shortName: 'CVD Buy Flow',
-    subtitle: 'DeltaRiver Pillar · Hard Neg-CVD Veto',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    sequenceSide: 'LONG',
-    seqOrder: 11,
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Live DeltaRiver order-flow CVD & divergence confirmation; hard-vetoes LONG entries when net CVD is negative.',
-    weight: 12,
-    voteMultiplier: 5,
-    lengthPeriod: 14
-  }),
-  makeIndCfg({
-    id: 'ml_oi_regime',
-    title: 'Open Interest & Funding Guard',
-    shortName: 'OI + Funding',
-    subtitle: 'CoinGlass Pillar · Crowd Squeeze Shield',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    sequenceSide: 'LONG',
-    seqOrder: 12,
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Live CoinGlass OI buildup, funding rate (<0.04%), and top-trader Long/Short balance check for LONG finalists.',
-    weight: 11,
-    voteMultiplier: 4,
-    lengthPeriod: 14
-  }),
 
   // =========================================================================
-  // 2. DEDICATED SHORT SEQUENCE (13 active live TRIAD_V2 indicators, #01..#13)
-  // Matches bot_worker.js + deltaRiverBonus.js (dead/unused UI indicators removed)
+  // 2. DEDICATED SHORT SEQUENCE (9 core TA, Trend & Risk filters, #01..#09)
+  // Order-flow (#20 Net Delta/CVD Slope, #22 VPVR/POC), DOM/L2 (#32 OBI),
+  // and Funding/OI (#31) checks are delegated to DeltaRiver, Bookmap, and CoinGlass.
+  // Rebalanced weights sum strictly to 100.
   // =========================================================================
   makeIndCfg({
     id: 'short_htf_bear_lock',
@@ -559,7 +531,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 1,
     clusterName: 'SMC, Price Action & Session',
     description: 'Enforces strict 1H & 4H bearish structure and close below 1H EMA200 before evaluating SHORT setups.',
-    weight: 13,
+    weight: 15,
     voteMultiplier: 5,
     lengthPeriod: 21
   }),
@@ -574,7 +546,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 2,
     clusterName: 'Quantitative & Statistical ML',
     description: 'Blocks SHORT entries during BTC squeeze pumps on completed candles while favoring downside continuation when BTC weakens.',
-    weight: 12,
+    weight: 13,
     voteMultiplier: 5,
     lengthPeriod: 40
   }),
@@ -589,7 +561,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 3,
     clusterName: 'Trend & Moving Averages',
     description: 'Requires inverted EMA 9 < 21 < 50 alignment with close below EMA21 and stretch capped at 1.6 ATR.',
-    weight: 13,
+    weight: 10,
     voteMultiplier: 5,
     lengthPeriod: 21
   }),
@@ -604,7 +576,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 4,
     clusterName: 'Trend & Moving Averages',
     description: 'Requires bearish ATR(10,3) trailing resistance overhead across both 15m and 1H to qualify SHORT setups.',
-    weight: 12,
+    weight: 10,
     voteMultiplier: 4,
     lengthPeriod: 10
   }),
@@ -619,7 +591,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 5,
     clusterName: 'Trend & Moving Averages',
     description: 'Enforces rising ADX(14) strictly inside 18-30 with -DI > +DI and blocks late overextended shorts.',
-    weight: 12,
+    weight: 10,
     voteMultiplier: 5,
     lengthPeriod: 14
   }),
@@ -634,7 +606,7 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     seqOrder: 6,
     clusterName: 'Oscillators & Volatility',
     description: 'Confirms negative and expanding MACD(12,26,9) histogram momentum before approving SHORT entries.',
-    weight: 13,
+    weight: 12,
     voteMultiplier: 5,
     lengthPeriod: 12
   }),
@@ -683,65 +655,6 @@ export const DEFAULT_INDICATORS: IndicatorConfig[] = [
     description: 'Requires 0.90x-2.65x 20-bar average volume (0.75x minimum for Triad promotion) and rejects capitulation extremes.',
     weight: 9,
     lengthPeriod: 20
-  }),
-  makeIndCfg({
-    id: 'of_delta_slope',
-    title: 'Net Delta / CVD Sell Flow',
-    shortName: 'CVD Sell Flow',
-    subtitle: 'DeltaRiver Pillar · Sell-Side Confirmation',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    sequenceSide: 'SHORT',
-    seqOrder: 10,
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Live DeltaRiver order-flow CVD & divergence confirmation tracking sustained sell-side aggression for SHORT finalists.',
-    weight: 10,
-    lengthPeriod: 5
-  }),
-  makeIndCfg({
-    id: 'of_vpvr',
-    title: 'VPVR Value Area / POC Guard',
-    shortName: 'VPVR POC Guard',
-    subtitle: '90-Bar POC <= 2.2% Extension & HVN Resist',
-    category: 'Volume',
-    filterTag: 'Orderflow',
-    sequenceSide: 'SHORT',
-    seqOrder: 11,
-    clusterName: 'Volume, VPVR & Orderflow',
-    description: 'Checks 90-bar Volume Profile POC/VAH/VAL overhead resistance and caps parabolic extension beyond 2.2% from POC.',
-    weight: 10,
-    voteMultiplier: 4,
-    lengthPeriod: 48
-  }),
-  makeIndCfg({
-    id: 'ml_funding_skew',
-    title: 'Funding Crowd & Squeeze Shield',
-    shortName: 'Funding Shield',
-    subtitle: 'CoinGlass Pillar · Crowd Squeeze Guard',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    sequenceSide: 'SHORT',
-    seqOrder: 12,
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Live CoinGlass funding & top-trader guard; vetoes crowded SHORT entries when funding <= -0.04%.',
-    weight: 11,
-    voteMultiplier: 4,
-    lengthPeriod: 30
-  }),
-  makeIndCfg({
-    id: 'ml_obi_dom',
-    title: 'L2 Orderbook Ask Wall Pressure (OBI)',
-    shortName: 'OBI Top-20',
-    subtitle: 'Bookmap Pillar · L2 Ask/Bid Skew',
-    category: 'Volatility',
-    filterTag: 'Quant ML',
-    sequenceSide: 'SHORT',
-    seqOrder: 13,
-    clusterName: 'Quantitative & Statistical ML',
-    description: 'Live Bookmap L2 orderbook ask wall pressure (DOM imbalance <= -8%, or <= -2% at POC/HVN supply rejection).',
-    weight: 10,
-    voteMultiplier: 2,
-    lengthPeriod: 20
   })
 ];
 
@@ -751,6 +664,8 @@ function mergeWithDefaults(list: Partial<IndicatorConfig>[] | undefined): Indica
   return DEFAULT_INDICATORS.map((def) => {
     const found = list?.find((x) => x.id === def.id);
     if (!found) return def;
+    const voteMultiplier = typeof found.voteMultiplier === 'number' ? found.voteMultiplier : def.voteMultiplier;
+    const rebalancedWeight = Math.max(4, Math.round(def.baseWeight * (voteMultiplier / Math.max(1, def.voteMultiplier))));
     return {
       ...def,
       ...found,
@@ -759,6 +674,8 @@ function mergeWithDefaults(list: Partial<IndicatorConfig>[] | undefined): Indica
       seqOrder: def.seqOrder,
       filterTag: def.filterTag,
       clusterName: def.clusterName,
+      baseWeight: def.baseWeight,
+      weight: rebalancedWeight,
       baselineTotalTrades: 0,
       baselineWins: 0,
       baselineLosses: 0,
@@ -769,12 +686,12 @@ function mergeWithDefaults(list: Partial<IndicatorConfig>[] | undefined): Indica
 
 export function loadLocalIndicatorState(): PersistedIndicatorEngineState {
   try {
-    const rawV6 = localStorage.getItem(STORAGE_KEY);
-    if (rawV6) {
-      const parsed = JSON.parse(rawV6) as Partial<PersistedIndicatorEngineState>;
+    const rawV10 = localStorage.getItem(STORAGE_KEY);
+    if (rawV10) {
+      const parsed = JSON.parse(rawV10) as Partial<PersistedIndicatorEngineState>;
       if (Array.isArray(parsed.indicators) && parsed.indicators.length > 0) {
         return {
-          version: 8,
+          version: 10,
           regimeAutoPauseEnabled: parsed.regimeAutoPauseEnabled ?? true,
           indicators: mergeWithDefaults(parsed.indicators),
           autoTuneLogs: Array.isArray(parsed.autoTuneLogs) ? parsed.autoTuneLogs : [],
@@ -782,11 +699,27 @@ export function loadLocalIndicatorState(): PersistedIndicatorEngineState {
         };
       }
     }
+    const legacyRaw =
+      localStorage.getItem(LEGACY_STORAGE_KEY_V9) || localStorage.getItem(LEGACY_STORAGE_KEY_V8);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw) as Partial<PersistedIndicatorEngineState>;
+      if (Array.isArray(parsed.indicators) && parsed.indicators.length > 0) {
+        const migrated: PersistedIndicatorEngineState = {
+          version: 10,
+          regimeAutoPauseEnabled: parsed.regimeAutoPauseEnabled ?? true,
+          indicators: mergeWithDefaults(parsed.indicators),
+          autoTuneLogs: Array.isArray(parsed.autoTuneLogs) ? parsed.autoTuneLogs : [],
+          updatedAt: Date.now()
+        };
+        saveLocalIndicatorState(migrated);
+        return migrated;
+      }
+    }
   } catch {
     // Ignore localStorage read failure
   }
   return {
-    version: 8,
+    version: 10,
     regimeAutoPauseEnabled: true,
     indicators: DEFAULT_INDICATORS,
     autoTuneLogs: [],
@@ -813,7 +746,7 @@ export async function loadIndicatorStateFromFirestore(): Promise<PersistedIndica
     const data = snap.data() as Partial<PersistedIndicatorEngineState>;
     if (!Array.isArray(data.indicators) || data.indicators.length === 0) return null;
     return {
-      version: 8,
+      version: 10,
       regimeAutoPauseEnabled: data.regimeAutoPauseEnabled ?? true,
       indicators: mergeWithDefaults(data.indicators),
       autoTuneLogs: Array.isArray(data.autoTuneLogs) ? data.autoTuneLogs : [],
@@ -1176,7 +1109,7 @@ export function computeIndicatorTelemetryFromKlines(
     if (id.startsWith('osc_') || id === 'short_rsi_zone') {
       return { primary: rsiTail, secondary: new Array(rsiTail.length).fill(50) };
     }
-    if (id === 'of_cvd' || id === 'of_delta_slope' || id === 'of_cmf_20') {
+    if (id === 'of_cmf_20') {
       return { primary: deltaSmooth, secondary: new Array(deltaSmooth.length).fill(0) };
     }
     if (id.startsWith('of_') || id === 'short_atr_cushion') {
@@ -1207,33 +1140,8 @@ export function computeIndicatorTelemetryFromKlines(
     };
   }
 
-  // Merge live Python AccurateOBIEngine telemetry into ml_obi_dom
-  const activeObi = obiEngineOverride || superTenOverride?.obi || null;
-  if (activeObi && perIndicatorState['ml_obi_dom']) {
-    const isEmptyBook = activeObi.reason === 'EMPTY_ORDERBOOK' || activeObi.mid_price <= 0;
-    const mappedBias: QuantSignalDirection =
-      activeObi.signal === 'LONG'
-        ? 'BULLISH'
-        : activeObi.signal === 'SHORT'
-        ? 'BEARISH'
-        : 'NEUTRAL';
-    perIndicatorState['ml_obi_dom'] = {
-      ...perIndicatorState['ml_obi_dom'],
-      bias: mappedBias,
-      status: isEmptyBook ? 'DATA_UNAVAILABLE' : 'ACTIVE',
-      score: activeObi.obi_ema,
-      rawValue: activeObi.obi_weighted,
-      confidencePct: activeObi.confidence,
-      dynamicWeight: activeObi.dyn_weight,
-      strengthScore: isEmptyBook ? 0 : activeObi.confidence,
-      readingLabel: isEmptyBook
-        ? 'DATA_UNAVAILABLE: L2 orderbook depth missing'
-        : `OBI EMA ${activeObi.obi_ema >= 0 ? '+' : ''}${activeObi.obi_ema.toFixed(3)} · Z ${activeObi.z_score >= 0 ? '+' : ''}${activeObi.z_score.toFixed(2)} · ${activeObi.reason}`,
-      obiEngine: activeObi
-    };
-  }
-
-  // Merge live Python SuperTenEngine telemetry across all 10 SUPER TEN indicators
+  // Order-flow (Net Delta/CVD Slope, VPVR/POC), DOM/L2 OBI, and Funding/OI checks
+  // are delegated to DeltaRiver, Bookmap, and CoinGlass.
   if (superTenOverride?.indicators) {
     for (const indId of SUPER_TEN_IDS) {
       const st = superTenOverride.indicators[indId];
@@ -1247,7 +1155,7 @@ export function computeIndicatorTelemetryFromKlines(
       const isUnavailable = st.status === 'DATA_UNAVAILABLE';
       perIndicatorState[indId] = {
         ...perIndicatorState[indId],
-        bias: indId === 'ml_obi_dom' && activeObi ? perIndicatorState[indId].bias : mappedBias,
+        bias: mappedBias,
         status: isUnavailable ? 'DATA_UNAVAILABLE' : 'ACTIVE',
         confidencePct: typeof st.confidence === 'number' ? st.confidence : perIndicatorState[indId].confidencePct,
         dynamicWeight: typeof st.dyn_weight === 'number' ? st.dyn_weight : perIndicatorState[indId].dynamicWeight,
@@ -1256,10 +1164,7 @@ export function computeIndicatorTelemetryFromKlines(
           : typeof st.confidence === 'number'
           ? st.confidence
           : perIndicatorState[indId].strengthScore,
-        readingLabel:
-          indId === 'ml_obi_dom' && activeObi
-            ? perIndicatorState[indId].readingLabel
-            : st.summary || perIndicatorState[indId].readingLabel,
+        readingLabel: st.summary || perIndicatorState[indId].readingLabel,
         superTenData: st
       };
     }
@@ -1314,21 +1219,6 @@ export function runQuickBacktest(
   klines: KlineBar[]
 ): QuickBacktestResult {
   const slice = klines.slice(-100);
-  if (indicator.id === 'ml_obi_dom') {
-    return {
-      candleCount: slice.length,
-      totalTrades: 0,
-      wins: 0,
-      losses: 0,
-      winRatePct: 0,
-      netPnlPct: 0,
-      maxDrawdownPct: 0,
-      markers: [],
-      dataUnavailable: true,
-      explanation:
-        'Historical 20-level L2 orderbook depth (bids/asks) is not stored in OHLCV candles, so historical candle backtesting is unavailable for OBI.'
-    };
-  }
   if (slice.length < 30) {
     return {
       candleCount: slice.length,
@@ -1546,18 +1436,18 @@ export function mapSignalToIndicatorIds(sig: SyncedSignalItem): IndicatorId[] {
   if (text.includes('macd')) {
     matched.push(isShort ? 'osc_macd_bear' : 'osc_macd');
   }
-  if (text.includes('vol') || text.includes('taker') || text.includes('cvd') || text.includes('delta') || text.includes('obi') || text.includes('vwap') || text.includes('oi')) {
-    if (isShort) matched.push('of_delta_slope', 'of_vpvr', 'of_vol_climax', 'ml_obi_dom');
-    else matched.push('of_vol_sma20', 'of_session_vwap', 'of_cvd', 'ml_oi_regime');
+  if (text.includes('vol') || text.includes('taker') || text.includes('vwap')) {
+    if (isShort) matched.push('of_vol_climax');
+    else matched.push('of_vol_sma20', 'of_session_vwap');
   }
-  if (text.includes('atr') || text.includes('squeeze') || text.includes('bb') || text.includes('hurst') || text.includes('chop') || text.includes('funding') || text.includes('kalman') || text.includes('hmm')) {
-    if (isShort) matched.push('short_atr_cushion', 'ml_hurst_exponent', 'smc_chop_14', 'ml_funding_skew', 'ml_kalman_filter', 'ml_hmm_regime');
+  if (text.includes('atr') || text.includes('squeeze') || text.includes('bb') || text.includes('hurst') || text.includes('chop') || text.includes('kalman') || text.includes('hmm')) {
+    if (isShort) matched.push('short_atr_cushion', 'ml_hurst_exponent', 'smc_chop_14', 'ml_kalman_filter', 'ml_hmm_regime');
     else matched.push('vol_atr_pct', 'osc_ttm_squeeze', 'ml_btc_dump_guard');
   }
   if (matched.length === 0) {
     return isShort
       ? ['short_htf_bear_lock', 'short_ema_ribbon_bear', 'short_supertrend_bear', 'short_adx_bear_impulse', 'osc_macd_bear', 'short_rsi_zone', 'ml_hurst_exponent']
-      : ['smc_mtf_align', 'tr_ema_ribbon', 'tr_supertrend', 'tr_adx', 'osc_macd', 'osc_rsi_14', 'of_cvd', 'smc_order_blocks'];
+      : ['smc_mtf_align', 'tr_ema_ribbon', 'tr_supertrend', 'tr_adx', 'osc_macd', 'osc_rsi_14', 'of_vol_sma20', 'smc_order_blocks'];
   }
   return Array.from(new Set(matched));
 }
