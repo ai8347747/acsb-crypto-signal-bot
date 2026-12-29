@@ -1921,16 +1921,20 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
   const avgAtrPct = (tf15m.atrPct + tf1h.atrPct) / 2;
   const structuralOk = htfOk && pullbackSnapbackOk;
   const isVerifiedInstitutional = structuralOk && cvd4Aligned && adxHealthy;
-  // Rebalanced Base TA Score (max 90; dead chop without ADX/MACD/4H no longer auto-scores 90%)
+  const diOrStAligned = isLongDir
+    ? (ribbonAligned15m || tf15m.superTrendDir === 1 || adxInfo15m.plusDi >= adxInfo15m.minusDi)
+    : (ribbonAligned15m || tf15m.superTrendDir === -1 || adxInfo15m.minusDi >= adxInfo15m.plusDi);
+  // Rebalanced Base TA Score (max 90; counter-trend 15m setups no longer auto-score 90%)
   const rawScore = Math.round(
-    40 +
+    36 +
       (htfOk ? 14 : 0) +
       (pullbackSnapbackOk ? 14 : 0) +
       (cvd4Aligned ? 4 : 0) +
       (htf4hConfluence ? 5 : 0) +
       (macdAligned ? 5 : 0) +
       (adxHealthy ? 4 : 0) +
-      (volSweetSpot ? 4 : 0)
+      (volSweetSpot ? 4 : 0) +
+      (diOrStAligned ? 4 : 0)
   );
   const score = normalizeScorePct(
     structuralOk
@@ -2052,11 +2056,18 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   // 3. 4-Bar Completed Taker Delta / CVD Flow alignment
   if (!analysis.cvd4Aligned) return 'Ribbon';
 
-  // 4. Completed BTC Dump/Pump Guard
+  // 4. Completed BTC Dump/Pump Guard + Macro BTC Bias vs Counter-Trend 15m Guard (blocks OKB -72 bias trap without choking aligned runners)
   if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcGuard.vetoLong) {
     return 'BtcGuard';
   }
   if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcGuard.vetoShort) {
+    return 'BtcGuard';
+  }
+  const btcBiasVal = Number(btcGuard?.btcTrendBias || 0);
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcBiasVal <= -50 && (analysis.st15m !== 1 || !analysis.ribbonAligned15m)) {
+    return 'BtcGuard';
+  }
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcBiasVal >= 50 && (analysis.st15m !== -1 || !analysis.ribbonAligned15m)) {
     return 'BtcGuard';
   }
 
@@ -2069,11 +2080,19 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
     return 'Atr';
   }
 
-  // 5B. Minimum ADX Trend & Momentum Floors (prevents dead mean-reverting chop like ADX 11.3 falling)
+  // 5B. Minimum ADX Trend, Directional Control & Momentum Floors (blocks dead chop & counter-trend DI fights like OKB -DI 24.2 > +DI 19.7)
   const adxVal = Number(analysis.adx15m);
   const adxHealthyForEntry = Number.isFinite(adxVal) && (adxVal >= 18 || (adxVal >= 15 && analysis.adxRising15m));
   if (!adxHealthyForEntry) return 'Adx';
   if (analysis.adxExhausted) return 'Exh';
+  const plusDi = Number(analysis.plusDi15m || 0);
+  const minusDi = Number(analysis.minusDi15m || 0);
+  if (analysis.direction === 'LONG' && minusDi > plusDi * 1.18 && analysis.st15m !== 1 && !analysis.ribbonAligned15m) {
+    return 'Adx';
+  }
+  if (analysis.direction === 'SHORT' && plusDi > minusDi * 1.18 && analysis.st15m !== -1 && !analysis.ribbonAligned15m) {
+    return 'Adx';
+  }
   if (!analysis.macdAligned && adxVal < 22) return 'Macd';
 
   const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
@@ -2090,7 +2109,7 @@ async function evaluateLongSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence') &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -2101,7 +2120,7 @@ async function evaluateShortSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence') &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -3458,7 +3477,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
 
     // Scan dynamic 350+ USDT pair universe in small rate-safe batches with parallel LONG & SHORT Specialists + Mutual Exclusion Lock
     let triadPromoChecked = 0;
-    const MAX_TRIAD_PROMOS_PER_CYCLE = 12;
+    const MAX_TRIAD_PROMOS_PER_CYCLE = 24;
     for (let i = 0; i < activeUniverse.length; i += SCAN_BATCH_SIZE) {
       if (shutdownRequested) break;
       const batch = activeUniverse.slice(i, i + SCAN_BATCH_SIZE);
@@ -3723,8 +3742,8 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         newSig.score = Math.min(100, Math.round(newSig.baseScore + triadBonusPts));
 
         // Mandatory TRIAD_V3 gate for ALL signals (no bypass for high base scores!):
-        // Must confirm >= 2 of 3 pillars (DeltaRiver / Bookmap / CoinGlass) and reach >=84% LONG / >=86% SHORT.
-        const minFinalScore = newSig.direction === 'SHORT' ? 86 : 84;
+        // Must confirm >= 2 of 3 pillars (DeltaRiver / Bookmap / CoinGlass) and reach >=82% LONG / >=84% SHORT.
+        const minFinalScore = newSig.direction === 'SHORT' ? 84 : 82;
         const confirmedPillars = Number(deltaRiverBonus?.confirmedPillars || 0);
         if (confirmedPillars < 2 || newSig.score < minFinalScore) {
           rejectCounts.DrVeto++;

@@ -1570,6 +1570,17 @@ export function evaluateCoinGlassLiqAndDerivatives({
     }
   }
 
+  // Independent Local SL-Zone Skew Guard (0.35%..2.20%): catches OKB-style 3.3x flush traps even when 96-bar magnetBias is BALANCED
+  if (!hardVeto && isLong && longSlZoneUsd >= 150_000 && longSlZoneUsd >= Math.max(shortSlZoneUsd, 1) * 2.0) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_LONG_SL_POOL_SKEW';
+    vetoReason = `CoinGlass blocked LONG: Local SL zone has ${(longSlZoneUsd / Math.max(shortSlZoneUsd, 1)).toFixed(1)}× more long liqs ($${Math.round(longSlZoneUsd).toLocaleString()} vs $${Math.round(shortSlZoneUsd).toLocaleString()})`;
+  } else if (!hardVeto && !isLong && shortSlZoneUsd >= 150_000 && shortSlZoneUsd >= Math.max(longSlZoneUsd, 1) * 2.0) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_SHORT_SL_POOL_SKEW';
+    vetoReason = `CoinGlass blocked SHORT: Local SL zone has ${(shortSlZoneUsd / Math.max(longSlZoneUsd, 1)).toFixed(1)}× more short liqs ($${Math.round(shortSlZoneUsd).toLocaleString()} vs $${Math.round(longSlZoneUsd).toLocaleString()})`;
+  }
+
   // Real Gate.io liquidation cascade guard
   if (!hardVeto && isLong && recentLongLiqUsd >= 25_000 && recentLongLiqUsd > recentShortLiqUsd * 2.5) {
     hardVeto = true;
@@ -1707,9 +1718,13 @@ export async function evaluateTriadFinalistSafe({
     (isLong
       ? (drAndBm.bookmap?.sellIcebergCount || 0) === 0
       : (drAndBm.bookmap?.buyIcebergCount || 0) === 0);
+  const localSlBalanced = isLong
+    ? cg.longSlZoneUsd < Math.max(cg.shortSlZoneUsd, 1) * 1.6
+    : cg.shortSlZoneUsd < Math.max(cg.longSlZoneUsd, 1) * 1.6;
   const cgConfirmed =
     (cg.bonusPoints || 0) >= 2 &&
-    (isLong ? cg.magnetBias !== 'LONG_FLUSH_MAGNET' : cg.magnetBias !== 'SHORT_SQUEEZE_MAGNET');
+    (isLong ? cg.magnetBias !== 'LONG_FLUSH_MAGNET' : cg.magnetBias !== 'SHORT_SQUEEZE_MAGNET') &&
+    localSlBalanced;
   const confirmedPillars = (drConfirmed ? 1 : 0) + (bmConfirmed ? 1 : 0) + (cgConfirmed ? 1 : 0);
 
   return {

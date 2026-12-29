@@ -2371,7 +2371,7 @@ export class AcsbScannerService {
         const finalScore = Math.min(100, Math.round(baseScore + triadBonusPts));
 
         // Mandatory TRIAD_V3 gate for ALL signals (no bypass for high base scores!)
-        const minFinalScore = setup.direction === 'SHORT' ? 86 : 84;
+        const minFinalScore = setup.direction === 'SHORT' ? 84 : 82;
         const confirmedPillars = Number(drBonus?.confirmedPillars || 0);
         if (confirmedPillars < 2 || finalScore < minFinalScore) {
           rejectedMutexLock += 1;
