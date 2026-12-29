@@ -1,16 +1,19 @@
 /**
- * Shared Non-Blocking DeltaRiver Order Flow Confidence Bonus Layer
+ * Shared Triad Order-Flow, Liquidity & Derivatives Verification Engine (TRIAD_V3)
+ *
+ * Unifies:
+ *   1. DeltaRiver (Volume Profile POC/VAH/VAL/HVN, Naked nPOC magnet, CVD + 20-bar CVD + Slope,
+ *      CVD Divergence, Stacked Imbalance, Unfinished Auction, Cluster Search Climax, Tape Velocity)
+ *   2. Bookmap Global+ (50-level MBO Depth, Real Order Count, Iceberg Asymmetry, Stop-Run Cascades,
+ *      Whale Volume Dots, Spread bps Health, Directional Absorption Score)
+ *   3. CoinGlass Pro (Multi-venue Binance + Bybit + OKX + Gate.io + Bitget Funding/APR Spread,
+ *      OI History & Change %, Long/Short Ratio Crowding, Taker Buy/Sell Ratio, Real Liquidation Prints
+ *      & Expanded Unswept SL-Magnet Zones 0.35%..2.20%)
  *
  * Used by BOTH:
  *   - bot_worker.js (GitHub Actions + Supabase Classic Scanner)
  *   - worker/scannerService.ts (Server-side TypeScript Scanner)
  *   - src/engine/deltaRiverEngine.ts (re-exported for parity)
- *
- * STRICT RULES:
- *   - NEVER blocks valid technical setups when feeds are stale/offline.
- *   - NEVER modifies LONG Specialist (24-step) or SHORT Specialist (32-step) hard gates.
- *   - Max bonus: +15 points (3 × 5 pts).
- *   - ZERO extra technical indicators (no RSI, MACD, CCI, ATR, Stochastic).
  */
 
 const BINANCE_SPOT_HOSTS = [
@@ -106,11 +109,10 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
   let depthSource = 'NONE';
   const okxInstId = cleanSym.endsWith('USDT') ? `${cleanSym.replace(/USDT$/, '')}-USDT-SWAP` : '';
 
-  // Run aggTrades and depth20 in parallel with safe exchange fallback
   const [tradesRes, depthRes] = await Promise.allSettled([
     (async () => {
       for (const host of BINANCE_SPOT_HOSTS) {
-        const d = await fetchJsonTimeout(`${host}/api/v3/aggTrades?symbol=${encodeURIComponent(cleanSym)}&limit=250`, timeoutMs);
+        const d = await fetchJsonTimeout(`${host}/api/v3/aggTrades?symbol=${encodeURIComponent(cleanSym)}&limit=300`, timeoutMs);
         if (Array.isArray(d) && d.length > 0) {
           return {
             source: 'binance-spot',
@@ -126,7 +128,7 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
           };
         }
       }
-      const f = await fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${encodeURIComponent(cleanSym)}&limit=250`, timeoutMs);
+      const f = await fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/aggTrades?symbol=${encodeURIComponent(cleanSym)}&limit=300`, timeoutMs);
       if (Array.isArray(f) && f.length > 0) {
         return {
           source: 'binance-futures',
@@ -142,34 +144,36 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
         };
       }
       const by = await fetchJsonTimeout(
-        `https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(cleanSym)}&limit=200`,
+        `https://api.bybit.com/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(cleanSym)}&limit=250`,
         timeoutMs
       );
       const bList = Array.isArray(by?.result?.list) ? by.result.list : [];
       if (bList.length > 0) {
         return {
           source: 'bybit-linear',
-          list: bList.map((t) => {
-            const p = toNum(t.price);
-            const q = toNum(t.size);
-            const isSell = String(t.side || '').toLowerCase() === 'sell';
-            return {
-              id: String(t.execId || `${t.time}-${t.price}`),
-              price: p,
-              qty: q,
-              quoteQty: p * q,
-              time: toNum(t.time),
-              isBuyerMaker: isSell,
-              side: isSell ? 'SELL' : 'BUY'
-            };
-          })
+          list: bList
+            .map((t) => {
+              const p = toNum(t.price);
+              const q = toNum(t.size);
+              const isSell = String(t.side || '').toLowerCase() === 'sell';
+              return {
+                id: String(t.execId || `${t.time}-${t.price}`),
+                price: p,
+                qty: q,
+                quoteQty: p * q,
+                time: toNum(t.time),
+                isBuyerMaker: isSell,
+                side: isSell ? 'SELL' : 'BUY'
+              };
+            })
+            .sort((a, b) => a.time - b.time)
         };
       }
       if (cleanSym.endsWith('USDT')) {
         const base = cleanSym.replace(/USDT$/, '');
         const [okx, ctVal] = await Promise.all([
           fetchJsonTimeout(
-            `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(okxInstId)}&limit=100`,
+            `https://www.okx.com/api/v5/market/trades?instId=${encodeURIComponent(okxInstId)}&limit=300`,
             timeoutMs
           ),
           getOkxSwapCtVal(okxInstId, timeoutMs)
@@ -178,68 +182,74 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
         if (oList.length > 0) {
           return {
             source: 'okx-swap',
-            list: oList.map((t) => {
-              const p = toNum(t.px);
-              const q = toNum(t.sz) * ctVal;
-              const isSell = String(t.side || '').toLowerCase() === 'sell';
-              return {
-                id: String(t.tradeId || `${t.ts}-${t.px}`),
-                price: p,
-                qty: q,
-                quoteQty: p * q,
-                time: toNum(t.ts),
-                isBuyerMaker: isSell,
-                side: isSell ? 'SELL' : 'BUY'
-              };
-            })
+            list: oList
+              .map((t) => {
+                const p = toNum(t.px);
+                const q = toNum(t.sz) * ctVal;
+                const isSell = String(t.side || '').toLowerCase() === 'sell';
+                return {
+                  id: String(t.tradeId || `${t.ts}-${t.px}`),
+                  price: p,
+                  qty: q,
+                  quoteQty: p * q,
+                  time: toNum(t.ts),
+                  isBuyerMaker: isSell,
+                  side: isSell ? 'SELL' : 'BUY'
+                };
+              })
+              .sort((a, b) => a.time - b.time)
           };
         }
         const gateTrades = await fetchJsonTimeout(
-          `https://api.gateio.ws/api/v4/futures/usdt/trades?contract=${encodeURIComponent(`${base}_USDT`)}&limit=100`,
+          `https://api.gateio.ws/api/v4/futures/usdt/trades?contract=${encodeURIComponent(`${base}_USDT`)}&limit=200`,
           timeoutMs
         );
         if (Array.isArray(gateTrades) && gateTrades.length > 0) {
           return {
             source: 'gate-futures',
-            list: gateTrades.map((t) => {
-              const p = toNum(t.price);
-              const signedSz = toNum(t.size);
-              const isSell = signedSz < 0;
-              const q = Math.abs(signedSz);
-              return {
-                id: String(t.id || `${t.create_time_ms}-${t.price}`),
-                price: p,
-                qty: q,
-                quoteQty: p * q,
-                time: toNum(t.create_time_ms, toNum(t.create_time) * 1000),
-                isBuyerMaker: isSell,
-                side: isSell ? 'SELL' : 'BUY'
-              };
-            })
+            list: gateTrades
+              .map((t) => {
+                const p = toNum(t.price);
+                const signedSz = toNum(t.size);
+                const isSell = signedSz < 0;
+                const q = Math.abs(signedSz);
+                return {
+                  id: String(t.id || `${t.create_time_ms}-${t.price}`),
+                  price: p,
+                  qty: q,
+                  quoteQty: p * q,
+                  time: toNum(t.create_time_ms, toNum(t.create_time) * 1000),
+                  isBuyerMaker: isSell,
+                  side: isSell ? 'SELL' : 'BUY'
+                };
+              })
+              .sort((a, b) => a.time - b.time)
           };
         }
         const bg = await fetchJsonTimeout(
-          `https://api.bitget.com/api/v2/mix/market/fills?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}&limit=100`,
+          `https://api.bitget.com/api/v2/mix/market/fills?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}&limit=150`,
           timeoutMs
         );
         const bgList = Array.isArray(bg?.data) ? bg.data : [];
         if (bgList.length > 0) {
           return {
             source: 'bitget-futures',
-            list: bgList.map((t) => {
-              const p = toNum(t.price);
-              const q = toNum(t.size);
-              const isSell = String(t.side || '').toLowerCase() === 'sell';
-              return {
-                id: String(t.tradeId || `${t.ts}-${t.price}`),
-                price: p,
-                qty: q,
-                quoteQty: p * q,
-                time: toNum(t.ts),
-                isBuyerMaker: isSell,
-                side: isSell ? 'SELL' : 'BUY'
-              };
-            })
+            list: bgList
+              .map((t) => {
+                const p = toNum(t.price);
+                const q = toNum(t.size);
+                const isSell = String(t.side || '').toLowerCase() === 'sell';
+                return {
+                  id: String(t.tradeId || `${t.ts}-${t.price}`),
+                  price: p,
+                  qty: q,
+                  quoteQty: p * q,
+                  time: toNum(t.ts),
+                  isBuyerMaker: isSell,
+                  side: isSell ? 'SELL' : 'BUY'
+                };
+              })
+              .sort((a, b) => a.time - b.time)
           };
         }
       }
@@ -247,7 +257,7 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
     })(),
     (async () => {
       for (const host of BINANCE_SPOT_HOSTS) {
-        const d = await fetchJsonTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(cleanSym)}&limit=20`, timeoutMs);
+        const d = await fetchJsonTimeout(`${host}/api/v3/depth?symbol=${encodeURIComponent(cleanSym)}&limit=50`, timeoutMs);
         if (Array.isArray(d?.bids) && Array.isArray(d?.asks) && d.bids.length > 0 && d.asks.length > 0) {
           return {
             source: 'binance-spot',
@@ -257,7 +267,7 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
           };
         }
       }
-      const f = await fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(cleanSym)}&limit=20`, timeoutMs);
+      const f = await fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/depth?symbol=${encodeURIComponent(cleanSym)}&limit=50`, timeoutMs);
       if (Array.isArray(f?.bids) && Array.isArray(f?.asks) && f.bids.length > 0 && f.asks.length > 0) {
         return {
           source: 'binance-futures',
@@ -267,7 +277,7 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
         };
       }
       const by = await fetchJsonTimeout(
-        `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(cleanSym)}&limit=25`,
+        `https://api.bybit.com/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(cleanSym)}&limit=50`,
         timeoutMs
       );
       if (Array.isArray(by?.result?.b) && Array.isArray(by?.result?.a) && by.result.b.length > 0 && by.result.a.length > 0) {
@@ -280,9 +290,10 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
       }
       if (cleanSym.endsWith('USDT')) {
         const base = cleanSym.replace(/USDT$/, '');
+        // OKX books returns [price, qty, liqOrders, realOrderCount] — true MBO queue counts!
         const [okxBook, ctVal] = await Promise.all([
           fetchJsonTimeout(
-            `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(okxInstId)}&sz=20`,
+            `https://www.okx.com/api/v5/market/books?instId=${encodeURIComponent(okxInstId)}&sz=50`,
             timeoutMs
           ),
           getOkxSwapCtVal(okxInstId, timeoutMs)
@@ -291,13 +302,13 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
         if (Array.isArray(ob?.bids) && Array.isArray(ob?.asks) && ob.bids.length > 0 && ob.asks.length > 0) {
           return {
             source: 'okx-swap',
-            bids: ob.bids.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal]),
-            asks: ob.asks.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal]),
+            bids: ob.bids.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal, Math.max(1, toNum(r[3], 1))]),
+            asks: ob.asks.map((r) => [toNum(r[0]), toNum(r[1]) * ctVal, Math.max(1, toNum(r[3], 1))]),
             ts: toNum(ob.ts, Date.now())
           };
         }
         const gateBook = await fetchJsonTimeout(
-          `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(`${base}_USDT`)}&limit=20`,
+          `https://api.gateio.ws/api/v4/futures/usdt/order_book?contract=${encodeURIComponent(`${base}_USDT`)}&limit=30`,
           timeoutMs
         );
         if (Array.isArray(gateBook?.bids) && Array.isArray(gateBook?.asks) && gateBook.bids.length > 0 && gateBook.asks.length > 0) {
@@ -345,8 +356,9 @@ export async function fetchLightweightDeltaRiverMarketData(symbol, options = {})
 }
 
 /**
- * Pure Volume Profile (POC, VAH, VAL, HVN) + CVD + Divergence + Zoner + DOM bonus evaluator.
- * Strictly zero additional technical indicators.
+ * Computes DeltaRiver (POC/VAH/VAL/HVN/nPOC, CVD, Divergence, Stacked Imbalance, Unfinished Auction,
+ * Cluster Search Climax, Tape Velocity) + Bookmap Global+ (50-level MBO, Iceberg Asymmetry, Stop-Run
+ * Cascades, Whale Volume Dots, Spread bps, Absorption Score).
  */
 export function computeDeltaRiverBonusFromSnapshot({
   direction,
@@ -365,6 +377,7 @@ export function computeDeltaRiverBonusFromSnapshot({
   if (bars.length < 5 || price <= 0) {
     return {
       bonusPoints: 0,
+      drCoreBonus: 0,
       maxBonus: 15,
       matchedTags: [],
       feedMode: stale ? 'STALE' : 'TAKER',
@@ -376,6 +389,11 @@ export function computeDeltaRiverBonusFromSnapshot({
       cvdBearDiv: false,
       clusterDelta: 0,
       domImbalancePct: 0,
+      hardVeto: false,
+      vetoCode: null,
+      vetoReason: null,
+      longConfirmed: false,
+      shortConfirmed: false,
       volumeProfile: { pocPrice: price, vahPrice: price, valPrice: price, hvnLevels: [], rows: [] },
       summaryLine: 'DeltaRiver fallback (insufficient candles)'
     };
@@ -452,6 +470,33 @@ export function computeDeltaRiverBonusFromSnapshot({
     .map((b) => b.mid)
     .slice(0, 6);
 
+  // 1B. Naked POC (nPOC) Untested Prior-Session Magnet Detection
+  let nakedPocPrice = null;
+  let nakedPocOpposing = false;
+  if (bars.length >= 45) {
+    const priorBars = bars.slice(0, bars.length - 20);
+    const recentCheck = bars.slice(bars.length - 20);
+    const ppHigh = Math.max(...priorBars.map((b) => b.high));
+    const ppLow = Math.min(...priorBars.map((b) => b.low));
+    const ppStep = Math.max((ppHigh - ppLow) / 18, price * 0.0005);
+    const ppBins = new Array(18).fill(0);
+    for (const b of priorBars) {
+      const mid = (b.high + b.low + b.close) / 3;
+      const idx = Math.max(0, Math.min(17, Math.floor((mid - ppLow) / ppStep)));
+      ppBins[idx] += b.volume;
+    }
+    let bestPp = 0;
+    for (let i = 1; i < ppBins.length; i++) if (ppBins[i] > ppBins[bestPp]) bestPp = i;
+    const candNpoc = ppLow + (bestPp + 0.5) * ppStep;
+    const touchedRecently = recentCheck.some((b) => b.low <= candNpoc && b.high >= candNpoc);
+    if (!touchedRecently && candNpoc > 0) {
+      nakedPocPrice = candNpoc;
+      const distPct = ((price - candNpoc) / price) * 100;
+      if (isLong && distPct >= 0.45 && distPct <= 2.4) nakedPocOpposing = true;
+      if (!isLong && distPct <= -0.45 && distPct >= -2.4) nakedPocOpposing = true;
+    }
+  }
+
   // 2. Cumulative Delta (CVD) & Recent Bar Cluster Delta
   let runningCvd = 0;
   const cvdSeries = bars.map((b) => {
@@ -463,15 +508,59 @@ export function computeDeltaRiverBonusFromSnapshot({
 
   // Override latest delta with live aggTrades if available (more responsive!)
   let liveTradeDelta = 0;
+  let tapeBuyUsd = 0;
+  let tapeSellUsd = 0;
+  let tapeVelocityTps = 0;
+  let whaleBuyUsd = 0;
+  let whaleSellUsd = 0;
+  let whaleCount = 0;
+
   if (Array.isArray(trades) && trades.length >= 10) {
+    const avgTrUsd =
+      trades.reduce((s, t) => s + (toNum(t.quoteQty) || toNum(t.price) * toNum(t.qty)), 0) /
+      Math.max(1, trades.length);
+    const whaleFloorUsd = Math.max(avgTrUsd * 3.5, 1800);
     for (const t of trades) {
-      if (t.side === 'BUY') liveTradeDelta += toNum(t.qty);
-      else liveTradeDelta -= toNum(t.qty);
+      const q = toNum(t.qty);
+      const usd = toNum(t.quoteQty) || toNum(t.price) * q;
+      if (t.side === 'BUY') {
+        liveTradeDelta += q;
+        tapeBuyUsd += usd;
+        if (usd >= whaleFloorUsd) {
+          whaleBuyUsd += usd;
+          whaleCount += 1;
+        }
+      } else {
+        liveTradeDelta -= q;
+        tapeSellUsd += usd;
+        if (usd >= whaleFloorUsd) {
+          whaleSellUsd += usd;
+          whaleCount += 1;
+        }
+      }
     }
+    const tail = trades.slice(-60);
+    const dtMs = Math.max(1000, toNum(tail[tail.length - 1]?.time) - toNum(tail[0]?.time));
+    tapeVelocityTps = Number((tail.length / (dtMs / 1000)).toFixed(2));
   }
   const clusterDelta = trades.length >= 10 ? liveTradeDelta : cvdSeries[cvdSeries.length - 1].barDelta;
+  const tapeSkewPct =
+    tapeBuyUsd + tapeSellUsd > 0 ? ((tapeBuyUsd - tapeSellUsd) / (tapeBuyUsd + tapeSellUsd)) * 100 : 0;
 
-  // Check simple swing CVD divergence (last 30 bars split in two halves)
+  // 2B. Unfinished Auction (Delta Finish) & Cluster Search Climax Absorption Bar
+  const lastBar = bars[bars.length - 1];
+  const lastRange = Math.max(lastBar.high - lastBar.low, price * 0.0001);
+  const lastClosePos = (lastBar.close - lastBar.low) / lastRange;
+  const lastBuyRatio = lastBar.volume > 0 ? lastBar.takerBuyBaseVol / lastBar.volume : 0.5;
+  const volTail = bars.slice(-21, -1);
+  const avgVol20 = volTail.length > 0 ? volTail.reduce((s, b) => s + b.volume, 0) / volTail.length : lastBar.volume;
+  const climaxVol = avgVol20 > 0 && lastBar.volume >= avgVol20 * 2.2;
+  const unfinishedHighAuction = lastClosePos >= 0.92 && lastBuyRatio <= 0.44;
+  const unfinishedLowAuction = lastClosePos <= 0.08 && lastBuyRatio >= 0.56;
+  const buyingClimaxTrap = climaxVol && lastClosePos <= 0.38 && lastBar.close <= lastBar.open;
+  const sellingClimaxTrap = climaxVol && lastClosePos >= 0.62 && lastBar.close >= lastBar.open;
+
+  // Check swing CVD divergence (last 90 bars split)
   const midSplit = Math.max(1, Math.floor(cvdSeries.length * 0.55));
   const firstHalf = cvdSeries.slice(0, midSplit);
   const secondHalf = cvdSeries.slice(midSplit);
@@ -492,20 +581,44 @@ export function computeDeltaRiverBonusFromSnapshot({
   const nearDemandZone = price >= swingLowPrice * 0.995 && price <= swingLowPrice * 1.015;
   const nearSupplyZone = price <= swingHighPrice * 1.005 && price >= swingHighPrice * 0.985;
 
-  // 4. DOM Imbalance & Large Wall / Absorption Check
+  // 4. DOM Imbalance, Spread bps, MBO Institutional Queue & Large Wall Check
   let domImbalancePct = 0;
+  let spreadBps = 0;
   let hasBidWall = false;
   let hasAskWall = false;
+  let mboInstBidUsd = 0;
+  let mboInstAskUsd = 0;
   if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks) && depth.bids.length > 0 && depth.asks.length > 0) {
-    const bids = depth.bids.slice(0, 20);
-    const asks = depth.asks.slice(0, 20);
-    const bidUsd = bids.reduce((s, [p, q]) => s + p * q, 0);
-    const askUsd = asks.reduce((s, [p, q]) => s + p * q, 0);
-    const avgBid = bids.reduce((s, [, q]) => s + q, 0) / Math.max(1, bids.length);
-    const avgAsk = asks.reduce((s, [, q]) => s + q, 0) / Math.max(1, asks.length);
-    hasBidWall = bids.slice(0, 6).some(([, q]) => q >= avgBid * 2.4);
-    hasAskWall = asks.slice(0, 6).some(([, q]) => q >= avgAsk * 2.4);
+    const bids = depth.bids.slice(0, 35);
+    const asks = depth.asks.slice(0, 35);
+    const bestBid = toNum(bids[0]?.[0], price);
+    const bestAsk = toNum(asks[0]?.[0], price);
+    if (bestBid > 0 && bestAsk >= bestBid) {
+      spreadBps = Number((((bestAsk - bestBid) / price) * 10_000).toFixed(2));
+    }
+    const top20Bids = bids.slice(0, 20);
+    const top20Asks = asks.slice(0, 20);
+    const bidUsd = top20Bids.reduce((s, r) => s + toNum(r[0]) * toNum(r[1]), 0);
+    const askUsd = top20Asks.reduce((s, r) => s + toNum(r[0]) * toNum(r[1]), 0);
+    const avgBid = top20Bids.reduce((s, r) => s + toNum(r[1]), 0) / Math.max(1, top20Bids.length);
+    const avgAsk = top20Asks.reduce((s, r) => s + toNum(r[1]), 0) / Math.max(1, top20Asks.length);
+    hasBidWall = top20Bids.slice(0, 6).some((r) => toNum(r[1]) >= avgBid * 2.4);
+    hasAskWall = top20Asks.slice(0, 6).some((r) => toNum(r[1]) >= avgAsk * 2.4);
     domImbalancePct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
+
+    // Institutional queue detection (when OKX real order count r[2] is available)
+    const allLevelsUsd = [...top20Bids, ...top20Asks].map((r) => toNum(r[0]) * toNum(r[1])).sort((a, b) => a - b);
+    const medUsd = allLevelsUsd.length > 0 ? allLevelsUsd[Math.floor(allLevelsUsd.length / 2)] : 1000;
+    for (const r of top20Bids) {
+      const usd = toNum(r[0]) * toNum(r[1]);
+      const ordCnt = Math.max(1, toNum(r[2], 2));
+      if (usd >= medUsd * 2.5 && usd / ordCnt >= medUsd * 1.4) mboInstBidUsd += usd;
+    }
+    for (const r of top20Asks) {
+      const usd = toNum(r[0]) * toNum(r[1]);
+      const ordCnt = Math.max(1, toNum(r[2], 2));
+      if (usd >= medUsd * 2.5 && usd / ordCnt >= medUsd * 1.4) mboInstAskUsd += usd;
+    }
   }
 
   // 5. Recent CVD slope + Recent 20-bar CVD window + Stacked Imbalance detection
@@ -515,12 +628,17 @@ export function computeDeltaRiverBonusFromSnapshot({
   const recentCvd = recentWindow20.reduce((s, r) => s + r.barDelta, 0);
   const fallingCvd = cvdSlope < 0 || clusterDelta < 0;
   const risingCvd = cvdSlope > 0 || clusterDelta > 0;
+  // Broader opposing pressure check so a single positive micro-tick cannot mask negative cumulative CVD/DOM
+  const opposingBearPressure = fallingCvd || recentCvd < 0 || runningCvd < 0 || domImbalancePct < -1.0;
+  const opposingBullPressure = risingCvd || recentCvd > 0 || runningCvd > 0 || domImbalancePct > 1.0;
+  const wallBearConfirm = fallingCvd || (recentCvd < 0 && runningCvd < 0) || domImbalancePct < -3.0;
+  const wallBullConfirm = risingCvd || (recentCvd > 0 && runningCvd > 0) || domImbalancePct > 3.0;
 
   let stackedBuyImbalance = false;
   let stackedSellImbalance = false;
   const recentBarsForStack = bars.slice(-3);
   if (Array.isArray(trades) && trades.length >= 15) {
-    const recentPrices = trades.slice(-80);
+    const recentPrices = trades.slice(-100);
     const minTp = Math.min(...recentPrices.map((t) => toNum(t.price)));
     const maxTp = Math.max(...recentPrices.map((t) => toNum(t.price)));
     const bCount = 8;
@@ -550,39 +668,40 @@ export function computeDeltaRiverBonusFromSnapshot({
       }
     }
   } else if (recentBarsForStack.length >= 2) {
-    // Fallback stacked pressure check on consecutive completed taker bars
     const buyDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume >= 0.72).length;
     const sellDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume <= 0.28).length;
     stackedBuyImbalance = buyDominantBars >= 2;
     stackedSellImbalance = sellDominantBars >= 2;
   }
 
-  // 6. Hard Order-Flow Vetoes, Value Area Extension Vetoes & Symmetric Confirmation
+  // 6. Hard Order-Flow Vetoes, Value Area Extension & Symmetric Confirmation
+  // Fix: initialize BOTH flags to false so LONG never falsely logs shortConfirmed: true (and vice versa)
   let hardVeto = false;
   let vetoCode = null;
   let vetoReason = null;
-  let shortConfirmed = true;
-  let longConfirmed = true;
+  let shortConfirmed = false;
+  let longConfirmed = false;
 
-  // Parabolic Volume Profile extension guard (2.4% max away from POC prevents extreme mean-reversion traps without choking clean setups)
   const MAX_POC_DIST_PCT = 0.024;
 
   if (isLong) {
     const hasPosRecentCvd = (recentCvd > 0 || runningCvd > 0) && cvdSlope >= 0;
-    const hasFreshReclaimFlow = cvdSlope > 0 && clusterDelta > 0;
+    const hasFreshReclaimFlow = cvdSlope > 0 && clusterDelta > 0 && domImbalancePct >= -1.0;
     const strongBidAbsorption = domImbalancePct >= 15 && clusterDelta > 0;
-    longConfirmed = recentCvd >= 0
-      ? (hasPosRecentCvd || clusterDelta > 0 || domImbalancePct >= 8)
-      : (hasFreshReclaimFlow || strongBidAbsorption);
+    longConfirmed = !stackedSellImbalance && (
+      recentCvd >= 0
+        ? (hasPosRecentCvd || clusterDelta > 0 || domImbalancePct >= 8)
+        : (hasFreshReclaimFlow && runningCvd >= 0) || strongBidAbsorption
+    );
 
-    if (stackedSellImbalance && fallingCvd) {
+    if (stackedSellImbalance && opposingBearPressure) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_STACKED_SELL';
-      vetoReason = 'Blocked LONG: Stacked sell imbalance with falling CVD';
-    } else if (hasAskWall && fallingCvd) {
+      vetoReason = 'Blocked LONG: Stacked sell imbalance with opposing CVD/DOM pressure';
+    } else if (hasAskWall && wallBearConfirm) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_ASK_WALL';
-      vetoReason = 'Blocked LONG: Heavy Ask Wall directly above entry with falling CVD';
+      vetoReason = 'Blocked LONG: Heavy Ask Wall directly above entry with opposing CVD/DOM pressure';
     } else if (recentCvd < 0 && clusterDelta < 0 && cvdSlope <= 0) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_NEG_FLOW';
@@ -591,6 +710,10 @@ export function computeDeltaRiverBonusFromSnapshot({
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_NEG_CVD';
       vetoReason = `Blocked LONG: Negative 20-bar CVD (${recentCvd.toFixed(0)}) without strong bid absorption (DOM ${domImbalancePct.toFixed(1)}%)`;
+    } else if (buyingClimaxTrap) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_LONG_BUY_CLIMAX';
+      vetoReason = 'Blocked LONG: Cluster Search buying-climax exhaustion bar detected';
     } else if (pocPrice > 0 && (price - pocPrice) / pocPrice > MAX_POC_DIST_PCT) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_SL_ABOVE_POC';
@@ -598,7 +721,7 @@ export function computeDeltaRiverBonusFromSnapshot({
     } else if (!longConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_LONG_UNCONFIRMED';
-      vetoReason = `Blocked LONG: Insufficient bullish order flow (RecentCVD=${recentCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
+      vetoReason = `Blocked LONG: Insufficient bullish order flow (CVD=${runningCvd.toFixed(0)}, Recent=${recentCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
     }
   } else {
     const pocHvnSupplyRejection =
@@ -608,16 +731,20 @@ export function computeDeltaRiverBonusFromSnapshot({
       domImbalancePct <= -3 ||
       (pocHvnSupplyRejection && domImbalancePct <= 2) ||
       (cvdSlope < 0 && clusterDelta < 0);
-    shortConfirmed = cvdNeg && bearishOrderFlowOrDom;
+    shortConfirmed = !stackedBuyImbalance && cvdNeg && bearishOrderFlowOrDom;
 
-    if (stackedBuyImbalance && risingCvd) {
+    if (stackedBuyImbalance && opposingBullPressure) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_STACKED_BUY';
-      vetoReason = 'Blocked SHORT: Stacked buy imbalance with rising CVD (squeeze risk)';
-    } else if (hasBidWall && nearDemandZone && risingCvd) {
+      vetoReason = 'Blocked SHORT: Stacked buy imbalance with opposing CVD/DOM pressure (squeeze risk)';
+    } else if (hasBidWall && nearDemandZone && wallBullConfirm) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_ABSORPTION';
-      vetoReason = 'Blocked SHORT: Buyer absorption (VoLO/Bid Wall) at Demand zone with rising CVD';
+      vetoReason = 'Blocked SHORT: Buyer absorption (Bid Wall) at Demand zone with opposing flow';
+    } else if (sellingClimaxTrap) {
+      hardVeto = true;
+      vetoCode = 'DR_VETO_SHORT_SELL_CLIMAX';
+      vetoReason = 'Blocked SHORT: Cluster Search selling-climax exhaustion bar detected';
     } else if (pocPrice > 0 && (pocPrice - price) / pocPrice > MAX_POC_DIST_PCT) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_SL_BELOW_POC';
@@ -629,14 +756,14 @@ export function computeDeltaRiverBonusFromSnapshot({
     }
   }
 
-  // 6B. Bookmap Global+ Layer: Iceberg Absorption, Stop-Run Cascades & MBO Near-Entry Walls
+  // 6B. Bookmap Global+ Layer: Iceberg Asymmetry, Stop-Run Cascades, Whale Dots, Spread & MBO Walls
   const bmBookLevels = [];
   if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
-    for (const [p, q] of depth.bids.slice(0, 20)) {
-      if (toNum(p) > 0 && toNum(q) > 0) bmBookLevels.push(toNum(p) * toNum(q));
+    for (const r of depth.bids.slice(0, 30)) {
+      if (toNum(r[0]) > 0 && toNum(r[1]) > 0) bmBookLevels.push(toNum(r[0]) * toNum(r[1]));
     }
-    for (const [p, q] of depth.asks.slice(0, 20)) {
-      if (toNum(p) > 0 && toNum(q) > 0) bmBookLevels.push(toNum(p) * toNum(q));
+    for (const r of depth.asks.slice(0, 30)) {
+      if (toNum(r[0]) > 0 && toNum(r[1]) > 0) bmBookLevels.push(toNum(r[0]) * toNum(r[1]));
     }
   }
   bmBookLevels.sort((a, b) => a - b);
@@ -648,18 +775,18 @@ export function computeDeltaRiverBonusFromSnapshot({
   let majorBidWallUsd = 0;
   let majorAskWallUsd = 0;
   if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
-    for (const [p, q] of depth.bids.slice(0, 12)) {
-      const px = toNum(p);
-      const usd = px * toNum(q);
-      if (px > 0 && px <= price && (price - px) / price <= 0.0065 && usd >= bmWallThresholdUsd) {
+    for (const r of depth.bids.slice(0, 18)) {
+      const px = toNum(r[0]);
+      const usd = px * toNum(r[1]);
+      if (px > 0 && px <= price && (price - px) / price <= 0.0085 && usd >= bmWallThresholdUsd) {
         majorBidWallNear = true;
         if (usd > majorBidWallUsd) majorBidWallUsd = usd;
       }
     }
-    for (const [p, q] of depth.asks.slice(0, 12)) {
-      const px = toNum(p);
-      const usd = px * toNum(q);
-      if (px > 0 && px >= price && (px - price) / price <= 0.0065 && usd >= bmWallThresholdUsd) {
+    for (const r of depth.asks.slice(0, 18)) {
+      const px = toNum(r[0]);
+      const usd = px * toNum(r[1]);
+      if (px > 0 && px >= price && (px - price) / price <= 0.0085 && usd >= bmWallThresholdUsd) {
         majorAskWallNear = true;
         if (usd > majorAskWallUsd) majorAskWallUsd = usd;
       }
@@ -674,13 +801,13 @@ export function computeDeltaRiverBonusFromSnapshot({
   let downStopRunCount = 0;
 
   if (Array.isArray(trades) && trades.length >= 12) {
-    const recentBmTrades = trades.slice(-250);
+    const recentBmTrades = trades.slice(-300);
     const bmTickStep = Math.max(price * 0.00018, 1e-8);
     const bmDepthMap = new Map();
     if (depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
-      for (const [p, q] of [...depth.bids.slice(0, 20), ...depth.asks.slice(0, 20)]) {
-        const k = String(Math.round(toNum(p) / bmTickStep));
-        bmDepthMap.set(k, (bmDepthMap.get(k) || 0) + toNum(p) * toNum(q));
+      for (const r of [...depth.bids.slice(0, 30), ...depth.asks.slice(0, 30)]) {
+        const k = String(Math.round(toNum(r[0]) / bmTickStep));
+        bmDepthMap.set(k, (bmDepthMap.get(k) || 0) + toNum(r[0]) * toNum(r[1]));
       }
     }
     const avgTrUsd =
@@ -706,7 +833,7 @@ export function computeDeltaRiverBonusFromSnapshot({
       const execUsd = Math.max(row.buyUsd, row.sellUsd);
       const ratio = visUsd > 0 ? execUsd / visUsd : 0;
       if (row.fills >= 5 && execUsd >= Math.max(avgTrUsd * 5, 3500) && ratio >= 1.35) {
-        const nearEntry = Math.abs(row.price - price) / price <= 0.0065;
+        const nearEntry = Math.abs(row.price - price) / price <= 0.0085;
         if (isBuyIceberg) {
           buyIcebergCount += 1;
           if (nearEntry) hasBuyIcebergNear = true;
@@ -750,103 +877,159 @@ export function computeDeltaRiverBonusFromSnapshot({
     flushBmStreak();
   }
 
-  // Bookmap SL-Protection Vetoes (only when dominant opposing resting wall + absorption/delta trap confirm directly at entry)
+  // Directional Bookmap Absorption Score (-100..+100)
+  const whaleDenom = Math.max(1, whaleBuyUsd + whaleSellUsd);
+  const whaleBiasPct = whaleCount > 0 ? Number((((whaleBuyUsd - whaleSellUsd) / whaleDenom) * 100).toFixed(1)) : 0;
+  const wallDenom = Math.max(1, majorBidWallUsd + majorAskWallUsd);
+  const wallBias = majorBidWallUsd + majorAskWallUsd > 0 ? (majorBidWallUsd - majorAskWallUsd) / wallDenom : 0;
+  const icebergBias =
+    buyIcebergCount + sellIcebergCount > 0
+      ? (buyIcebergCount - sellIcebergCount) / (buyIcebergCount + sellIcebergCount)
+      : 0;
+  const absorptionScore = Math.round(
+    Math.max(-100, Math.min(100, icebergBias * 45 + wallBias * 30 + (domImbalancePct / 100) * 15 + (whaleBiasPct / 100) * 10))
+  );
+
+  // Bookmap SL-Protection Vetoes (tightened to catch opposing iceberg asymmetry + wide spreads)
   if (!hardVeto && trades.length >= 12 && depth && Array.isArray(depth.bids) && Array.isArray(depth.asks)) {
-    if (
+    if (spreadBps >= 22) {
+      hardVeto = true;
+      vetoCode = 'BM_VETO_WIDE_SPREAD';
+      vetoReason = `Bookmap blocked ${isLong ? 'LONG' : 'SHORT'}: Illiquid spread ${spreadBps.toFixed(1)} bps (SL wick risk)`;
+    } else if (
       isLong &&
       majorAskWallNear &&
       majorAskWallUsd > majorBidWallUsd * 1.35 &&
-      ((clusterDelta < 0 && domImbalancePct < 5) || (hasSellIcebergNear && domImbalancePct < -5))
+      ((clusterDelta < 0 && domImbalancePct < 5) || (hasSellIcebergNear && domImbalancePct < -2) || runningCvd < 0)
     ) {
       hardVeto = true;
       vetoCode = 'BM_VETO_LONG_ASK_WALL_ICEBERG';
       vetoReason = `Bookmap blocked LONG: Dominant Ask Wall ($${Math.round(majorAskWallUsd)}) + selling pressure right above entry`;
     } else if (
+      isLong &&
+      sellIcebergCount >= 1 &&
+      buyIcebergCount === 0 &&
+      (domImbalancePct < 0 || runningCvd < 0 || whaleSellUsd > whaleBuyUsd * 1.25)
+    ) {
+      hardVeto = true;
+      vetoCode = 'BM_VETO_LONG_SELL_ICEBERG';
+      vetoReason = `Bookmap blocked LONG: ${sellIcebergCount} active Sell Iceberg(s) with 0 Buy Icebergs & opposing pressure`;
+    } else if (
       !isLong &&
       majorBidWallNear &&
       majorBidWallUsd > majorAskWallUsd * 1.35 &&
-      ((clusterDelta > 0 && domImbalancePct > -5) || (hasBuyIcebergNear && domImbalancePct > 5))
+      ((clusterDelta > 0 && domImbalancePct > -5) || (hasBuyIcebergNear && domImbalancePct > 2) || runningCvd > 0)
     ) {
       hardVeto = true;
       vetoCode = 'BM_VETO_SHORT_BID_WALL_ICEBERG';
       vetoReason = `Bookmap blocked SHORT: Dominant Bid Wall ($${Math.round(majorBidWallUsd)}) + buy absorption right below entry`;
+    } else if (
+      !isLong &&
+      buyIcebergCount >= 1 &&
+      sellIcebergCount === 0 &&
+      (domImbalancePct > 0 || runningCvd > 0 || whaleBuyUsd > whaleSellUsd * 1.25)
+    ) {
+      hardVeto = true;
+      vetoCode = 'BM_VETO_SHORT_BUY_ICEBERG';
+      vetoReason = `Bookmap blocked SHORT: ${buyIcebergCount} active Buy Iceberg(s) with 0 Sell Icebergs & opposing pressure`;
     }
   }
 
+  // Bookmap Pillar Score (0..5 pts)
   let bookmapBonusPoints = 0;
   const bookmapTags = [];
   if (isLong) {
-    if (buyIcebergCount > 0 || downStopRunCount > 0) {
-      bookmapBonusPoints += 3;
+    if ((buyIcebergCount > 0 && sellIcebergCount === 0) || downStopRunCount > 0) {
+      bookmapBonusPoints += 2;
       bookmapTags.push(buyIcebergCount > 0 ? 'BM Buy Iceberg' : 'BM Stop Sweep');
     }
-    if (majorBidWallNear && !majorAskWallNear) {
+    if ((majorBidWallNear && !majorAskWallNear) || (mboInstBidUsd > mboInstAskUsd * 1.4 && mboInstBidUsd > 0)) {
       bookmapBonusPoints += 2;
-      bookmapTags.push('BM Bid Wall');
+      bookmapTags.push(majorBidWallNear ? 'BM Bid Wall' : 'BM MBO Bid');
+    }
+    if ((whaleCount >= 2 && whaleBuyUsd >= whaleSellUsd * 1.25) || (absorptionScore >= 20 && spreadBps <= 12)) {
+      bookmapBonusPoints += 1;
+      bookmapTags.push(whaleBuyUsd >= whaleSellUsd * 1.25 ? 'BM Whale Buy' : 'BM Absorption+');
     }
   } else {
-    if (sellIcebergCount > 0 || upStopRunCount > 0) {
-      bookmapBonusPoints += 3;
+    if ((sellIcebergCount > 0 && buyIcebergCount === 0) || upStopRunCount > 0) {
+      bookmapBonusPoints += 2;
       bookmapTags.push(sellIcebergCount > 0 ? 'BM Sell Iceberg' : 'BM Stop Sweep');
     }
-    if (majorAskWallNear && !majorBidWallNear) {
+    if ((majorAskWallNear && !majorBidWallNear) || (mboInstAskUsd > mboInstBidUsd * 1.4 && mboInstAskUsd > 0)) {
       bookmapBonusPoints += 2;
-      bookmapTags.push('BM Ask Wall');
+      bookmapTags.push(majorAskWallNear ? 'BM Ask Wall' : 'BM MBO Ask');
+    }
+    if ((whaleCount >= 2 && whaleSellUsd >= whaleBuyUsd * 1.25) || (absorptionScore <= -20 && spreadBps <= 12)) {
+      bookmapBonusPoints += 1;
+      bookmapTags.push(whaleSellUsd >= whaleBuyUsd * 1.25 ? 'BM Whale Sell' : 'BM Absorption-');
     }
   }
 
-  // Compute Bonus Score (0 to +15 max: DeltaRiver 0..15 + Bookmap 0..5 clamped cleanly to 15)
-  let bonusPoints = 0;
+  // DeltaRiver Core Pillar Score (0..10 pts) — NEVER award points against opposing wall/stacked flow!
+  let drCoreBonus = 0;
   const matchedTags = [];
+  const drBlockedByConflict = isLong
+    ? stackedSellImbalance || (hasAskWall && domImbalancePct < 0)
+    : stackedBuyImbalance || (hasBidWall && domImbalancePct > 0);
 
-  if (isLong) {
-    if (runningCvd > 0 && cvdSlope >= 0) {
-      bonusPoints += 5;
-      matchedTags.push(cvdBullDiv ? 'Bull Delta Div' : 'CVD+');
-    } else if (cvdBullDiv && clusterDelta > 0) {
-      bonusPoints += 3;
-      matchedTags.push('Bull Delta Div');
-    } else if (clusterDelta > 0) {
-      bonusPoints += 2;
-      matchedTags.push('Delta+');
-    }
-    if ((nearPoc && price >= pocPrice * 0.992) || nearHvnSupport || nearDemandZone) {
-      bonusPoints += 5;
-      if (nearPoc && price >= pocPrice * 0.992) matchedTags.push('POC Support');
-      else if (nearHvnSupport) matchedTags.push('HVN Support');
-      else matchedTags.push('Demand Zone');
-    }
-    if (domImbalancePct >= 10 || (hasBidWall && clusterDelta >= 0)) {
-      bonusPoints += 5;
-      matchedTags.push(domImbalancePct >= 10 ? 'DOM Bullish' : 'Buyer Absorption');
-    }
-  } else {
-    if (runningCvd < 0 && cvdSlope <= 0) {
-      bonusPoints += 5;
-      matchedTags.push(cvdBearDiv ? 'Bear Delta Div' : 'CVD-');
-    } else if (cvdBearDiv && clusterDelta < 0) {
-      bonusPoints += 3;
-      matchedTags.push('Bear Delta Div');
-    } else if (clusterDelta < 0) {
-      bonusPoints += 2;
-      matchedTags.push('Delta-');
-    }
-    if ((nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone) {
-      bonusPoints += 5;
-      if (nearPoc && price <= pocPrice * 1.008) matchedTags.push('POC Resist');
-      else if (nearHvnResist) matchedTags.push('HVN Resist');
-      else matchedTags.push('Supply Zone');
-    }
-    if (domImbalancePct <= -10 || (hasAskWall && clusterDelta <= 0)) {
-      bonusPoints += 5;
-      matchedTags.push(domImbalancePct <= -10 ? 'DOM Bearish' : 'Ask Wall');
+  if (!drBlockedByConflict) {
+    if (isLong) {
+      if (runningCvd > 0 && cvdSlope >= 0) {
+        drCoreBonus += 4;
+        matchedTags.push(cvdBullDiv ? 'Bull Delta Div' : 'CVD+');
+      } else if (cvdBullDiv && clusterDelta > 0) {
+        drCoreBonus += 3;
+        matchedTags.push('Bull Delta Div');
+      } else if (clusterDelta > 0 && runningCvd >= 0) {
+        drCoreBonus += 2;
+        matchedTags.push('Delta+');
+      }
+      if (((nearPoc && price >= pocPrice * 0.992) || nearHvnSupport || nearDemandZone) && !nakedPocOpposing && (runningCvd >= 0 || domImbalancePct >= 0)) {
+        drCoreBonus += 3;
+        if (nearPoc && price >= pocPrice * 0.992) matchedTags.push('POC Support');
+        else if (nearHvnSupport) matchedTags.push('HVN Support');
+        else matchedTags.push('Demand Zone');
+      }
+      if (domImbalancePct >= 8 || (hasBidWall && clusterDelta >= 0)) {
+        drCoreBonus += 2;
+        matchedTags.push(domImbalancePct >= 8 ? 'DOM Bullish' : 'Buyer Absorption');
+      }
+      if (tapeSkewPct >= 8 && !unfinishedHighAuction && !buyingClimaxTrap) {
+        drCoreBonus += 1;
+        matchedTags.push('Tape Buy+');
+      }
+    } else {
+      if (runningCvd < 0 && cvdSlope <= 0) {
+        drCoreBonus += 4;
+        matchedTags.push(cvdBearDiv ? 'Bear Delta Div' : 'CVD-');
+      } else if (cvdBearDiv && clusterDelta < 0) {
+        drCoreBonus += 3;
+        matchedTags.push('Bear Delta Div');
+      } else if (clusterDelta < 0 && runningCvd <= 0) {
+        drCoreBonus += 2;
+        matchedTags.push('Delta-');
+      }
+      if (((nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone) && !nakedPocOpposing && (runningCvd <= 0 || domImbalancePct <= 0)) {
+        drCoreBonus += 3;
+        if (nearPoc && price <= pocPrice * 1.008) matchedTags.push('POC Resist');
+        else if (nearHvnResist) matchedTags.push('HVN Resist');
+        else matchedTags.push('Supply Zone');
+      }
+      if (domImbalancePct <= -8 || (hasAskWall && clusterDelta <= 0)) {
+        drCoreBonus += 2;
+        matchedTags.push(domImbalancePct <= -8 ? 'DOM Bearish' : 'Ask Wall');
+      }
+      if (tapeSkewPct <= -8 && !unfinishedLowAuction && !sellingClimaxTrap) {
+        drCoreBonus += 1;
+        matchedTags.push('Tape Sell-');
+      }
     }
   }
 
   for (const bt of bookmapTags) {
     if (!matchedTags.includes(bt)) matchedTags.push(bt);
   }
-  const drCoreBonus = bonusPoints;
   const clampedBonus = Math.max(0, Math.min(15, drCoreBonus + bookmapBonusPoints));
   const feedMode = stale ? 'STALE' : trades.length >= 10 ? 'LIVE' : 'TAKER';
   const tagsLabel = matchedTags.length > 0 ? matchedTags.join(', ') : 'No bonus confluence';
@@ -870,6 +1053,14 @@ export function computeDeltaRiverBonusFromSnapshot({
     stackedSellImbalance,
     hasBidWall,
     hasAskWall,
+    unfinishedHighAuction,
+    unfinishedLowAuction,
+    buyingClimaxTrap,
+    sellingClimaxTrap,
+    nakedPocPrice,
+    nakedPocOpposing,
+    tapeVelocityTps,
+    tapeSkewPct: Number(tapeSkewPct.toFixed(1)),
     hardVeto,
     vetoCode,
     vetoReason,
@@ -886,6 +1077,13 @@ export function computeDeltaRiverBonusFromSnapshot({
       majorAskWallNear,
       majorBidWallUsd: Math.round(majorBidWallUsd),
       majorAskWallUsd: Math.round(majorAskWallUsd),
+      spreadBps,
+      whaleBuyUsd: Math.round(whaleBuyUsd),
+      whaleSellUsd: Math.round(whaleSellUsd),
+      whaleBiasPct,
+      absorptionScore,
+      mboInstBidUsd: Math.round(mboInstBidUsd),
+      mboInstAskUsd: Math.round(mboInstAskUsd),
       bookmapBonusPoints,
       bookmapTags
     },
@@ -903,13 +1101,12 @@ export function computeDeltaRiverBonusFromSnapshot({
     },
     summaryLine: hardVeto
       ? `${vetoCode}: ${vetoReason}`
-      : `DR +${clampedBonus} (${feedMode}) · ${tagsLabel}`
+      : `DR +${drCoreBonus} / BM +${bookmapBonusPoints} (${feedMode}) · ${tagsLabel}`
   };
 }
 
 /**
- * Convenience wrapper for bot_worker.js and scannerService.ts:
- * fetches lightweight live aggTrades + depth20 with safe timeout fallback and never throws.
+ * Convenience wrapper for bot_worker.js and scannerService.ts.
  */
 export async function evaluateDeltaRiverBonusSafe({ symbol, direction, livePrice, klines, timeoutMs = 3500 }) {
   try {
@@ -940,7 +1137,7 @@ export async function evaluateDeltaRiverBonusSafe({ symbol, direction, livePrice
 
 /**
  * Bybit Linear public API fallback for Futures Funding Rate (%), Open Interest change (%),
- * and Account Long/Short Ratio — works cleanly inside geo-blocked GitHub Actions runners.
+ * and Account Long/Short Ratio.
  */
 export async function fetchBybitFuturesSentimentFallback(symbol, timeoutMs = 4500) {
   const cleanSym = String(symbol || '').trim().toUpperCase();
@@ -964,7 +1161,6 @@ export async function fetchBybitFuturesSentimentFallback(symbol, timeoutMs = 450
   if (oiRes.status === 'fulfilled') {
     const list = oiRes.value?.result?.list;
     if (Array.isArray(list) && list.length >= 2) {
-      // Bybit returns newest first
       const newest = Number(list[0]?.openInterest);
       const oldest = Number(list[list.length - 1]?.openInterest);
       if (Number.isFinite(newest) && Number.isFinite(oldest) && oldest > 0) {
@@ -987,7 +1183,9 @@ export async function fetchBybitFuturesSentimentFallback(symbol, timeoutMs = 450
 
 /**
  * CoinGlass Pro Multi-Venue Live Derivatives Collector (Binance + Bybit + OKX + Gate.io + Bitget).
- * Pure public APIs with strict per-venue timeout and fail-open behavior inside geo-restricted runners.
+ * Includes verified OKX period=5m taker/LS/OI-history and Gate.io contract_stats fallbacks so
+ * oiChangePct, topLongShortRatio, takerBuySellRatio, and real liquidation USD work even when
+ * Binance and Bybit are geo-blocked inside CI runners.
  */
 export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
   const cleanSym = String(symbol || '').trim().toUpperCase();
@@ -997,13 +1195,18 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
   const empty = {
     symbol: cleanSym,
     avgFundingPct: null,
+    fundingSpreadAprPct: null,
     binanceFundingPct: null,
     bybitFundingPct: null,
     okxFundingPct: null,
+    gateFundingPct: null,
+    bitgetFundingPct: null,
     aggregatedOiUsd: 0,
     oiChangePct: null,
     topLongShortRatio: null,
     takerBuySellRatio: null,
+    recentLongLiqUsd: 0,
+    recentShortLiqUsd: 0,
     sources: []
   };
   if (!/^[A-Z0-9]{4,20}$/.test(cleanSym)) return empty;
@@ -1017,9 +1220,12 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     bybOiRes,
     bybLsRes,
     okxOiRes,
+    okxOiHistRes,
     okxFundRes,
     okxTakerRes,
+    okxLsRes,
     gateContractRes,
+    gateStatsRes,
     bitgetTickerRes
   ] = await Promise.allSettled([
     fetchJsonTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`, timeoutMs),
@@ -1030,9 +1236,13 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     fetchJsonTimeout(`https://api.bybit.com/v5/market/open-interest?category=linear&symbol=${encodeURIComponent(cleanSym)}&intervalTime=15min&limit=6`, timeoutMs),
     fetchJsonTimeout(`https://api.bybit.com/v5/market/account-ratio?category=linear&symbol=${encodeURIComponent(cleanSym)}&period=15min&limit=1`, timeoutMs),
     fetchJsonTimeout(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${encodeURIComponent(okxSwapId)}`, timeoutMs),
+    fetchJsonTimeout(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?instId=${encodeURIComponent(okxSwapId)}&period=15m&limit=6`, timeoutMs),
     fetchJsonTimeout(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`, timeoutMs),
-    fetchJsonTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=15m`, timeoutMs),
+    // OKX rubik taker-volume supports ONLY [5m, 1H, 1D] — period=15m previously returned HTTP 400!
+    fetchJsonTimeout(`https://www.okx.com/api/v5/rubik/stat/taker-volume?ccy=${encodeURIComponent(baseAsset)}&instType=CONTRACTS&period=5m`, timeoutMs),
+    fetchJsonTimeout(`https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=${encodeURIComponent(baseAsset)}&period=5m`, timeoutMs),
     fetchJsonTimeout(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${encodeURIComponent(gateContract)}`, timeoutMs),
+    fetchJsonTimeout(`https://api.gateio.ws/api/v4/futures/usdt/contract_stats?contract=${encodeURIComponent(gateContract)}&interval=15m&limit=6`, timeoutMs),
     fetchJsonTimeout(`https://api.bitget.com/api/v2/mix/market/ticker?productType=USDT-FUTURES&symbol=${encodeURIComponent(cleanSym)}`, timeoutMs)
   ]);
 
@@ -1087,7 +1297,12 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     (v) => v !== null && Number.isFinite(v)
   );
   const avgFundingPct = fVals.length > 0 ? Number((fVals.reduce((s, x) => s + x, 0) / fVals.length).toFixed(4)) : null;
+  const fundingSpreadAprPct =
+    fVals.length >= 2
+      ? Number(((Math.max(...fVals) - Math.min(...fVals)) * 3 * 365).toFixed(1))
+      : null;
 
+  // OI change % fallback chain: Binance -> Bybit -> OKX open-interest-history -> Gate.io contract_stats
   let bnOiUsd = 0;
   let oiChangePct = null;
   const bnOiHist = bnOiHistRes.status === 'fulfilled' && Array.isArray(bnOiHistRes.value) ? bnOiHistRes.value : [];
@@ -1105,7 +1320,30 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
       if (oldest > 0 && newest > 0) oiChangePct = Number((((newest - oldest) / oldest) * 100).toFixed(2));
     }
   }
+  if (oiChangePct === null && okxOiHistRes.status === 'fulfilled' && Array.isArray(okxOiHistRes.value?.data)) {
+    const list = okxOiHistRes.value.data; // newest first: [ts, oiContracts, oiCcy, oiUsd]
+    if (list.length >= 2) {
+      const newest = toNum(list[0]?.[3] || list[0]?.[2], 0);
+      const oldest = toNum(list[list.length - 1]?.[3] || list[list.length - 1]?.[2], 0);
+      if (oldest > 0 && newest > 0) oiChangePct = Number((((newest - oldest) / oldest) * 100).toFixed(2));
+    }
+  }
+  const gateStats = gateStatsRes.status === 'fulfilled' && Array.isArray(gateStatsRes.value) ? gateStatsRes.value : [];
+  if (oiChangePct === null && gateStats.length >= 2) {
+    const oldest = toNum(gateStats[0]?.open_interest_usd || gateStats[0]?.open_interest, 0);
+    const newest = toNum(gateStats[gateStats.length - 1]?.open_interest_usd || gateStats[gateStats.length - 1]?.open_interest, 0);
+    if (oldest > 0 && newest > 0) oiChangePct = Number((((newest - oldest) / oldest) * 100).toFixed(2));
+  }
 
+  // Real liquidation flush prints from Gate.io contract_stats
+  let recentLongLiqUsd = 0;
+  let recentShortLiqUsd = 0;
+  for (const row of gateStats.slice(-4)) {
+    recentLongLiqUsd += toNum(row?.long_liq_usd, 0);
+    recentShortLiqUsd += toNum(row?.short_liq_usd, 0);
+  }
+
+  // Top Long/Short ratio fallback chain: Binance -> Bybit -> Gate.io top_lsr_size -> OKX long-short-account-ratio
   let topLongShortRatio = null;
   const bnTopLs = bnTopLsRes.status === 'fulfilled' && Array.isArray(bnTopLsRes.value) ? bnTopLsRes.value[0] : null;
   if (bnTopLs?.longShortRatio && Number(bnTopLs.longShortRatio) > 0) {
@@ -1115,8 +1353,17 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     const b = toNum(row.buyRatio, 0);
     const s = toNum(row.sellRatio, 0);
     if (s > 0) topLongShortRatio = Number((b / s).toFixed(3));
+  } else if (gateStats.length > 0) {
+    const latestGate = gateStats[gateStats.length - 1];
+    const topLs = toNum(latestGate?.top_lsr_size, 0);
+    if (topLs > 0) topLongShortRatio = Number(topLs.toFixed(3));
+  }
+  if (topLongShortRatio === null && okxLsRes.status === 'fulfilled' && Array.isArray(okxLsRes.value?.data) && okxLsRes.value.data.length > 0) {
+    const ratioVal = toNum(okxLsRes.value.data[0]?.[1], 0);
+    if (ratioVal > 0) topLongShortRatio = Number(ratioVal.toFixed(3));
   }
 
+  // Taker Buy/Sell ratio fallback chain: Binance -> OKX (sum of last 3 x 5m = true 15m!) -> Gate.io lsr_taker
   let takerBuySellRatio = null;
   const bnTaker = bnTakerRes.status === 'fulfilled' && Array.isArray(bnTakerRes.value) ? bnTakerRes.value : [];
   if (bnTaker.length > 0) {
@@ -1124,16 +1371,26 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     const r = toNum(latest?.buySellRatio, 0);
     if (r > 0) takerBuySellRatio = Number(r.toFixed(3));
   } else if (okxTakerRes.status === 'fulfilled' && Array.isArray(okxTakerRes.value?.data) && okxTakerRes.value.data.length > 0) {
-    const row = okxTakerRes.value.data[0];
-    // OKX rubik taker-volume row: [ts, sellVol, buyVol]
-    const sellVol = toNum(row?.[1], 0);
-    const buyVol = toNum(row?.[2], 0);
+    // OKX rubik taker-volume row: [ts, sellVol, buyVol], newest first; aggregate 3x5m = 15m window
+    const slice = okxTakerRes.value.data.slice(0, 3);
+    const sellVol = slice.reduce((s, r) => s + toNum(r?.[1], 0), 0);
+    const buyVol = slice.reduce((s, r) => s + toNum(r?.[2], 0), 0);
     if (sellVol > 0 && buyVol > 0) takerBuySellRatio = Number((buyVol / sellVol).toFixed(3));
+  }
+  if (takerBuySellRatio === null && gateStats.length > 0) {
+    for (let i = gateStats.length - 1; i >= 0; i--) {
+      const r = toNum(gateStats[i]?.lsr_taker, 0);
+      if (r > 0) {
+        takerBuySellRatio = Number(r.toFixed(3));
+        break;
+      }
+    }
   }
 
   return {
     symbol: cleanSym,
     avgFundingPct,
+    fundingSpreadAprPct,
     binanceFundingPct,
     bybitFundingPct,
     okxFundingPct,
@@ -1143,12 +1400,14 @@ export async function fetchCoinglassFinalistIntel(symbol, timeoutMs = 3500) {
     oiChangePct,
     topLongShortRatio,
     takerBuySellRatio,
+    recentLongLiqUsd: Math.round(recentLongLiqUsd),
+    recentShortLiqUsd: Math.round(recentShortLiqUsd),
     sources
   };
 }
 
 /**
- * CoinGlass Pro Unswept Liquidation Map Magnet & SL-Trap Evaluator.
+ * CoinGlass Pro Unswept Liquidation Map Magnet, Real Liquidation Prints, Crowding & SL-Trap Evaluator.
  */
 export function evaluateCoinGlassLiqAndDerivatives({
   direction,
@@ -1167,6 +1426,16 @@ export function evaluateCoinGlassLiqAndDerivatives({
       totalShortLiqUsd: 0,
       longSlZoneUsd: 0,
       shortSlZoneUsd: 0,
+      recentLongLiqUsd: toNum(intel?.recentLongLiqUsd, 0),
+      recentShortLiqUsd: toNum(intel?.recentShortLiqUsd, 0),
+      fundingSpreadAprPct: intel?.fundingSpreadAprPct ?? null,
+      longShortCrowdingBias: 'NEUTRAL',
+      avgFundingPct: intel?.avgFundingPct ?? null,
+      oiChangePct: intel?.oiChangePct ?? null,
+      takerBuySellRatio: intel?.takerBuySellRatio ?? null,
+      topLongShortRatio: intel?.topLongShortRatio ?? null,
+      aggregatedOiUsd: intel?.aggregatedOiUsd ?? 0,
+      sources: intel?.sources || [],
       bonusPoints: 0,
       hardVeto: false,
       vetoCode: null,
@@ -1217,7 +1486,8 @@ export function evaluateCoinGlassLiqAndDerivatives({
           const usd = poolCap * longShare * td.weight;
           totalLongLiqUsd += usd;
           const distPct = ((px - longLiqPx) / px) * 100;
-          if (distPct >= 0.35 && distPct <= 1.25) longSlZoneUsd += usd;
+          // Expanded to 0.35%..2.20% to cover actual 5x SL (-1.50% spot)
+          if (distPct >= 0.35 && distPct <= 2.20) longSlZoneUsd += usd;
         }
       }
 
@@ -1234,7 +1504,7 @@ export function evaluateCoinGlassLiqAndDerivatives({
           const usd = poolCap * shortShare * td.weight;
           totalShortLiqUsd += usd;
           const distPct = ((shortLiqPx - px) / px) * 100;
-          if (distPct >= 0.35 && distPct <= 1.25) shortSlZoneUsd += usd;
+          if (distPct >= 0.35 && distPct <= 2.20) shortSlZoneUsd += usd;
         }
       }
     }
@@ -1250,6 +1520,12 @@ export function evaluateCoinGlassLiqAndDerivatives({
   const avgFund = intel?.avgFundingPct ?? null;
   const takerRatio = intel?.takerBuySellRatio ?? null;
   const oiChg = intel?.oiChangePct ?? null;
+  const topLs = intel?.topLongShortRatio ?? null;
+  const recentLongLiqUsd = toNum(intel?.recentLongLiqUsd, 0);
+  const recentShortLiqUsd = toNum(intel?.recentShortLiqUsd, 0);
+
+  const longShortCrowdingBias =
+    topLs !== null && topLs >= 2.1 ? 'CROWDED_LONG' : topLs !== null && topLs <= 0.48 ? 'CROWDED_SHORT' : 'NEUTRAL';
 
   if (avgFund !== null) {
     if (isLong && avgFund >= 0.035) {
@@ -1263,42 +1539,81 @@ export function evaluateCoinGlassLiqAndDerivatives({
     }
   }
 
-  if (!hardVeto && isLong && magnetBias === 'LONG_FLUSH_MAGNET' && longSlZoneUsd > shortSlZoneUsd * 1.85) {
-    if ((takerRatio !== null && takerRatio < 0.92) && (avgFund !== null && avgFund > 0.012)) {
+  if (!hardVeto && isLong && longShortCrowdingBias === 'CROWDED_LONG' && (avgFund === null || avgFund >= 0.01 || magnetBias === 'LONG_FLUSH_MAGNET')) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_CROWDED_LS';
+    vetoReason = `CoinGlass blocked LONG: Crowded longs (L/S ${topLs}) prone to flush`;
+  } else if (!hardVeto && !isLong && longShortCrowdingBias === 'CROWDED_SHORT' && (avgFund === null || avgFund <= -0.01 || magnetBias === 'SHORT_SQUEEZE_MAGNET')) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_CROWDED_LS';
+    vetoReason = `CoinGlass blocked SHORT: Crowded shorts (L/S ${topLs}) prone to squeeze`;
+  }
+
+  // Tightened liquidation magnet veto — catches heavy flush/squeeze traps even if Binance taker/funding is missing!
+  if (!hardVeto && isLong && magnetBias === 'LONG_FLUSH_MAGNET') {
+    const heavyTotalSkew = totalLongLiqUsd >= totalShortLiqUsd * 1.6;
+    const heavyNearSlPool = longSlZoneUsd > shortSlZoneUsd * 1.5 && longSlZoneUsd > 0;
+    const weakTakerOrFund = (takerRatio !== null && takerRatio < 0.96) || (avgFund !== null && avgFund >= 0.008);
+    if ((heavyTotalSkew && weakTakerOrFund) || (heavyNearSlPool && (takerRatio === null || takerRatio < 0.95) && (avgFund === null || avgFund >= 0.009))) {
       hardVeto = true;
       vetoCode = 'CG_VETO_LONG_FLUSH_TRAP';
-      vetoReason = `CoinGlass blocked LONG: Heavy -0.9% Long-Flush SL pool + weak taker (${takerRatio}) & +${avgFund}% funding`;
+      vetoReason = `CoinGlass blocked LONG: ${totalShortLiqUsd > 0 ? (totalLongLiqUsd / totalShortLiqUsd).toFixed(1) : '2+'}× Long-Flush liq magnet below entry (fund=${avgFund ?? 'n/a'}%, taker=${takerRatio ?? 'n/a'})`;
     }
-  } else if (!hardVeto && !isLong && magnetBias === 'SHORT_SQUEEZE_MAGNET' && shortSlZoneUsd > longSlZoneUsd * 1.85) {
-    if ((takerRatio !== null && takerRatio > 1.08) && (avgFund !== null && avgFund < -0.012)) {
+  } else if (!hardVeto && !isLong && magnetBias === 'SHORT_SQUEEZE_MAGNET') {
+    const heavyTotalSkew = totalShortLiqUsd >= totalLongLiqUsd * 1.6;
+    const heavyNearSlPool = shortSlZoneUsd > longSlZoneUsd * 1.5 && shortSlZoneUsd > 0;
+    const strongTakerOrFund = (takerRatio !== null && takerRatio > 1.04) || (avgFund !== null && avgFund <= -0.008);
+    if ((heavyTotalSkew && strongTakerOrFund) || (heavyNearSlPool && (takerRatio === null || takerRatio > 1.05) && (avgFund === null || avgFund <= -0.009))) {
       hardVeto = true;
       vetoCode = 'CG_VETO_SHORT_SQUEEZE_TRAP';
-      vetoReason = `CoinGlass blocked SHORT: Heavy +0.9% Short-Squeeze SL pool + strong taker (${takerRatio}) & ${avgFund}% funding`;
+      vetoReason = `CoinGlass blocked SHORT: ${totalLongLiqUsd > 0 ? (totalShortLiqUsd / totalLongLiqUsd).toFixed(1) : '2+'}× Short-Squeeze liq magnet above entry (fund=${avgFund ?? 'n/a'}%, taker=${takerRatio ?? 'n/a'})`;
     }
   }
 
+  // Real Gate.io liquidation cascade guard
+  if (!hardVeto && isLong && recentLongLiqUsd >= 25_000 && recentLongLiqUsd > recentShortLiqUsd * 2.5) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_ACTIVE_LONG_FLUSH';
+    vetoReason = `CoinGlass blocked LONG: Active long liquidations ($${Math.round(recentLongLiqUsd).toLocaleString()}) outweigh shorts`;
+  } else if (!hardVeto && !isLong && recentShortLiqUsd >= 25_000 && recentShortLiqUsd > recentLongLiqUsd * 2.5) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_ACTIVE_SHORT_SQUEEZE';
+    vetoReason = `CoinGlass blocked SHORT: Active short liquidations ($${Math.round(recentShortLiqUsd).toLocaleString()}) outweigh longs`;
+  }
+
+  // CoinGlass Pillar Score (0..5 pts)
   let bonusPoints = 0;
   const tags = [];
   if (isLong && magnetBias === 'SHORT_SQUEEZE_MAGNET') {
-    bonusPoints += 4;
+    bonusPoints += 2;
     tags.push('CG Squeeze Magnet');
   } else if (!isLong && magnetBias === 'LONG_FLUSH_MAGNET') {
-    bonusPoints += 4;
+    bonusPoints += 2;
     tags.push('CG Flush Magnet');
   }
 
-  if (oiChg !== null && oiChg >= 0.35) {
-    bonusPoints += 2;
+  if (oiChg !== null && oiChg >= 0.25) {
+    bonusPoints += 1;
     tags.push(`OI +${oiChg.toFixed(1)}%`);
   }
 
   if (takerRatio !== null) {
     if (isLong && takerRatio >= 1.05) {
-      bonusPoints += 2;
+      bonusPoints += 1;
       tags.push(`Taker ${takerRatio.toFixed(2)}`);
     } else if (!isLong && takerRatio <= 0.95) {
-      bonusPoints += 2;
+      bonusPoints += 1;
       tags.push(`Taker ${takerRatio.toFixed(2)}`);
+    }
+  }
+
+  if (avgFund !== null) {
+    if (isLong && avgFund <= 0.012 && longShortCrowdingBias !== 'CROWDED_LONG') {
+      bonusPoints += 1;
+      tags.push(`Fund ${avgFund.toFixed(3)}%`);
+    } else if (!isLong && avgFund >= -0.012 && longShortCrowdingBias !== 'CROWDED_SHORT') {
+      bonusPoints += 1;
+      tags.push(`Fund ${avgFund.toFixed(3)}%`);
     }
   }
 
@@ -1308,10 +1623,14 @@ export function evaluateCoinGlassLiqAndDerivatives({
     totalShortLiqUsd: Math.round(totalShortLiqUsd),
     longSlZoneUsd: Math.round(longSlZoneUsd),
     shortSlZoneUsd: Math.round(shortSlZoneUsd),
+    recentLongLiqUsd: Math.round(recentLongLiqUsd),
+    recentShortLiqUsd: Math.round(recentShortLiqUsd),
+    fundingSpreadAprPct: intel?.fundingSpreadAprPct ?? null,
+    longShortCrowdingBias,
     avgFundingPct: avgFund,
     oiChangePct: oiChg,
     takerBuySellRatio: takerRatio,
-    topLongShortRatio: intel?.topLongShortRatio ?? null,
+    topLongShortRatio: topLs,
     aggregatedOiUsd: intel?.aggregatedOiUsd ?? 0,
     sources: intel?.sources || [],
     bonusPoints,
@@ -1323,7 +1642,7 @@ export function evaluateCoinGlassLiqAndDerivatives({
 }
 
 /**
- * Full Triad Finalist Verification (DeltaRiver + Bookmap Global+ + CoinGlass Pro)
+ * Full Triad Finalist Verification (DeltaRiver + Bookmap Global+ + CoinGlass Pro — TRIAD_V3)
  * Runs parallel public exchange fetches for candidate pairs and returns unified bonus + veto guard.
  */
 export async function evaluateTriadFinalistSafe({
@@ -1333,6 +1652,7 @@ export async function evaluateTriadFinalistSafe({
   klines,
   timeoutMs = 3500
 }) {
+  const isLong = String(direction || '').toUpperCase() === 'LONG';
   const [marketRes, cgIntelRes] = await Promise.allSettled([
     fetchLightweightDeltaRiverMarketData(symbol, { timeoutMs }),
     fetchCoinglassFinalistIntel(symbol, timeoutMs)
@@ -1371,12 +1691,25 @@ export async function evaluateTriadFinalistSafe({
     if (!combinedTags.includes(t)) combinedTags.push(t);
   }
 
-  const triadBonusPoints = Math.max(0, Math.min(20, (drAndBm.bonusPoints || 0) + (cg.bonusPoints || 0)));
+  // Rebalanced Triad score: DeltaRiver (0..10) + Bookmap (0..5) + CoinGlass (0..5) = 0..20
+  const triadBonusPoints = Math.max(
+    0,
+    Math.min(20, (drAndBm.drCoreBonus || 0) + (drAndBm.bookmap?.bookmapBonusPoints || 0) + (cg.bonusPoints || 0))
+  );
   const clampedDisplayBonus = Math.max(0, Math.min(15, triadBonusPoints));
 
-  const drConfirmed = (drAndBm.drCoreBonus || 0) >= 5;
-  const bmConfirmed = (drAndBm.bookmap?.bookmapBonusPoints || 0) >= 2;
-  const cgConfirmed = (cg.bonusPoints || 0) >= 2;
+  // Strict pillar confirmation — no opposing signals allowed to count as confirmed!
+  const drConfirmed =
+    (drAndBm.drCoreBonus || 0) >= 5 &&
+    (isLong ? !drAndBm.stackedSellImbalance && drAndBm.longConfirmed : !drAndBm.stackedBuyImbalance && drAndBm.shortConfirmed);
+  const bmConfirmed =
+    (drAndBm.bookmap?.bookmapBonusPoints || 0) >= 2 &&
+    (isLong
+      ? (drAndBm.bookmap?.sellIcebergCount || 0) === 0
+      : (drAndBm.bookmap?.buyIcebergCount || 0) === 0);
+  const cgConfirmed =
+    (cg.bonusPoints || 0) >= 2 &&
+    (isLong ? cg.magnetBias !== 'LONG_FLUSH_MAGNET' : cg.magnetBias !== 'SHORT_SQUEEZE_MAGNET');
   const confirmedPillars = (drConfirmed ? 1 : 0) + (bmConfirmed ? 1 : 0) + (cgConfirmed ? 1 : 0);
 
   return {
@@ -1394,4 +1727,3 @@ export async function evaluateTriadFinalistSafe({
       : `Triad +${triadBonusPoints} (${drAndBm.feedMode}, ${confirmedPillars}/3) · ${combinedTags.slice(0, 5).join(', ') || 'Verified'}`
   };
 }
-

@@ -2370,16 +2370,28 @@ export class AcsbScannerService {
         const baseScore = setup.confluenceScore;
         const finalScore = Math.min(100, Math.round(baseScore + triadBonusPts));
 
-        if (isPromotedCandidate) {
-          const minPromotedScore = setup.direction === 'SHORT' ? 85 : 83;
-          const pillarsOk = Number(drBonus?.confirmedPillars || 0) >= 2;
-          if (!pillarsOk || finalScore < minPromotedScore) {
-            if (setup.triadPromoMissingStage === 'VOL') rejectedVolumeVwap += 1;
-            else rejectedConfluence += 1;
-            continue;
+        // Mandatory TRIAD_V3 gate for ALL signals (no bypass for high base scores!)
+        const minFinalScore = setup.direction === 'SHORT' ? 86 : 84;
+        const confirmedPillars = Number(drBonus?.confirmedPillars || 0);
+        if (confirmedPillars < 2 || finalScore < minFinalScore) {
+          rejectedMutexLock += 1;
+          const vetoBadge = confirmedPillars < 2 ? `VETO: TRIAD_${confirmedPillars}_OF_3` : 'VETO: LOW_FINAL_SCORE';
+          const vetoMsg =
+            confirmedPillars < 2
+              ? `Blocked ${setup.direction}: Only ${confirmedPillars}/3 Triad pillars confirmed (DR/BM/CG)`
+              : `Blocked ${setup.direction}: Combined score ${finalScore}% < ${minFinalScore}% floor`;
+          if (this.state.latestVerdicts[setup.symbol]) {
+            this.state.latestVerdicts[setup.symbol].passed = false;
+            this.state.latestVerdicts[setup.symbol].lockBadge = vetoBadge;
+            this.state.latestVerdicts[setup.symbol].statusLabel = vetoBadge;
+            this.state.latestVerdicts[setup.symbol].blockReasons = [vetoMsg];
           }
+          console.log(`[Triad Gate] ${setup.symbol} ${setup.direction} -> ${vetoBadge}: ${vetoMsg} — Telegram suppressed.`);
+          continue;
+        }
+        if (isPromotedCandidate) {
           console.log(
-            `[Triad Promotion] Qualified ${setup.symbol} ${setup.direction}: Base ${baseScore}% + Triad +${triadBonusPts} = ${finalScore}% (${drBonus.confirmedPillars}/3 pillars)`
+            `[Triad Promotion] Qualified ${setup.symbol} ${setup.direction}: Base ${baseScore}% + Triad +${triadBonusPts} = ${finalScore}% (${confirmedPillars}/3 pillars)`
           );
         }
 

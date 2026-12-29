@@ -3803,7 +3803,7 @@
     }
   },
   "savedConfig": {
-    "configVersion": 2,
+    "configVersion": 3,
     "scanSymbolsMode": "ALL",
     "entryTimeframe": "15m",
     "scanIntervalMs": 60000,
@@ -3991,7 +3991,7 @@
     }
   },
   "stats": {
-    "startedAt": 1798513327164,
+    "startedAt": 1798525614746,
     "scanCycles": 64,
     "totalPairsScanned": 4480,
     "totalSignalsGenerated": 0,
@@ -4002,5 +4002,5 @@
     "lastErrorMessage": null,
     "lastErrorAt": null
   },
-  "updatedAt": 1798515058755
+  "updatedAt": 1798525616797
 }

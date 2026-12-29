@@ -1907,7 +1907,9 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
   const dualSuperTrendAligned =
     (isLongDir && tf15m.superTrendDir === 1 && tf1h.superTrendDir === 1) ||
     (!isLongDir && tf15m.superTrendDir === -1 && tf1h.superTrendDir === -1);
-  const adxExhausted = false;
+  const adxExhausted = Number.isFinite(adxInfo15m.adx) && adxInfo15m.adx >= 42 && !adxInfo15m.adxRising;
+  const adxHealthy = Number.isFinite(adxInfo15m.adx) && (adxInfo15m.adx >= 18 || (adxInfo15m.adx >= 15 && adxInfo15m.adxRising)) && !adxExhausted;
+  const volSweetSpot = Number.isFinite(tf15m.volumeSpike) && tf15m.volumeSpike >= 0.95 && tf15m.volumeSpike <= 2.8;
 
   let confluenceConditionsMet = 0;
   if (htfOk) confluenceConditionsMet++;
@@ -1918,19 +1920,22 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
 
   const avgAtrPct = (tf15m.atrPct + tf1h.atrPct) / 2;
   const structuralOk = htfOk && pullbackSnapbackOk;
-  const isVerifiedInstitutional = structuralOk && cvd4Aligned;
+  const isVerifiedInstitutional = structuralOk && cvd4Aligned && adxHealthy;
+  // Rebalanced Base TA Score (max 90; dead chop without ADX/MACD/4H no longer auto-scores 90%)
   const rawScore = Math.round(
-    52 +
+    40 +
       (htfOk ? 14 : 0) +
       (pullbackSnapbackOk ? 14 : 0) +
-      (cvd4Aligned ? 5 : 0) +
-      (htf4hConfluence ? 3 : 0) +
-      (macdAligned ? 2 : 0)
+      (cvd4Aligned ? 4 : 0) +
+      (htf4hConfluence ? 5 : 0) +
+      (macdAligned ? 5 : 0) +
+      (adxHealthy ? 4 : 0) +
+      (volSweetSpot ? 4 : 0)
   );
   const score = normalizeScorePct(
     structuralOk
-      ? Math.max(STRICT_SCORE_THRESHOLD, Math.min(90, rawScore))
-      : Math.max(0, Math.min(76, rawScore))
+      ? Math.max(76, Math.min(90, rawScore))
+      : Math.max(0, Math.min(72, rawScore))
   );
 
   // Compute 90-bar Volume Profile levels for telemetry & DeltaRiver context
@@ -2063,6 +2068,13 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > MAX_ATR14_PCT_FOR_5X) {
     return 'Atr';
   }
+
+  // 5B. Minimum ADX Trend & Momentum Floors (prevents dead mean-reverting chop like ADX 11.3 falling)
+  const adxVal = Number(analysis.adx15m);
+  const adxHealthyForEntry = Number.isFinite(adxVal) && (adxVal >= 18 || (adxVal >= 15 && analysis.adxRising15m));
+  if (!adxHealthyForEntry) return 'Adx';
+  if (analysis.adxExhausted) return 'Exh';
+  if (!analysis.macdAligned && adxVal < 22) return 'Macd';
 
   const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
   if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
@@ -3710,25 +3722,40 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         newSig.baseScore = normalizeScorePct(analysis.score);
         newSig.score = Math.min(100, Math.round(newSig.baseScore + triadBonusPts));
 
-        // Near-Miss Triad Promotion check: must confirm >= 2 of 3 pillars (DR/BM/CG) and reach >=83% LONG / >=85% SHORT
+        // Mandatory TRIAD_V3 gate for ALL signals (no bypass for high base scores!):
+        // Must confirm >= 2 of 3 pillars (DeltaRiver / Bookmap / CoinGlass) and reach >=84% LONG / >=86% SHORT.
+        const minFinalScore = newSig.direction === 'SHORT' ? 86 : 84;
+        const confirmedPillars = Number(deltaRiverBonus?.confirmedPillars || 0);
+        if (confirmedPillars < 2 || newSig.score < minFinalScore) {
+          rejectCounts.DrVeto++;
+          const vetoBadge = confirmedPillars < 2 ? `VETO: TRIAD_${confirmedPillars}_OF_3` : 'VETO: LOW_FINAL_SCORE';
+          const vetoMsg =
+            confirmedPillars < 2
+              ? `Blocked ${newSig.direction}: Only ${confirmedPillars}/3 Triad pillars confirmed (DR/BM/CG)`
+              : `Blocked ${newSig.direction}: Combined score ${newSig.score}% < ${minFinalScore}% floor`;
+          lockBlocks.push({
+            symbol,
+            pair: newSig.pair,
+            direction: newSig.direction,
+            badge: vetoBadge,
+            reason: vetoMsg,
+            score: newSig.score,
+            blockedAtMs: Date.now()
+          });
+          console.log(`[Triad Gate] ${symbol} ${newSig.direction} -> ${vetoBadge}: ${vetoMsg} (no Telegram sent)`);
+          continue;
+        }
         if (promotedViaTriad) {
-          const minPromotedScore = newSig.direction === 'SHORT' ? 85 : 83;
-          const pillarsOk = Number(deltaRiverBonus?.confirmedPillars || 0) >= 2;
-          if (!pillarsOk || newSig.score < minPromotedScore) {
-            const origKey = analysis._promoOrigReject || 'Confluence';
-            if (rejectCounts[origKey] !== undefined) rejectCounts[origKey]++;
-            continue;
-          }
-          newSig.reasonBreakdown = `Triad (${deltaRiverBonus.confirmedPillars}/3 DR+BM+CG) | ${newSig.reasonBreakdown}`;
+          newSig.reasonBreakdown = `Triad (${confirmedPillars}/3 DR+BM+CG) | ${newSig.reasonBreakdown}`;
           console.log(
-            `[Triad Promotion] Qualified ${symbol} ${newSig.direction}: Base ${newSig.baseScore}% + Triad +${triadBonusPts} = ${newSig.score}% (${deltaRiverBonus.confirmedPillars}/3 pillars)`
+            `[Triad Promotion] Qualified ${symbol} ${newSig.direction}: Base ${newSig.baseScore}% + Triad +${triadBonusPts} = ${newSig.score}% (${confirmedPillars}/3 pillars)`
           );
         }
 
         newSig.deltaRiverBonus = {
           bonusPoints: bonusPts,
           triadBonusPoints: triadBonusPts,
-          confirmedPillars: Number(deltaRiverBonus?.confirmedPillars || 0),
+          confirmedPillars,
           maxBonus: 15,
           matchedTags: Array.isArray(deltaRiverBonus.matchedTags) ? deltaRiverBonus.matchedTags : [],
           feedMode: deltaRiverBonus.feedMode || 'TAKER',
@@ -3743,12 +3770,21 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           stackedSellImbalance: Boolean(deltaRiverBonus.stackedSellImbalance),
           hasBidWall: Boolean(deltaRiverBonus.hasBidWall),
           hasAskWall: Boolean(deltaRiverBonus.hasAskWall),
+          unfinishedHighAuction: Boolean(deltaRiverBonus.unfinishedHighAuction),
+          unfinishedLowAuction: Boolean(deltaRiverBonus.unfinishedLowAuction),
+          buyingClimaxTrap: Boolean(deltaRiverBonus.buyingClimaxTrap),
+          sellingClimaxTrap: Boolean(deltaRiverBonus.sellingClimaxTrap),
+          nakedPocPrice: deltaRiverBonus.nakedPocPrice ?? null,
+          nakedPocOpposing: Boolean(deltaRiverBonus.nakedPocOpposing),
+          tapeVelocityTps: Number(deltaRiverBonus.tapeVelocityTps || 0),
+          tapeSkewPct: Number(deltaRiverBonus.tapeSkewPct || 0),
           bookmap: deltaRiverBonus.bookmap || null,
           coinglass: deltaRiverBonus.coinglass || null,
           hardVeto: false,
           vetoCode: null,
           vetoReason: null,
-          shortConfirmed: deltaRiverBonus.shortConfirmed,
+          longConfirmed: Boolean(deltaRiverBonus.longConfirmed),
+          shortConfirmed: Boolean(deltaRiverBonus.shortConfirmed),
           pocPrice: Number(deltaRiverBonus.volumeProfile?.pocPrice || 0),
           vahPrice: Number(deltaRiverBonus.volumeProfile?.vahPrice || 0),
           valPrice: Number(deltaRiverBonus.volumeProfile?.valPrice || 0),

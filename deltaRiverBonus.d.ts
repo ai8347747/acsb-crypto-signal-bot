@@ -26,6 +26,14 @@ export interface DeltaRiverBonusResult {
   stackedSellImbalance?: boolean;
   hasBidWall?: boolean;
   hasAskWall?: boolean;
+  unfinishedHighAuction?: boolean;
+  unfinishedLowAuction?: boolean;
+  buyingClimaxTrap?: boolean;
+  sellingClimaxTrap?: boolean;
+  nakedPocPrice?: number | null;
+  nakedPocOpposing?: boolean;
+  tapeVelocityTps?: number;
+  tapeSkewPct?: number;
   hardVeto?: boolean;
   vetoCode?: string | null;
   vetoReason?: string | null;
@@ -42,6 +50,13 @@ export interface DeltaRiverBonusResult {
     majorAskWallNear: boolean;
     majorBidWallUsd: number;
     majorAskWallUsd: number;
+    spreadBps?: number;
+    whaleBuyUsd?: number;
+    whaleSellUsd?: number;
+    whaleBiasPct?: number;
+    absorptionScore?: number;
+    mboInstBidUsd?: number;
+    mboInstAskUsd?: number;
     bookmapBonusPoints: number;
     bookmapTags: string[];
   };
@@ -51,6 +66,10 @@ export interface DeltaRiverBonusResult {
     totalShortLiqUsd: number;
     longSlZoneUsd: number;
     shortSlZoneUsd: number;
+    recentLongLiqUsd?: number;
+    recentShortLiqUsd?: number;
+    fundingSpreadAprPct?: number | null;
+    longShortCrowdingBias?: 'CROWDED_LONG' | 'CROWDED_SHORT' | 'NEUTRAL';
     avgFundingPct: number | null;
     oiChangePct: number | null;
     takerBuySellRatio: number | null;
@@ -119,13 +138,18 @@ export function fetchCoinglassFinalistIntel(
 ): Promise<{
   symbol: string;
   avgFundingPct: number | null;
+  fundingSpreadAprPct: number | null;
   binanceFundingPct: number | null;
   bybitFundingPct: number | null;
   okxFundingPct: number | null;
+  gateFundingPct: number | null;
+  bitgetFundingPct: number | null;
   aggregatedOiUsd: number;
   oiChangePct: number | null;
   topLongShortRatio: number | null;
   takerBuySellRatio: number | null;
+  recentLongLiqUsd: number;
+  recentShortLiqUsd: number;
   sources: string[];
 }>;
 
