@@ -58,11 +58,10 @@ try {
   // .env is optional (GitHub Actions injects Secrets directly into process.env)
 }
 
-const DEFAULT_SUPABASE_URL = 'https://rrgomxbrtuxgzbqxkovz.supabase.co';
 const SUPABASE_URL = (
   process.env.SUPABASE_URL ||
   process.env.VITE_SUPABASE_URL ||
-  DEFAULT_SUPABASE_URL
+  ''
 ).trim();
 const SUPABASE_KEY = (
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
