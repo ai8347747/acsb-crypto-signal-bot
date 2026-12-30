@@ -730,7 +730,8 @@ export function computeDeltaRiverBonusFromSnapshot({
     const bearishOrderFlowOrDom =
       domImbalancePct <= -3 ||
       (pocHvnSupplyRejection && domImbalancePct <= 2) ||
-      (cvdSlope < 0 && clusterDelta < 0);
+      (cvdSlope < 0 && clusterDelta < 0) ||
+      (runningCvd < 0 && clusterDelta < 0 && domImbalancePct <= 1.5);
     shortConfirmed = !stackedBuyImbalance && cvdNeg && bearishOrderFlowOrDom;
 
     if (stackedBuyImbalance && opposingBullPressure) {

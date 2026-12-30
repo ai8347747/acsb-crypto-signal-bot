@@ -2051,7 +2051,20 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   if (!htfAligned) return 'Htf';
 
   // 2. 15m Dip/Rally Snapback Reclaim (RSI curl <=43 / >=57 + close > prevHigh / < prevLow + body <= 1.60%)
-  if (!analysis.pullbackSnapbackOk) return 'Rsi';
+  // Triad Promotion only: admit safe 1H+4H trend-continuation setups (prevRSI <=58 LONG / >=42 SHORT) so
+  // profitable runners like PUMP/USDT are verified by DR+BM+CG instead of blindly dropped.
+  const htf4hAlignedForPromo =
+    (analysis.direction === 'LONG' && analysis.htf4hTrend === 'BULLISH') ||
+    (analysis.direction === 'SHORT' && analysis.htf4hTrend === 'BEARISH');
+  const continuationPromoOk =
+    allowTriadPromotion &&
+    htf4hAlignedForPromo &&
+    Number.isFinite(analysis.currBodyPct15m) &&
+    analysis.currBodyPct15m <= MAX_PULLBACK_BODY_PCT &&
+    (analysis.direction === 'LONG'
+      ? Number(analysis.prevRsi15m) <= 58 && Number(analysis.rsi15m) >= Number(analysis.prevRsi15m)
+      : Number(analysis.prevRsi15m) >= 42 && Number(analysis.rsi15m) <= Number(analysis.prevRsi15m));
+  if (!analysis.pullbackSnapbackOk && !continuationPromoOk) return 'Rsi';
 
   // 3. 4-Bar Completed Taker Delta / CVD Flow alignment
   if (!analysis.cvd4Aligned) return 'Ribbon';
@@ -2072,7 +2085,7 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   }
 
   // 5. Volume & ATR% Band (5x Leverage sweet spot)
-  const minVol = allowTriadPromotion ? 0.75 : MIN_VOLUME_RATIO;
+  const minVol = allowTriadPromotion && analysis.pullbackSnapbackOk ? 0.75 : MIN_VOLUME_RATIO;
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
@@ -2095,7 +2108,7 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   }
   if (!analysis.macdAligned && adxVal < 22) return 'Macd';
 
-  const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
+  const requiredScore = allowTriadPromotion ? (continuationPromoOk ? 70 : 76) : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
   if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
     return 'Confluence';
   }
@@ -2109,7 +2122,7 @@ async function evaluateLongSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -2120,7 +2133,7 @@ async function evaluateShortSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }

@@ -1063,17 +1063,35 @@ function evaluateDirectionalSequenceInternal(
     ? alignedIndicators.slice(0, 4).join(' · ')
     : blockReasons.join(' · ') || `Awaiting ${seqLabel} +5.5% Net setup`;
 
+  const longContOk =
+    isLong &&
+    Boolean(currBar && prevBar) &&
+    htf4hConfluence &&
+    prevRsi15 <= 58 &&
+    currRsi15 >= prevRsi15 &&
+    currBar.close > currBar.open &&
+    currBodyPct <= MAX_PULLBACK_BODY_PCT;
+  const shortContOk =
+    !isLong &&
+    Boolean(currBar && prevBar) &&
+    htf4hConfluence &&
+    prevRsi15 >= 42 &&
+    currRsi15 <= prevRsi15 &&
+    currBar.close < currBar.open &&
+    currBodyPct <= MAX_PULLBACK_BODY_PCT;
+  const continuationPromoOk = snapbackBlocked && (longContOk || shortContOk) && !volumeBlocked && confluenceScore >= 72;
+
   const triadNearMissEligible =
     !passed &&
     !htfBlocked &&
-    !snapbackBlocked &&
     !cvdBlocked &&
     !btcBlocked &&
     !atrBlocked &&
     !fundingBlocked &&
-    volumeRatio >= 0.75 &&
-    volumeRatio <= MAX_VOLUME_RATIO &&
-    confluenceScore >= 76;
+    (
+      (!snapbackBlocked && volumeRatio >= 0.75 && volumeRatio <= MAX_VOLUME_RATIO && confluenceScore >= 76) ||
+      continuationPromoOk
+    );
 
   const triadPromoMissingStage: 'VOL' | 'SCORE' | null = triadNearMissEligible
     ? volumeBlocked
