@@ -6,16 +6,44 @@
     "BTCUSDT": {
       "symbol": "BTCUSDT",
       "pair": "BTC/USDT",
-      "livePrice": 51057.54,
+      "livePrice": 51308.77,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 37.54,
-      "rsi14": 50.41,
-      "volumeRatio": 1.27,
+      "confluenceScore": 76,
+      "adx14": 34.81,
+      "rsi14": 60.33,
+      "volumeRatio": 1.89,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "VETO: DR_VETO_LONG_ASK_WALL",
+      "lockBadge": "VETO: DR_VETO_LONG_ASK_WALL",
+      "blockReasons": [
+        "Blocked LONG: Heavy Ask Wall directly above entry with opposing CVD/DOM pressure"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Score 76/80"
+      ],
+      "evaluatedAt": 1798703424980
+    },
+    "ETHUSDT": {
+      "symbol": "ETHUSDT",
+      "pair": "ETH/USDT",
+      "livePrice": 1649.31,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 36.56,
+      "rsi14": 60.22,
+      "volumeRatio": 1,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -23,109 +51,75 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=52.9, body=0.17%)",
-        "4-Bar CVD Flow misaligned (cvd4=-109.0)",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=57.7, body=0.20%)",
+        "4-Bar CVD Flow misaligned (cvd4=-147.8)",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 69/80"
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702041615
-    },
-    "ETHUSDT": {
-      "symbol": "ETHUSDT",
-      "pair": "ETH/USDT",
-      "livePrice": 1643.72,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 39.46,
-      "rsi14": 53.06,
-      "volumeRatio": 1.13,
-      "rrRatio": 0.69,
-      "smcStructure": "BOS_BEAR",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=55.8, body=0.17%)",
-        "4-Bar CVD Flow misaligned (cvd4=-1280.7)",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702041701
+      "evaluatedAt": 1798703425289
     },
     "ZECUSDT": {
       "symbol": "ZECUSDT",
       "pair": "ZEC/USDT",
-      "livePrice": 1039.9,
+      "livePrice": 1053.7,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 74,
-      "adx14": 51.58,
-      "rsi14": 63.09,
-      "volumeRatio": 1.88,
+      "adx14": 53.9,
+      "rsi14": 65.05,
+      "volumeRatio": 0.49,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BULL",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=62.1, body=0.25%)",
-        "ATR14 1.31% outside 0.25-1.3%",
+        "15m Dip Snapback Reclaim pending (prevRSI=64.1, body=0.23%)",
+        "Volume 0.49x outside 0.9x-2.65x",
         "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "ATR 1.31%",
+        "Vol 0.49x",
         "Score 74/80"
       ],
-      "evaluatedAt": 1798702041681
+      "evaluatedAt": 1798703425208
     },
     "SOLUSDT": {
       "symbol": "SOLUSDT",
       "pair": "SOL/USDT",
-      "livePrice": 61.04,
+      "livePrice": 61.22,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 22.79,
-      "rsi14": 46.82,
-      "volumeRatio": 1.22,
+      "confluenceScore": 76,
+      "adx14": 20.43,
+      "rsi14": 55.35,
+      "volumeRatio": 1.32,
       "rrRatio": 0.69,
-      "smcStructure": "BOS_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
+      "statusLabel": "VETO: DR_LONG_UNCONFIRMED",
+      "lockBadge": "VETO: DR_LONG_UNCONFIRMED",
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=50.3, body=0.26%)",
-        "4-Bar CVD Flow misaligned (cvd4=-6708.2)",
-        "Score 69 < 80"
+        "Blocked LONG: Insufficient bullish order flow (CVD=0, Recent=0, Delta=-637, DOM=-21.4%)"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702041840
+      "evaluatedAt": 1798703428591
     },
     "CATIUSDT": {
       "symbol": "CATIUSDT",
@@ -161,16 +155,16 @@
     "SKYAIUSDT": {
       "symbol": "SKYAIUSDT",
       "pair": "SKYAI/USDT",
-      "livePrice": 0.01911,
+      "livePrice": 0.01886,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 69,
-      "adx14": 24.45,
-      "rsi14": 73.75,
-      "volumeRatio": 5.62,
+      "confluenceScore": 71,
+      "adx14": 29.05,
+      "rsi14": 61.63,
+      "volumeRatio": 5.32,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BULL",
       "passed": false,
@@ -178,51 +172,53 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=66.2, body=4.88%)",
-        "4-Bar CVD Flow misaligned (cvd4=45179752.3)",
-        "Volume 5.62x outside 0.9x-2.65x",
-        "ATR14 2.71% outside 0.25-1.3%",
-        "Score 69 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=79.4, body=6.40%)",
+        "4-Bar CVD Flow misaligned (cvd4=53463069.1)",
+        "Volume 5.32x outside 0.9x-2.65x",
+        "ATR14 3.50% outside 0.25-1.3%",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 5.62x",
-        "ATR 2.71%",
-        "Score 69/80"
+        "Vol 5.32x",
+        "ATR 3.50%",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702044237
+      "evaluatedAt": 1798703431808
     },
     "XRPUSDT": {
       "symbol": "XRPUSDT",
       "pair": "XRP/USDT",
-      "livePrice": 0.764,
+      "livePrice": 0.7676,
       "timeframe": "15m",
       "htfBias": "NEUTRAL",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 62,
-      "adx14": 23.78,
-      "rsi14": 44.28,
-      "volumeRatio": 0.95,
+      "confluenceScore": 60,
+      "adx14": 21.59,
+      "rsi14": 55.13,
+      "volumeRatio": 0.65,
       "rrRatio": 0.69,
-      "smcStructure": "BOS_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "HTF MISALIGNED",
       "lockBadge": null,
       "blockReasons": [
         "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
-        "15m Rally Snapback Reclaim pending (prevRSI=49.6, body=0.35%)",
-        "Score 62 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=48.9, body=0.42%)",
+        "Volume 0.65x outside 0.9x-2.65x",
+        "Score 60 < 80"
       ],
       "missingCriteria": [
         "1H Trend NEUTRAL",
         "15m RSI<=57 Reclaim",
-        "Score 62/80"
+        "Vol 0.65x",
+        "Score 60/80"
       ],
-      "evaluatedAt": 1798702042827
+      "evaluatedAt": 1798703429034
     },
     "MOVEUSDT": {
       "symbol": "MOVEUSDT",
@@ -260,16 +256,16 @@
     "HOMEUSDT": {
       "symbol": "HOMEUSDT",
       "pair": "HOME/USDT",
-      "livePrice": 0.01147,
+      "livePrice": 0.01145,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BULLISH",
       "direction": "SHORT",
-      "confluenceScore": 73,
-      "adx14": 46.14,
-      "rsi14": 23.95,
-      "volumeRatio": 5.03,
+      "confluenceScore": 71,
+      "adx14": 48.02,
+      "rsi14": 26.62,
+      "volumeRatio": 0.88,
       "rrRatio": 0.69,
       "smcStructure": "BOS_BEAR",
       "passed": false,
@@ -277,47 +273,49 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=26.9, body=1.76%)",
-        "Volume 5.03x outside 0.9x-2.65x",
-        "ATR14 2.47% outside 0.25-1.3%",
-        "Score 73 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=21.4, body=0.96%)",
+        "Volume 0.88x outside 0.9x-2.65x",
+        "ATR14 2.52% outside 0.25-1.3%",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 5.03x",
-        "ATR 2.47%",
-        "Score 73/80"
+        "Vol 0.88x",
+        "ATR 2.52%",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702044519
+      "evaluatedAt": 1798703430093
     },
     "HYPEUSDT": {
       "symbol": "HYPEUSDT",
       "pair": "HYPE/USDT",
-      "livePrice": 70.23,
+      "livePrice": 70.07,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
-      "direction": "SHORT",
-      "confluenceScore": 76,
-      "adx14": 58.52,
-      "rsi14": 67.47,
-      "volumeRatio": 1.07,
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 59.25,
+      "rsi14": 65,
+      "volumeRatio": 0.47,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BULL",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "HTF MISALIGNED",
+      "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=BULLISH)",
-        "Score 76 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=72.1, body=0.43%)",
+        "Volume 0.47x outside 0.9x-2.65x",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
-        "1H Trend BULLISH",
-        "Score 76/80"
+        "15m RSI<=43 Reclaim",
+        "Vol 0.47x",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702042718
+      "evaluatedAt": 1798703428889
     },
     "ATUSDT": {
       "symbol": "ATUSDT",
@@ -361,16 +359,16 @@
     "DOGEUSDT": {
       "symbol": "DOGEUSDT",
       "pair": "DOGE/USDT",
-      "livePrice": 0.04798,
+      "livePrice": 0.04825,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 35.36,
-      "rsi14": 51.55,
-      "volumeRatio": 0.77,
+      "confluenceScore": 68,
+      "adx14": 32.35,
+      "rsi14": 58.75,
+      "volumeRatio": 0.75,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -378,32 +376,32 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=56.7, body=0.44%)",
-        "4-Bar CVD Flow misaligned (cvd4=-1054772.4)",
-        "Volume 0.77x outside 0.9x-2.65x",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=54.0, body=0.46%)",
+        "4-Bar CVD Flow misaligned (cvd4=-331955.5)",
+        "Volume 0.75x outside 0.9x-2.65x",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.77x",
-        "Score 66/80"
+        "Vol 0.75x",
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702043697
+      "evaluatedAt": 1798703429797
     },
     "BNBUSDT": {
       "symbol": "BNBUSDT",
       "pair": "BNB/USDT",
-      "livePrice": 475.5,
+      "livePrice": 477.1,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 74,
-      "adx14": 39.66,
-      "rsi14": 54.39,
-      "volumeRatio": 1.29,
+      "confluenceScore": 76,
+      "adx14": 36.89,
+      "rsi14": 61.33,
+      "volumeRatio": 0.8,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -411,80 +409,82 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=54.1, body=0.00%)",
-        "Score 74 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=58.0, body=0.23%)",
+        "Volume 0.80x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Score 74/80"
+        "Vol 0.80x",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702044590
+      "evaluatedAt": 1798703429806
     },
     "BTWUSDT": {
       "symbol": "BTWUSDT",
       "pair": "BTW/USDT",
-      "livePrice": 0.3394,
+      "livePrice": 0.3386,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
       "confluenceScore": 76,
-      "adx14": 43.3,
-      "rsi14": 22.18,
-      "volumeRatio": 3.91,
+      "adx14": 46.23,
+      "rsi14": 19.27,
+      "volumeRatio": 1.99,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "BOS_BEAR",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=22.9, body=0.35%)",
-        "Volume 3.91x outside 0.9x-2.65x",
-        "ATR14 2.04% outside 0.25-1.3%",
+        "15m Rally Snapback Reclaim pending (prevRSI=20.6, body=0.71%)",
+        "ATR14 2.00% outside 0.25-1.3%",
         "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 3.91x",
-        "ATR 2.04%",
+        "ATR 2.00%",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702046948
+      "evaluatedAt": 1798703433544
     },
     "INITUSDT": {
       "symbol": "INITUSDT",
       "pair": "INIT/USDT",
-      "livePrice": 0.22652,
+      "livePrice": 0.22511,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 76,
-      "adx14": 17.03,
-      "rsi14": 37.75,
-      "volumeRatio": 3.59,
+      "confluenceScore": 71,
+      "adx14": 14.82,
+      "rsi14": 37.1,
+      "volumeRatio": 0.39,
       "rrRatio": 0.69,
-      "smcStructure": "RANGE",
+      "smcStructure": "BOS_BEAR",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=40.9, body=0.70%)",
-        "Volume 3.59x outside 0.9x-2.65x",
-        "ATR14 1.45% outside 0.25-1.3%",
-        "Score 76 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=41.5, body=0.80%)",
+        "4-Bar CVD Flow misaligned (cvd4=27571.4)",
+        "Volume 0.39x outside 0.9x-2.65x",
+        "ATR14 1.55% outside 0.25-1.3%",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 3.59x",
-        "ATR 1.45%",
-        "Score 76/80"
+        "4-Bar CVD Flow",
+        "Vol 0.39x",
+        "ATR 1.55%",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702049573
+      "evaluatedAt": 1798703436352
     },
     "GWEIUSDT": {
       "symbol": "GWEIUSDT",
@@ -604,16 +604,16 @@
     "STRKUSDT": {
       "symbol": "STRKUSDT",
       "pair": "STRK/USDT",
-      "livePrice": 0.08263,
+      "livePrice": 0.08195,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 76,
-      "adx14": 40.96,
-      "rsi14": 61.68,
-      "volumeRatio": 0.53,
+      "confluenceScore": 74,
+      "adx14": 38.91,
+      "rsi14": 54.91,
+      "volumeRatio": 0.56,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -621,75 +621,80 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=60.8, body=0.34%)",
-        "Volume 0.53x outside 0.9x-2.65x",
-        "ATR14 2.38% outside 0.25-1.3%",
-        "Score 76 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=60.3, body=1.21%)",
+        "Volume 0.56x outside 0.9x-2.65x",
+        "ATR14 2.35% outside 0.25-1.3%",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Vol 0.53x",
-        "ATR 2.38%",
-        "Score 76/80"
+        "Vol 0.56x",
+        "ATR 2.35%",
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702042957
+      "evaluatedAt": 1798703429109
     },
     "NEARUSDT": {
       "symbol": "NEARUSDT",
       "pair": "NEAR/USDT",
-      "livePrice": 2.644,
+      "livePrice": 2.639,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 76,
-      "adx14": 34.23,
-      "rsi14": 56.24,
-      "volumeRatio": 0.92,
+      "adx14": 32.54,
+      "rsi14": 60.35,
+      "volumeRatio": 0.34,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "VETO: DR_VETO_LONG_SL_ABOVE_POC",
-      "lockBadge": "VETO: DR_VETO_LONG_SL_ABOVE_POC",
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
       "blockReasons": [
-        "Blocked LONG: Parabolic extension +8.13% above POC ($2.446208)"
+        "15m Dip Snapback Reclaim pending (prevRSI=59.2, body=0.11%)",
+        "Volume 0.34x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
+        "Vol 0.34x",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702043109
+      "evaluatedAt": 1798703429189
     },
     "TAOUSDT": {
       "symbol": "TAOUSDT",
       "pair": "TAO/USDT",
-      "livePrice": 155.4,
+      "livePrice": 155.7,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 76,
-      "adx14": 12.52,
-      "rsi14": 42.31,
-      "volumeRatio": 1.69,
+      "confluenceScore": 74,
+      "adx14": 11.5,
+      "rsi14": 48.35,
+      "volumeRatio": 0.73,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=43.4, body=0.19%)",
-        "Score 76 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=50.0, body=0.19%)",
+        "Volume 0.73x outside 0.9x-2.65x",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Score 76/80"
+        "Vol 0.73x",
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702043394
+      "evaluatedAt": 1798703429481
     },
     "1000PEPEUSDT": {
       "symbol": "1000PEPEUSDT",
@@ -700,27 +705,25 @@
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 23,
-      "rsi14": 37.2,
-      "volumeRatio": 1.33,
+      "confluenceScore": 85,
+      "adx14": 23.72,
+      "rsi14": 41.93,
+      "volumeRatio": 0.66,
       "rrRatio": 0.69,
       "smcStructure": "BOS_BEAR",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
+      "statusLabel": "VOL 0.66x",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=38.7, body=0.20%)",
-        "4-Bar CVD Flow misaligned (cvd4=-34400088.0)",
-        "Score 69 < 80"
+        "4-Bar CVD Flow misaligned (cvd4=-11255400.0)",
+        "Volume 0.66x outside 0.9x-2.65x"
       ],
       "missingCriteria": [
-        "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 69/80"
+        "Vol 0.66x"
       ],
-      "evaluatedAt": 1798702045075
+      "evaluatedAt": 1798703430945
     },
     "IDUSDT": {
       "symbol": "IDUSDT",
@@ -766,78 +769,72 @@
     "ENAUSDT": {
       "symbol": "ENAUSDT",
       "pair": "ENA/USDT",
-      "livePrice": 0.1278,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 71,
-      "adx14": 26.07,
-      "rsi14": 36.08,
-      "volumeRatio": 0.92,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=36.6, body=0.08%)",
-        "4-Bar CVD Flow misaligned (cvd4=-709270.0)",
-        "Score 71 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 71/80"
-      ],
-      "evaluatedAt": 1798702044744
-    },
-    "WLDUSDT": {
-      "symbol": "WLDUSDT",
-      "pair": "WLD/USDT",
-      "livePrice": 0.2571,
+      "livePrice": 0.1275,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 76,
-      "adx14": 26.81,
-      "rsi14": 43.04,
-      "volumeRatio": 3.17,
+      "adx14": 24.42,
+      "rsi14": 48.11,
+      "volumeRatio": 1.3,
       "rrRatio": 0.69,
-      "smcStructure": "BOS_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
+      "statusLabel": "VETO: DR_LONG_UNCONFIRMED",
+      "lockBadge": "VETO: DR_LONG_UNCONFIRMED",
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=40.8, body=0.20%)",
-        "Volume 3.17x outside 0.9x-2.65x",
-        "Score 76 < 80"
+        "Blocked LONG: Insufficient bullish order flow (CVD=0, Recent=0, Delta=-736366, DOM=-6.8%)"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Vol 3.17x",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702046266
+      "evaluatedAt": 1798703430241
+    },
+    "WLDUSDT": {
+      "symbol": "WLDUSDT",
+      "pair": "WLD/USDT",
+      "livePrice": 0.2575,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 76,
+      "adx14": 23.33,
+      "rsi14": 50.01,
+      "volumeRatio": 1.18,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "VETO: DR_VETO_LONG_STACKED_SELL",
+      "lockBadge": "VETO: DR_VETO_LONG_STACKED_SELL",
+      "blockReasons": [
+        "Blocked LONG: Stacked sell imbalance with opposing CVD/DOM pressure"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Score 76/80"
+      ],
+      "evaluatedAt": 1798703432914
     },
     "ADAUSDT": {
       "symbol": "ADAUSDT",
       "pair": "ADA/USDT",
-      "livePrice": 0.1295,
+      "livePrice": 0.1299,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 28.58,
-      "rsi14": 54.74,
-      "volumeRatio": 1.26,
+      "confluenceScore": 68,
+      "adx14": 27.46,
+      "rsi14": 60.4,
+      "volumeRatio": 1.06,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -845,30 +842,30 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=55.8, body=0.08%)",
-        "4-Bar CVD Flow misaligned (cvd4=-447373.4)",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=57.2, body=0.23%)",
+        "4-Bar CVD Flow misaligned (cvd4=-91648.7)",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 66/80"
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702045660
+      "evaluatedAt": 1798703432323
     },
     "SUIUSDT": {
       "symbol": "SUIUSDT",
       "pair": "SUI/USDT",
-      "livePrice": 0.5699,
+      "livePrice": 0.5723,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 25.68,
-      "rsi14": 50.23,
-      "volumeRatio": 1.4,
+      "confluenceScore": 68,
+      "adx14": 22.87,
+      "rsi14": 57.71,
+      "volumeRatio": 1.19,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -876,53 +873,49 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=54.2, body=0.39%)",
-        "4-Bar CVD Flow misaligned (cvd4=-90975.3)",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=54.2, body=0.37%)",
+        "4-Bar CVD Flow misaligned (cvd4=-28561.9)",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 66/80"
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702045358
+      "evaluatedAt": 1798703432097
     },
     "RIVERUSDT": {
       "symbol": "RIVERUSDT",
       "pair": "RIVER/USDT",
-      "livePrice": 1.5204,
+      "livePrice": 1.5055,
       "timeframe": "15m",
       "htfBias": "NEUTRAL",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 57,
-      "adx14": 43.22,
-      "rsi14": 33.35,
-      "volumeRatio": 0.8,
+      "confluenceScore": 62,
+      "adx14": 41.55,
+      "rsi14": 40.28,
+      "volumeRatio": 1.27,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "HTF MISALIGNED",
       "lockBadge": null,
       "blockReasons": [
         "[LONG_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
-        "15m Dip Snapback Reclaim pending (prevRSI=31.9, body=0.23%)",
-        "4-Bar CVD Flow misaligned (cvd4=-11394.8)",
-        "Volume 0.80x outside 0.9x-2.65x",
-        "ATR14 1.62% outside 0.25-1.3%",
-        "Score 57 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=43.3, body=0.83%)",
+        "ATR14 1.65% outside 0.25-1.3%",
+        "Score 62 < 80"
       ],
       "missingCriteria": [
         "1H Trend NEUTRAL",
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Vol 0.80x",
-        "ATR 1.62%",
-        "Score 57/80"
+        "ATR 1.65%",
+        "Score 62/80"
       ],
-      "evaluatedAt": 1798702047025
+      "evaluatedAt": 1798703433725
     },
     "XMRUSDT": {
       "symbol": "XMRUSDT",
@@ -955,7 +948,7 @@
         "ATR 1.66%",
         "Score 59/80"
       ],
-      "evaluatedAt": 1798702051369
+      "evaluatedAt": 1798703447424
     },
     "PLAYUSDT": {
       "symbol": "PLAYUSDT",
@@ -1030,16 +1023,16 @@
     "LINKUSDT": {
       "symbol": "LINKUSDT",
       "pair": "LINK/USDT",
-      "livePrice": 7.747,
+      "livePrice": 7.796,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 29.27,
-      "rsi14": 44.94,
-      "volumeRatio": 1.65,
+      "confluenceScore": 68,
+      "adx14": 26.25,
+      "rsi14": 51.55,
+      "volumeRatio": 0.83,
       "rrRatio": 0.69,
       "smcStructure": "BOS_BEAR",
       "passed": false,
@@ -1047,61 +1040,32 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=49.9, body=0.42%)",
-        "4-Bar CVD Flow misaligned (cvd4=-6131.1)",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=46.7, body=0.39%)",
+        "4-Bar CVD Flow misaligned (cvd4=-3361.7)",
+        "Volume 0.83x outside 0.9x-2.65x",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 66/80"
+        "Vol 0.83x",
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702045667
+      "evaluatedAt": 1798703432403
     },
     "PUMPUSDT": {
       "symbol": "PUMPUSDT",
       "pair": "PUMP/USDT",
-      "livePrice": 0.00361,
+      "livePrice": 0.003607,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 85,
-      "adx14": 25.52,
-      "rsi14": 47.04,
-      "volumeRatio": 0.45,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "VOL 0.45x",
-      "lockBadge": null,
-      "blockReasons": [
-        "4-Bar CVD Flow misaligned (cvd4=-8647534.9)",
-        "Volume 0.45x outside 0.9x-2.65x",
-        "ATR14 1.30% outside 0.25-1.3%"
-      ],
-      "missingCriteria": [
-        "4-Bar CVD Flow",
-        "Vol 0.45x",
-        "ATR 1.30%"
-      ],
-      "evaluatedAt": 1798702044828
-    },
-    "AVAXUSDT": {
-      "symbol": "AVAXUSDT",
-      "pair": "AVAX/USDT",
-      "livePrice": 5.733,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "NEUTRAL",
-      "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 20.3,
-      "rsi14": 49.91,
-      "volumeRatio": 0.72,
+      "confluenceScore": 76,
+      "adx14": 22.27,
+      "rsi14": 49.09,
+      "volumeRatio": 0.69,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1109,18 +1073,49 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=53.4, body=0.26%)",
-        "4-Bar CVD Flow misaligned (cvd4=-2021.7)",
-        "Volume 0.72x outside 0.9x-2.65x",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=49.2, body=0.03%)",
+        "Volume 0.69x outside 0.9x-2.65x",
+        "Score 76 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Vol 0.69x",
+        "Score 76/80"
+      ],
+      "evaluatedAt": 1798703430409
+    },
+    "AVAXUSDT": {
+      "symbol": "AVAXUSDT",
+      "pair": "AVAX/USDT",
+      "livePrice": 5.757,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "NEUTRAL",
+      "direction": "LONG",
+      "confluenceScore": 68,
+      "adx14": 18.26,
+      "rsi14": 56.51,
+      "volumeRatio": 0.69,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=52.1, body=0.37%)",
+        "4-Bar CVD Flow misaligned (cvd4=-174.7)",
+        "Volume 0.69x outside 0.9x-2.65x",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.72x",
-        "Score 66/80"
+        "Vol 0.69x",
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702047457
+      "evaluatedAt": 1798703434156
     },
     "CAPUSDT": {
       "symbol": "CAPUSDT",
@@ -1164,16 +1159,16 @@
     "ICNTUSDT": {
       "symbol": "ICNTUSDT",
       "pair": "ICNT/USDT",
-      "livePrice": 0.2615,
+      "livePrice": 0.2595,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "NEUTRAL",
       "direction": "SHORT",
-      "confluenceScore": 76,
-      "adx14": 31.4,
-      "rsi14": 21.89,
-      "volumeRatio": 1.71,
+      "confluenceScore": 74,
+      "adx14": 34.81,
+      "rsi14": 30.16,
+      "volumeRatio": 1.38,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1181,16 +1176,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=26.3, body=2.90%)",
-        "ATR14 2.26% outside 0.25-1.3%",
-        "Score 76 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=32.0, body=1.02%)",
+        "ATR14 2.31% outside 0.25-1.3%",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "ATR 2.26%",
-        "Score 76/80"
+        "ATR 2.31%",
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702050175
+      "evaluatedAt": 1798703438820
     },
     "UNIUSDT": {
       "symbol": "UNIUSDT",
@@ -1201,10 +1196,10 @@
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 24.21,
-      "rsi14": 45.08,
-      "volumeRatio": 1.13,
+      "confluenceScore": 76,
+      "adx14": 21.88,
+      "rsi14": 50.63,
+      "volumeRatio": 0.27,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1212,80 +1207,78 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=44.8, body=0.02%)",
-        "4-Bar CVD Flow misaligned (cvd4=-1929.4)",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=48.8, body=0.16%)",
+        "Volume 0.27x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
+        "Vol 0.27x",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702045430
+      "evaluatedAt": 1798703432184
     },
     "PIEVERSEUSDT": {
       "symbol": "PIEVERSEUSDT",
       "pair": "PIEVERSE/USDT",
-      "livePrice": 4.206,
+      "livePrice": 4.1502,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "NEUTRAL",
       "direction": "SHORT",
       "confluenceScore": 73,
-      "adx14": 14.33,
-      "rsi14": 39.72,
-      "volumeRatio": 0.83,
+      "adx14": 15.81,
+      "rsi14": 36.65,
+      "volumeRatio": 1.38,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "BOS_BEAR",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=43.9, body=0.99%)",
-        "Volume 0.83x outside 0.9x-2.65x",
-        "ATR14 1.36% outside 0.25-1.3%",
+        "15m Rally Snapback Reclaim pending (prevRSI=39.7, body=0.76%)",
+        "ATR14 1.34% outside 0.25-1.3%",
         "Score 73 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 0.83x",
-        "ATR 1.36%",
+        "ATR 1.34%",
         "Score 73/80"
       ],
-      "evaluatedAt": 1798702061408
+      "evaluatedAt": 1798703461926
     },
     "AAVEUSDT": {
       "symbol": "AAVEUSDT",
       "pair": "AAVE/USDT",
-      "livePrice": 97.65,
+      "livePrice": 98.05,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 28.64,
-      "rsi14": 45.67,
-      "volumeRatio": 1.63,
+      "confluenceScore": 76,
+      "adx14": 25.16,
+      "rsi14": 53.73,
+      "volumeRatio": 0.61,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=51.1, body=0.47%)",
-        "4-Bar CVD Flow misaligned (cvd4=-23.2)",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=50.6, body=0.28%)",
+        "Volume 0.61x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
+        "Vol 0.61x",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702046560
+      "evaluatedAt": 1798703433214
     },
     "LITUSDT": {
       "symbol": "LITUSDT",
@@ -1320,7 +1313,7 @@
         "ATR 2.93%",
         "Score 59/80"
       ],
-      "evaluatedAt": 1798702047533
+      "evaluatedAt": 1798703434258
     },
     "WETUSDT": {
       "symbol": "WETUSDT",
@@ -1434,33 +1427,33 @@
     "LTCUSDT": {
       "symbol": "LTCUSDT",
       "pair": "LTC/USDT",
-      "livePrice": 41.53,
+      "livePrice": 41.6,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BEARISH",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 37.74,
-      "rsi14": 62.87,
-      "volumeRatio": 1.49,
+      "confluenceScore": 68,
+      "adx14": 37.82,
+      "rsi14": 66.38,
+      "volumeRatio": 2.53,
       "rrRatio": 0.69,
-      "smcStructure": "BOS_BULL",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=63.6, body=0.02%)",
-        "4-Bar CVD Flow misaligned (cvd4=-1286.1)",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=63.6, body=0.29%)",
+        "4-Bar CVD Flow misaligned (cvd4=-284.7)",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 66/80"
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702048595
+      "evaluatedAt": 1798703435129
     },
     "USELESSUSDT": {
       "symbol": "USELESSUSDT",
@@ -1498,16 +1491,16 @@
     "ONDOUSDT": {
       "symbol": "ONDOUSDT",
       "pair": "ONDO/USDT",
-      "livePrice": 0.1454,
+      "livePrice": 0.1456,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 71,
-      "adx14": 17.74,
-      "rsi14": 38.93,
-      "volumeRatio": 1.25,
+      "confluenceScore": 74,
+      "adx14": 17.56,
+      "rsi14": 43.35,
+      "volumeRatio": 1.03,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1515,30 +1508,28 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=41.8, body=0.41%)",
-        "4-Bar CVD Flow misaligned (cvd4=27381.8)",
-        "Score 71 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=40.4, body=0.21%)",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 71/80"
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702048291
+      "evaluatedAt": 1798703434320
     },
     "BLESSUSDT": {
       "symbol": "BLESSUSDT",
       "pair": "BLESS/USDT",
-      "livePrice": 0.011138,
+      "livePrice": 0.011118,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 76,
-      "adx14": 26.77,
-      "rsi14": 38.97,
-      "volumeRatio": 0.61,
+      "adx14": 28.97,
+      "rsi14": 37.61,
+      "volumeRatio": 1.23,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BEAR",
       "passed": false,
@@ -1546,63 +1537,61 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=38.7, body=0.06%)",
-        "Volume 0.61x outside 0.9x-2.65x",
-        "ATR14 2.11% outside 0.25-1.3%",
+        "15m Dip Snapback Reclaim pending (prevRSI=36.8, body=0.18%)",
+        "ATR14 2.00% outside 0.25-1.3%",
         "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Vol 0.61x",
-        "ATR 2.11%",
+        "ATR 2.00%",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702072215
+      "evaluatedAt": 1798703462834
     },
     "BCHUSDT": {
       "symbol": "BCHUSDT",
       "pair": "BCH/USDT",
-      "livePrice": 191.3,
+      "livePrice": 193.2,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
-      "direction": "SHORT",
-      "confluenceScore": 73,
-      "adx14": 40.39,
-      "rsi14": 56.19,
-      "volumeRatio": 0.74,
+      "direction": "LONG",
+      "confluenceScore": 76,
+      "adx14": 39.21,
+      "rsi14": 66.19,
+      "volumeRatio": 2.83,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "HTF MISALIGNED",
+      "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=BULLISH)",
-        "Volume 0.74x outside 0.9x-2.65x",
-        "Score 73 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=60.1, body=0.68%)",
+        "Volume 2.83x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
-        "1H Trend BULLISH",
-        "Vol 0.74x",
-        "Score 73/80"
+        "15m RSI<=43 Reclaim",
+        "Vol 2.83x",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702049497
+      "evaluatedAt": 1798703436198
     },
     "FILUSDT": {
       "symbol": "FILUSDT",
       "pair": "FIL/USDT",
-      "livePrice": 0.4602,
+      "livePrice": 0.4587,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 74,
-      "adx14": 36.2,
-      "rsi14": 60.07,
-      "volumeRatio": 1.35,
+      "adx14": 34.2,
+      "rsi14": 58.59,
+      "volumeRatio": 0.53,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1610,59 +1599,59 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=60.1, body=0.04%)",
+        "15m Dip Snapback Reclaim pending (prevRSI=61.1, body=0.15%)",
+        "Volume 0.53x outside 0.9x-2.65x",
         "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
+        "Vol 0.53x",
         "Score 74/80"
       ],
-      "evaluatedAt": 1798702050751
+      "evaluatedAt": 1798703441174
     },
     "SUPERUSDT": {
       "symbol": "SUPERUSDT",
       "pair": "SUPER/USDT",
-      "livePrice": 0.0986,
+      "livePrice": 0.0992,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 22.32,
-      "rsi14": 29.92,
-      "volumeRatio": 1.04,
+      "confluenceScore": 85,
+      "adx14": 22.48,
+      "rsi14": 36.71,
+      "volumeRatio": 0.23,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
+      "statusLabel": "VOL 0.23x",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=32.3, body=0.61%)",
-        "4-Bar CVD Flow misaligned (cvd4=-169430.2)",
-        "Score 69 < 80"
+        "4-Bar CVD Flow misaligned (cvd4=-45735.4)",
+        "Volume 0.23x outside 0.9x-2.65x"
       ],
       "missingCriteria": [
-        "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 69/80"
+        "Vol 0.23x"
       ],
-      "evaluatedAt": 1798702050760
+      "evaluatedAt": 1798703441252
     },
     "INJUSDT": {
       "symbol": "INJUSDT",
       "pair": "INJ/USDT",
-      "livePrice": 5.287,
+      "livePrice": 5.295,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 74,
-      "adx14": 33.26,
-      "rsi14": 61.58,
-      "volumeRatio": 2.15,
+      "confluenceScore": 76,
+      "adx14": 31.44,
+      "rsi14": 65.53,
+      "volumeRatio": 0.88,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1670,14 +1659,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=61.6, body=0.00%)",
-        "Score 74 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=62.5, body=0.32%)",
+        "Volume 0.88x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Score 74/80"
+        "Vol 0.88x",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702051051
+      "evaluatedAt": 1798703445413
     },
     "OUSDT": {
       "symbol": "OUSDT",
@@ -1715,16 +1706,16 @@
     "XLMUSDT": {
       "symbol": "XLMUSDT",
       "pair": "XLM/USDT",
-      "livePrice": 0.1093,
+      "livePrice": 0.1096,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 76,
-      "adx14": 18.42,
-      "rsi14": 39.55,
-      "volumeRatio": 0.86,
+      "confluenceScore": 74,
+      "adx14": 17.89,
+      "rsi14": 48.17,
+      "volumeRatio": 0.57,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1732,16 +1723,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=46.4, body=0.55%)",
-        "Volume 0.86x outside 0.9x-2.65x",
-        "Score 76 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=43.4, body=0.37%)",
+        "Volume 0.57x outside 0.9x-2.65x",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 0.86x",
-        "Score 76/80"
+        "Vol 0.57x",
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702051269
+      "evaluatedAt": 1798703447503
     },
     "DOTUSDT": {
       "symbol": "DOTUSDT",
@@ -1752,10 +1743,10 @@
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 71,
-      "adx14": 23.74,
-      "rsi14": 50.73,
-      "volumeRatio": 1.08,
+      "confluenceScore": 73,
+      "adx14": 20.98,
+      "rsi14": 55.34,
+      "volumeRatio": 1.51,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BULL",
       "passed": false,
@@ -1763,28 +1754,28 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=50.7, body=0.00%)",
-        "Score 71 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=53.1, body=0.00%)",
+        "Score 73 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Score 71/80"
+        "Score 73/80"
       ],
-      "evaluatedAt": 1798702052917
+      "evaluatedAt": 1798703461011
     },
     "ARBUSDT": {
       "symbol": "ARBUSDT",
       "pair": "ARB/USDT",
-      "livePrice": 0.0998,
+      "livePrice": 0.1005,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
-      "confluenceScore": 66,
-      "adx14": 26.03,
-      "rsi14": 49.74,
-      "volumeRatio": 1.52,
+      "confluenceScore": 68,
+      "adx14": 23.52,
+      "rsi14": 51.57,
+      "volumeRatio": 1.03,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1792,30 +1783,30 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=52.2, body=0.30%)",
-        "4-Bar CVD Flow misaligned (cvd4=-188136.4)",
-        "Score 66 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=46.6, body=0.50%)",
+        "4-Bar CVD Flow misaligned (cvd4=-215149.6)",
+        "Score 68 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 66/80"
+        "Score 68/80"
       ],
-      "evaluatedAt": 1798702051043
+      "evaluatedAt": 1798703445336
     },
     "FIGHTUSDT": {
       "symbol": "FIGHTUSDT",
       "pair": "FIGHT/USDT",
-      "livePrice": 0.016757,
+      "livePrice": 0.016597,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
       "confluenceScore": 76,
-      "adx14": 13.15,
-      "rsi14": 43.39,
-      "volumeRatio": 0.89,
+      "adx14": 12.98,
+      "rsi14": 40.8,
+      "volumeRatio": 0.34,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1823,18 +1814,18 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=47.6, body=1.31%)",
-        "Volume 0.89x outside 0.9x-2.65x",
-        "ATR14 2.15% outside 0.25-1.3%",
+        "15m Rally Snapback Reclaim pending (prevRSI=43.0, body=0.70%)",
+        "Volume 0.34x outside 0.9x-2.65x",
+        "ATR14 2.03% outside 0.25-1.3%",
         "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "Vol 0.89x",
-        "ATR 2.15%",
+        "Vol 0.34x",
+        "ATR 2.03%",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702047931
+      "evaluatedAt": 1798703434624
     },
     "SAHARAUSDT": {
       "symbol": "SAHARAUSDT",
@@ -1878,16 +1869,16 @@
     "VVVUSDT": {
       "symbol": "VVVUSDT",
       "pair": "VVV/USDT",
-      "livePrice": 36.658,
+      "livePrice": 36.57,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 69,
-      "adx14": 14.55,
-      "rsi14": 54.35,
-      "volumeRatio": 0.76,
+      "adx14": 15.49,
+      "rsi14": 55.43,
+      "volumeRatio": 0.79,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1895,18 +1886,18 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=56.5, body=0.21%)",
-        "4-Bar CVD Flow misaligned (cvd4=-546.2)",
-        "Volume 0.76x outside 0.9x-2.65x",
+        "15m Dip Snapback Reclaim pending (prevRSI=58.3, body=0.27%)",
+        "4-Bar CVD Flow misaligned (cvd4=-109.9)",
+        "Volume 0.79x outside 0.9x-2.65x",
         "Score 69 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.76x",
+        "Vol 0.79x",
         "Score 69/80"
       ],
-      "evaluatedAt": 1798702048987
+      "evaluatedAt": 1798703435826
     },
     "ORCAUSDT": {
       "symbol": "ORCAUSDT",
@@ -1951,16 +1942,16 @@
     "TRUMPUSDT": {
       "symbol": "TRUMPUSDT",
       "pair": "TRUMP/USDT",
-      "livePrice": 0.774,
+      "livePrice": 0.773,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 16.69,
+      "confluenceScore": 71,
+      "adx14": 15.01,
       "rsi14": 49.63,
-      "volumeRatio": 0.97,
+      "volumeRatio": 1.22,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -1968,16 +1959,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=51.2, body=0.26%)",
-        "4-Bar CVD Flow misaligned (cvd4=-2992.3)",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=49.6, body=0.13%)",
+        "4-Bar CVD Flow misaligned (cvd4=-22289.9)",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 69/80"
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702052091
+      "evaluatedAt": 1798703460592
     },
     "4USDT": {
       "symbol": "4USDT",
@@ -2018,16 +2009,16 @@
     "COLLECTUSDT": {
       "symbol": "COLLECTUSDT",
       "pair": "COLLECT/USDT",
-      "livePrice": 0.04313,
+      "livePrice": 0.04449,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 34.16,
-      "rsi14": 53.75,
-      "volumeRatio": 2.72,
+      "confluenceScore": 74,
+      "adx14": 33.41,
+      "rsi14": 58.76,
+      "volumeRatio": 0.96,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -2035,20 +2026,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=60.1, body=3.01%)",
-        "4-Bar CVD Flow misaligned (cvd4=-2524723.3)",
-        "Volume 2.72x outside 0.9x-2.65x",
-        "ATR14 3.91% outside 0.25-1.3%",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=55.9, body=1.76%)",
+        "ATR14 3.65% outside 0.25-1.3%",
+        "Score 74 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Vol 2.72x",
-        "ATR 3.91%",
-        "Score 69/80"
+        "ATR 3.65%",
+        "Score 74/80"
       ],
-      "evaluatedAt": 1798702049067
+      "evaluatedAt": 1798703435919
     },
     "DIAUSDT": {
       "symbol": "DIAUSDT",
@@ -2086,16 +2073,16 @@
     "COWUSDT": {
       "symbol": "COWUSDT",
       "pair": "COW/USDT",
-      "livePrice": 0.1267,
+      "livePrice": 0.1264,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 71,
-      "adx14": 15.23,
-      "rsi14": 41.36,
-      "volumeRatio": 0.39,
+      "adx14": 13.27,
+      "rsi14": 44.67,
+      "volumeRatio": 0.62,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -2103,18 +2090,18 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=40.9, body=0.08%)",
-        "4-Bar CVD Flow misaligned (cvd4=-110916.0)",
-        "Volume 0.39x outside 0.9x-2.65x",
+        "15m Dip Snapback Reclaim pending (prevRSI=45.9, body=0.24%)",
+        "4-Bar CVD Flow misaligned (cvd4=-37820.5)",
+        "Volume 0.62x outside 0.9x-2.65x",
         "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.39x",
+        "Vol 0.62x",
         "Score 71/80"
       ],
-      "evaluatedAt": 1798702049653
+      "evaluatedAt": 1798703436500
     },
     "POWERUSDT": {
       "symbol": "POWERUSDT",
@@ -2152,16 +2139,16 @@
     "ALGOUSDT": {
       "symbol": "ALGOUSDT",
       "pair": "ALGO/USDT",
-      "livePrice": 0.1183,
+      "livePrice": 0.1177,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 76,
-      "adx14": 20.84,
-      "rsi14": 47.72,
-      "volumeRatio": 6.01,
+      "confluenceScore": 71,
+      "adx14": 18.75,
+      "rsi14": 44.06,
+      "volumeRatio": 1.02,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -2169,16 +2156,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=33.2, body=2.06%)",
-        "Volume 6.01x outside 0.9x-2.65x",
-        "Score 76 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=45.0, body=0.17%)",
+        "4-Bar CVD Flow misaligned (cvd4=-59932.2)",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Vol 6.01x",
-        "Score 76/80"
+        "4-Bar CVD Flow",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702048358
+      "evaluatedAt": 1798703434983
     },
     "TRUTHUSDT": {
       "symbol": "TRUTHUSDT",
@@ -2447,16 +2434,16 @@
     "FETUSDT": {
       "symbol": "FETUSDT",
       "pair": "FET/USDT",
-      "livePrice": 0.0737,
+      "livePrice": 0.074,
       "timeframe": "15m",
       "htfBias": "NEUTRAL",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 62,
-      "adx14": 18.09,
-      "rsi14": 46.15,
-      "volumeRatio": 3.74,
+      "confluenceScore": 60,
+      "adx14": 17.34,
+      "rsi14": 49.34,
+      "volumeRatio": 1.55,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BULL",
       "passed": false,
@@ -2465,52 +2452,48 @@
       "lockBadge": null,
       "blockReasons": [
         "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
-        "15m Rally Snapback Reclaim pending (prevRSI=47.4, body=0.14%)",
-        "Volume 3.74x outside 0.9x-2.65x",
-        "Score 62 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=44.9, body=0.41%)",
+        "Score 60 < 80"
       ],
       "missingCriteria": [
         "1H Trend NEUTRAL",
         "15m RSI<=57 Reclaim",
-        "Vol 3.74x",
-        "Score 62/80"
+        "Score 60/80"
       ],
-      "evaluatedAt": 1798702052009
+      "evaluatedAt": 1798703458516
     },
     "MAGMAUSDT": {
       "symbol": "MAGMAUSDT",
       "pair": "MAGMA/USDT",
-      "livePrice": 4.9053,
+      "livePrice": 4.8624,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 69,
-      "adx14": 25.24,
-      "rsi14": 57.64,
-      "volumeRatio": 0.87,
+      "adx14": 25.78,
+      "rsi14": 58.14,
+      "volumeRatio": 1.09,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BULL",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=55.4, body=2.38%)",
-        "4-Bar CVD Flow misaligned (cvd4=-6115.4)",
-        "Volume 0.87x outside 0.9x-2.65x",
-        "ATR14 7.30% outside 0.25-1.3%",
+        "15m Dip Snapback Reclaim pending (prevRSI=58.4, body=0.15%)",
+        "4-Bar CVD Flow misaligned (cvd4=-62006.4)",
+        "ATR14 7.00% outside 0.25-1.3%",
         "Score 69 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.87x",
-        "ATR 7.30%",
+        "ATR 7.00%",
         "Score 69/80"
       ],
-      "evaluatedAt": 1798702042360
+      "evaluatedAt": 1798703426908
     },
     "PIXELUSDT": {
       "symbol": "PIXELUSDT",
@@ -2916,16 +2899,16 @@
     "ZROUSDT": {
       "symbol": "ZROUSDT",
       "pair": "ZRO/USDT",
-      "livePrice": 0.589,
+      "livePrice": 0.598,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "NEUTRAL",
       "direction": "LONG",
       "confluenceScore": 73,
-      "adx14": 29.52,
-      "rsi14": 48.83,
-      "volumeRatio": 0.56,
+      "adx14": 26.6,
+      "rsi14": 58.39,
+      "volumeRatio": 7.93,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -2933,16 +2916,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=46.1, body=0.34%)",
-        "Volume 0.56x outside 0.9x-2.65x",
+        "15m Dip Snapback Reclaim pending (prevRSI=53.9, body=0.85%)",
+        "Volume 7.93x outside 0.9x-2.65x",
         "Score 73 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "Vol 0.56x",
+        "Vol 7.93x",
         "Score 73/80"
       ],
-      "evaluatedAt": 1798702055148
+      "evaluatedAt": 1798703462207
     },
     "ZILUSDT": {
       "symbol": "ZILUSDT",
@@ -3062,37 +3045,35 @@
     "BANUSDT": {
       "symbol": "BANUSDT",
       "pair": "BAN/USDT",
-      "livePrice": 0.09455,
+      "livePrice": 0.09649,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 71,
-      "adx14": 34.41,
-      "rsi14": 43.82,
-      "volumeRatio": 0.64,
+      "confluenceScore": 76,
+      "adx14": 33.07,
+      "rsi14": 51.13,
+      "volumeRatio": 5.82,
       "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
+      "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=39.5, body=1.35%)",
-        "4-Bar CVD Flow misaligned (cvd4=-198547.7)",
-        "Volume 0.64x outside 0.9x-2.65x",
-        "ATR14 2.73% outside 0.25-1.3%",
-        "Score 71 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=43.3, body=2.61%)",
+        "Volume 5.82x outside 0.9x-2.65x",
+        "ATR14 2.69% outside 0.25-1.3%",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Vol 0.64x",
-        "ATR 2.73%",
-        "Score 71/80"
+        "Vol 5.82x",
+        "ATR 2.69%",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702048006
+      "evaluatedAt": 1798703435830
     },
     "TRUSTUSDT": {
       "symbol": "TRUSTUSDT",
@@ -3132,16 +3113,16 @@
     "FRAXUSDT": {
       "symbol": "FRAXUSDT",
       "pair": "FRAX/USDT",
-      "livePrice": 0.2422,
+      "livePrice": 0.2405,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BEARISH",
       "direction": "SHORT",
-      "confluenceScore": 74,
-      "adx14": 22.8,
-      "rsi14": 41.09,
-      "volumeRatio": 1.46,
+      "confluenceScore": 69,
+      "adx14": 23.94,
+      "rsi14": 43.58,
+      "volumeRatio": 0.79,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -3149,30 +3130,34 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=36.4, body=0.71%)",
-        "ATR14 1.47% outside 0.25-1.3%",
-        "Score 74 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=40.9, body=0.37%)",
+        "4-Bar CVD Flow misaligned (cvd4=14343.9)",
+        "Volume 0.79x outside 0.9x-2.65x",
+        "ATR14 1.40% outside 0.25-1.3%",
+        "Score 69 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "ATR 1.47%",
-        "Score 74/80"
+        "4-Bar CVD Flow",
+        "Vol 0.79x",
+        "ATR 1.40%",
+        "Score 69/80"
       ],
-      "evaluatedAt": 1798702061908
+      "evaluatedAt": 1798703462281
     },
     "BANKUSDT": {
       "symbol": "BANKUSDT",
       "pair": "BANK/USDT",
-      "livePrice": 0.0158,
+      "livePrice": 0.0157,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BULLISH",
       "direction": "SHORT",
-      "confluenceScore": 73,
-      "adx14": 15.32,
-      "rsi14": 42.5,
-      "volumeRatio": 1.87,
+      "confluenceScore": 71,
+      "adx14": 14.23,
+      "rsi14": 46.02,
+      "volumeRatio": 1.11,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -3180,16 +3165,16 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=42.5, body=0.00%)",
-        "ATR14 1.67% outside 0.25-1.3%",
-        "Score 73 < 80"
+        "15m Rally Snapback Reclaim pending (prevRSI=42.5, body=0.64%)",
+        "ATR14 1.61% outside 0.25-1.3%",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=57 Reclaim",
-        "ATR 1.67%",
-        "Score 73/80"
+        "ATR 1.61%",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702051942
+      "evaluatedAt": 1798703456692
     },
     "HUSDT": {
       "symbol": "HUSDT",
@@ -3363,16 +3348,16 @@
     "PENGUUSDT": {
       "symbol": "PENGUUSDT",
       "pair": "PENGU/USDT",
-      "livePrice": 0.003665,
+      "livePrice": 0.003675,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 32.6,
-      "rsi14": 40,
-      "volumeRatio": 1.2,
+      "confluenceScore": 71,
+      "adx14": 30.08,
+      "rsi14": 40.54,
+      "volumeRatio": 0.49,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -3380,30 +3365,32 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=40.9, body=0.16%)",
-        "4-Bar CVD Flow misaligned (cvd4=-4713171.4)",
-        "Score 69 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=39.5, body=0.11%)",
+        "4-Bar CVD Flow misaligned (cvd4=-3169436.9)",
+        "Volume 0.49x outside 0.9x-2.65x",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Score 69/80"
+        "Vol 0.49x",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702050457
+      "evaluatedAt": 1798703439100
     },
     "BANANAUSDT": {
       "symbol": "BANANAUSDT",
       "pair": "BANANA/USDT",
-      "livePrice": 3.843,
+      "livePrice": 3.823,
       "timeframe": "15m",
       "htfBias": "NEUTRAL",
       "htf1hBias": "NEUTRAL",
       "htf4hBias": "BULLISH",
-      "direction": "SHORT",
-      "confluenceScore": 59,
-      "adx14": 23.39,
-      "rsi14": 39.92,
-      "volumeRatio": 1.19,
+      "direction": "LONG",
+      "confluenceScore": 76,
+      "adx14": 21.75,
+      "rsi14": 44.15,
+      "volumeRatio": 0.77,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -3411,51 +3398,53 @@
       "statusLabel": "HTF MISALIGNED",
       "lockBadge": null,
       "blockReasons": [
-        "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
-        "15m Rally Snapback Reclaim pending (prevRSI=35.1, body=2.71%)",
-        "ATR14 4.87% outside 0.25-1.3%",
-        "Score 59 < 80"
+        "[LONG_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
+        "Volume 0.77x outside 0.9x-2.65x",
+        "ATR14 4.61% outside 0.25-1.3%",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "1H Trend NEUTRAL",
-        "15m RSI<=57 Reclaim",
-        "ATR 4.87%",
-        "Score 59/80"
+        "Vol 0.77x",
+        "ATR 4.61%",
+        "Score 76/80"
       ],
-      "evaluatedAt": 1798702043465
+      "evaluatedAt": 1798703429572
     },
     "CLOUSDT": {
       "symbol": "CLOUSDT",
       "pair": "CLO/USDT",
-      "livePrice": 0.05394,
+      "livePrice": 0.05455,
       "timeframe": "15m",
       "htfBias": "BEARISH",
       "htf1hBias": "BEARISH",
       "htf4hBias": "BULLISH",
-      "direction": "SHORT",
-      "confluenceScore": 73,
-      "adx14": 25.93,
-      "rsi14": 34.28,
-      "volumeRatio": 0.71,
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 25.66,
+      "rsi14": 36.85,
+      "volumeRatio": 0.57,
       "rrRatio": 0.69,
       "smcStructure": "BOS_BEAR",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
+      "statusLabel": "HTF MISALIGNED",
       "lockBadge": null,
       "blockReasons": [
-        "15m Rally Snapback Reclaim pending (prevRSI=35.0, body=0.53%)",
-        "Volume 0.71x outside 0.9x-2.65x",
-        "ATR14 3.31% outside 0.25-1.3%",
-        "Score 73 < 80"
+        "[LONG_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=BEARISH)",
+        "4-Bar CVD Flow misaligned (cvd4=-127774.4)",
+        "Volume 0.57x outside 0.9x-2.65x",
+        "ATR14 3.13% outside 0.25-1.3%",
+        "Score 71 < 80"
       ],
       "missingCriteria": [
-        "15m RSI<=57 Reclaim",
-        "Vol 0.71x",
-        "ATR 3.31%",
-        "Score 73/80"
+        "1H Trend BEARISH",
+        "4-Bar CVD Flow",
+        "Vol 0.57x",
+        "ATR 3.13%",
+        "Score 71/80"
       ],
-      "evaluatedAt": 1798702050037
+      "evaluatedAt": 1798703436818
     },
     "MEMEUSDT": {
       "symbol": "MEMEUSDT",
@@ -3629,16 +3618,16 @@
     "REDUSDT": {
       "symbol": "REDUSDT",
       "pair": "RED/USDT",
-      "livePrice": 0.10945,
+      "livePrice": 0.1085,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
-      "confluenceScore": 71,
-      "adx14": 17.58,
-      "rsi14": 42.36,
-      "volumeRatio": 0.84,
+      "confluenceScore": 69,
+      "adx14": 16.26,
+      "rsi14": 38.14,
+      "volumeRatio": 0.42,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -3646,360 +3635,34 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=36.9, body=2.78%)",
-        "4-Bar CVD Flow misaligned (cvd4=-369800.5)",
-        "Volume 0.84x outside 0.9x-2.65x",
-        "ATR14 4.70% outside 0.25-1.3%",
-        "Score 71 < 80"
+        "15m Dip Snapback Reclaim pending (prevRSI=39.6, body=1.02%)",
+        "4-Bar CVD Flow misaligned (cvd4=-231410.3)",
+        "Volume 0.42x outside 0.9x-2.65x",
+        "ATR14 4.54% outside 0.25-1.3%",
+        "Score 69 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "Vol 0.84x",
-        "ATR 4.70%",
-        "Score 71/80"
+        "Vol 0.42x",
+        "ATR 4.54%",
+        "Score 69/80"
       ],
-      "evaluatedAt": 1798702042647
+      "evaluatedAt": 1798703428887
     },
     "ENJUSDT": {
       "symbol": "ENJUSDT",
       "pair": "ENJ/USDT",
-      "livePrice": 0.02297,
+      "livePrice": 0.02293,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 69,
-      "adx14": 42.44,
-      "rsi14": 51.18,
-      "volumeRatio": 2.6,
-      "rrRatio": 0.69,
-      "smcStructure": "BOS_BULL",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=53.4, body=2.29%)",
-        "4-Bar CVD Flow misaligned (cvd4=-3518292.5)",
-        "ATR14 6.50% outside 0.25-1.3%",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "ATR 6.50%",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702043549
-    },
-    "ACUUSDT": {
-      "symbol": "ACUUSDT",
-      "pair": "ACU/USDT",
-      "livePrice": 0.09873,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 85,
-      "adx14": 26.5,
-      "rsi14": 37.25,
-      "volumeRatio": 0.72,
-      "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "VOL 0.72x",
-      "lockBadge": null,
-      "blockReasons": [
-        "4-Bar CVD Flow misaligned (cvd4=-109772.8)",
-        "Volume 0.72x outside 0.9x-2.65x",
-        "ATR14 3.64% outside 0.25-1.3%"
-      ],
-      "missingCriteria": [
-        "4-Bar CVD Flow",
-        "Vol 0.72x",
-        "ATR 3.64%"
-      ],
-      "evaluatedAt": 1798702045975
-    },
-    "PROVEUSDT": {
-      "symbol": "PROVEUSDT",
-      "pair": "PROVE/USDT",
-      "livePrice": 0.121,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 37.91,
-      "rsi14": 47.82,
-      "volumeRatio": 0.38,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=46.0, body=1.51%)",
-        "4-Bar CVD Flow misaligned (cvd4=-306011.4)",
-        "Volume 0.38x outside 0.9x-2.65x",
-        "ATR14 5.80% outside 0.25-1.3%",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Vol 0.38x",
-        "ATR 5.80%",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702046413
-    },
-    "DASHUSDT": {
-      "symbol": "DASHUSDT",
-      "pair": "DASH/USDT",
-      "livePrice": 36.07,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 42.28,
-      "rsi14": 55.21,
-      "volumeRatio": 1.44,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=55.9, body=0.11%)",
-        "4-Bar CVD Flow misaligned (cvd4=-1641.0)",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702047308
-    },
-    "YBUSDT": {
-      "symbol": "YBUSDT",
-      "pair": "YB/USDT",
-      "livePrice": 0.0612,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 22.37,
-      "rsi14": 24.45,
-      "volumeRatio": 1.19,
-      "rrRatio": 0.69,
-      "smcStructure": "BOS_BEAR",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=25.9, body=0.49%)",
-        "4-Bar CVD Flow misaligned (cvd4=-88184.9)",
-        "ATR14 1.34% outside 0.25-1.3%",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "ATR 1.34%",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702050606
-    },
-    "KGENUSDT": {
-      "symbol": "KGENUSDT",
-      "pair": "KGEN/USDT",
-      "livePrice": 0.07695,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 19.7,
-      "rsi14": 52.36,
-      "volumeRatio": 1.03,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=53.5, body=0.25%)",
-        "4-Bar CVD Flow misaligned (cvd4=-49966.4)",
-        "ATR14 2.07% outside 0.25-1.3%",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "ATR 2.07%",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702052633
-    },
-    "OPUSDT": {
-      "symbol": "OPUSDT",
-      "pair": "OP/USDT",
-      "livePrice": 0.0658,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 26.32,
-      "rsi14": 37.18,
-      "volumeRatio": 1.06,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=38.5, body=0.00%)",
-        "4-Bar CVD Flow misaligned (cvd4=-84104.0)",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702052165
-    },
-    "AIOUSDT": {
-      "symbol": "AIOUSDT",
-      "pair": "AIO/USDT",
-      "livePrice": 0.02602,
-      "timeframe": "15m",
-      "htfBias": "NEUTRAL",
-      "htf1hBias": "NEUTRAL",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 71,
-      "adx14": 13.39,
-      "rsi14": 39.06,
-      "volumeRatio": 1.61,
-      "rrRatio": 0.69,
-      "smcStructure": "CHOCH_BEAR",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "HTF MISALIGNED",
-      "lockBadge": null,
-      "blockReasons": [
-        "[LONG_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
-        "4-Bar CVD Flow misaligned (cvd4=-143536.8)",
-        "ATR14 1.44% outside 0.25-1.3%",
-        "Score 71 < 80"
-      ],
-      "missingCriteria": [
-        "1H Trend NEUTRAL",
-        "4-Bar CVD Flow",
-        "ATR 1.44%",
-        "Score 71/80"
-      ],
-      "evaluatedAt": 1798702070574
-    },
-    "MAGICUSDT": {
-      "symbol": "MAGICUSDT",
-      "pair": "MAGIC/USDT",
-      "livePrice": 0.0852,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 24.32,
-      "rsi14": 47.33,
-      "volumeRatio": 3.06,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=43.3, body=0.36%)",
-        "4-Bar CVD Flow misaligned (cvd4=-57636.2)",
-        "Volume 3.06x outside 0.9x-2.65x",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "Vol 3.06x",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702053068
-    },
-    "POPCATUSDT": {
-      "symbol": "POPCATUSDT",
-      "pair": "POPCAT/USDT",
-      "livePrice": 0.02685,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 37.09,
-      "rsi14": 52.68,
-      "volumeRatio": 1.36,
-      "rrRatio": 0.69,
-      "smcStructure": "RANGE",
-      "passed": false,
-      "cooldownRemainingMs": 0,
-      "statusLabel": "OPPOSING VETO",
-      "lockBadge": null,
-      "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=52.4, body=0.15%)",
-        "4-Bar CVD Flow misaligned (cvd4=-2552947.1)",
-        "ATR14 3.23% outside 0.25-1.3%",
-        "Score 69 < 80"
-      ],
-      "missingCriteria": [
-        "15m RSI<=43 Reclaim",
-        "4-Bar CVD Flow",
-        "ATR 3.23%",
-        "Score 69/80"
-      ],
-      "evaluatedAt": 1798702051657
-    },
-    "ZAMAUSDT": {
-      "symbol": "ZAMAUSDT",
-      "pair": "ZAMA/USDT",
-      "livePrice": 0.04146,
-      "timeframe": "15m",
-      "htfBias": "BULLISH",
-      "htf1hBias": "BULLISH",
-      "htf4hBias": "BULLISH",
-      "direction": "LONG",
-      "confluenceScore": 69,
-      "adx14": 51.39,
-      "rsi14": 59.14,
-      "volumeRatio": 1.6,
+      "adx14": 39.75,
+      "rsi14": 52.56,
+      "volumeRatio": 0.81,
       "rrRatio": 0.69,
       "smcStructure": "CHOCH_BULL",
       "passed": false,
@@ -4007,18 +3670,354 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=61.2, body=0.75%)",
-        "4-Bar CVD Flow misaligned (cvd4=-2554945.6)",
-        "ATR14 2.74% outside 0.25-1.3%",
+        "15m Dip Snapback Reclaim pending (prevRSI=51.8, body=0.66%)",
+        "4-Bar CVD Flow misaligned (cvd4=-2212019.8)",
+        "Volume 0.81x outside 0.9x-2.65x",
+        "ATR14 6.11% outside 0.25-1.3%",
         "Score 69 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "ATR 2.74%",
+        "Vol 0.81x",
+        "ATR 6.11%",
         "Score 69/80"
       ],
-      "evaluatedAt": 1798702050526
+      "evaluatedAt": 1798703429653
+    },
+    "ACUUSDT": {
+      "symbol": "ACUUSDT",
+      "pair": "ACU/USDT",
+      "livePrice": 0.09993,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 76,
+      "adx14": 28.07,
+      "rsi14": 40.24,
+      "volumeRatio": 0.52,
+      "rrRatio": 0.69,
+      "smcStructure": "CHOCH_BEAR",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=36.5, body=1.64%)",
+        "Volume 0.52x outside 0.9x-2.65x",
+        "ATR14 3.35% outside 0.25-1.3%",
+        "Score 76 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Vol 0.52x",
+        "ATR 3.35%",
+        "Score 76/80"
+      ],
+      "evaluatedAt": 1798703432634
+    },
+    "PROVEUSDT": {
+      "symbol": "PROVEUSDT",
+      "pair": "PROVE/USDT",
+      "livePrice": 0.1168,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 69,
+      "adx14": 35.54,
+      "rsi14": 43.59,
+      "volumeRatio": 0.7,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=47.5, body=2.49%)",
+        "4-Bar CVD Flow misaligned (cvd4=-172793.3)",
+        "Volume 0.70x outside 0.9x-2.65x",
+        "ATR14 5.78% outside 0.25-1.3%",
+        "Score 69 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "Vol 0.70x",
+        "ATR 5.78%",
+        "Score 69/80"
+      ],
+      "evaluatedAt": 1798703433065
+    },
+    "DASHUSDT": {
+      "symbol": "DASHUSDT",
+      "pair": "DASH/USDT",
+      "livePrice": 36.57,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 39.55,
+      "rsi14": 60.42,
+      "volumeRatio": 0.62,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=57.9, body=0.52%)",
+        "4-Bar CVD Flow misaligned (cvd4=-696.8)",
+        "Volume 0.62x outside 0.9x-2.65x",
+        "Score 71 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "Vol 0.62x",
+        "Score 71/80"
+      ],
+      "evaluatedAt": 1798703434010
+    },
+    "YBUSDT": {
+      "symbol": "YBUSDT",
+      "pair": "YB/USDT",
+      "livePrice": 0.0643,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 23.32,
+      "rsi14": 55.46,
+      "volumeRatio": 5.13,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=24.4, body=5.41%)",
+        "4-Bar CVD Flow misaligned (cvd4=-24362.7)",
+        "Volume 5.13x outside 0.9x-2.65x",
+        "ATR14 1.56% outside 0.25-1.3%",
+        "Score 71 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "Vol 5.13x",
+        "ATR 1.56%",
+        "Score 71/80"
+      ],
+      "evaluatedAt": 1798703443253
+    },
+    "KGENUSDT": {
+      "symbol": "KGENUSDT",
+      "pair": "KGEN/USDT",
+      "livePrice": 0.07728,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 71,
+      "adx14": 19.66,
+      "rsi14": 60.31,
+      "volumeRatio": 0.42,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=58.3, body=0.60%)",
+        "4-Bar CVD Flow misaligned (cvd4=-27980.2)",
+        "Volume 0.42x outside 0.9x-2.65x",
+        "ATR14 1.96% outside 0.25-1.3%",
+        "Score 71 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "Vol 0.42x",
+        "ATR 1.96%",
+        "Score 71/80"
+      ],
+      "evaluatedAt": 1798703461774
+    },
+    "OPUSDT": {
+      "symbol": "OPUSDT",
+      "pair": "OP/USDT",
+      "livePrice": 0.0661,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 85,
+      "adx14": 24.84,
+      "rsi14": 48.74,
+      "volumeRatio": 0.55,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "VOL 0.55x",
+      "lockBadge": null,
+      "blockReasons": [
+        "4-Bar CVD Flow misaligned (cvd4=-55393.0)",
+        "Volume 0.55x outside 0.9x-2.65x"
+      ],
+      "missingCriteria": [
+        "4-Bar CVD Flow",
+        "Vol 0.55x"
+      ],
+      "evaluatedAt": 1798703458781
+    },
+    "AIOUSDT": {
+      "symbol": "AIOUSDT",
+      "pair": "AIO/USDT",
+      "livePrice": 0.02613,
+      "timeframe": "15m",
+      "htfBias": "NEUTRAL",
+      "htf1hBias": "NEUTRAL",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 62,
+      "adx14": 13.18,
+      "rsi14": 52,
+      "volumeRatio": 4.95,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "HTF MISALIGNED",
+      "lockBadge": null,
+      "blockReasons": [
+        "[LONG_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=NEUTRAL)",
+        "15m Dip Snapback Reclaim pending (prevRSI=50.5, body=0.35%)",
+        "Volume 4.95x outside 0.9x-2.65x",
+        "ATR14 1.52% outside 0.25-1.3%",
+        "Score 62 < 80"
+      ],
+      "missingCriteria": [
+        "1H Trend NEUTRAL",
+        "15m RSI<=43 Reclaim",
+        "Vol 4.95x",
+        "ATR 1.52%",
+        "Score 62/80"
+      ],
+      "evaluatedAt": 1798703462832
+    },
+    "MAGICUSDT": {
+      "symbol": "MAGICUSDT",
+      "pair": "MAGIC/USDT",
+      "livePrice": 0.0857,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 76,
+      "adx14": 23.06,
+      "rsi14": 55.31,
+      "volumeRatio": 0.76,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=52.8, body=0.47%)",
+        "Volume 0.76x outside 0.9x-2.65x",
+        "Score 76 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Vol 0.76x",
+        "Score 76/80"
+      ],
+      "evaluatedAt": 1798703461099
+    },
+    "POPCATUSDT": {
+      "symbol": "POPCATUSDT",
+      "pair": "POPCAT/USDT",
+      "livePrice": 0.02647,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 69,
+      "adx14": 34.52,
+      "rsi14": 49.42,
+      "volumeRatio": 0.54,
+      "rrRatio": 0.69,
+      "smcStructure": "RANGE",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=50.2, body=0.37%)",
+        "4-Bar CVD Flow misaligned (cvd4=-1842848.6)",
+        "Volume 0.54x outside 0.9x-2.65x",
+        "ATR14 3.09% outside 0.25-1.3%",
+        "Score 69 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "Vol 0.54x",
+        "ATR 3.09%",
+        "Score 69/80"
+      ],
+      "evaluatedAt": 1798703455912
+    },
+    "ZAMAUSDT": {
+      "symbol": "ZAMAUSDT",
+      "pair": "ZAMA/USDT",
+      "livePrice": 0.04164,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "BULLISH",
+      "direction": "LONG",
+      "confluenceScore": 69,
+      "adx14": 49.17,
+      "rsi14": 60.51,
+      "volumeRatio": 0.91,
+      "rrRatio": 0.69,
+      "smcStructure": "CHOCH_BULL",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=61.6, body=0.43%)",
+        "4-Bar CVD Flow misaligned (cvd4=-1958435.4)",
+        "ATR14 2.70% outside 0.25-1.3%",
+        "Score 69 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "4-Bar CVD Flow",
+        "ATR 2.70%",
+        "Score 69/80"
+      ],
+      "evaluatedAt": 1798703439171
     },
     "CETUSUSDT": {
       "symbol": "CETUSUSDT",
@@ -4052,16 +4051,16 @@
     "ARKMUSDT": {
       "symbol": "ARKMUSDT",
       "pair": "ARKM/USDT",
-      "livePrice": 0.0622,
+      "livePrice": 0.0624,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 71,
-      "adx14": 24.6,
-      "rsi14": 44.71,
-      "volumeRatio": 1.52,
+      "adx14": 21.33,
+      "rsi14": 45.03,
+      "volumeRatio": 0.79,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
@@ -4069,18 +4068,20 @@
       "statusLabel": "OPPOSING VETO",
       "lockBadge": null,
       "blockReasons": [
-        "15m Dip Snapback Reclaim pending (prevRSI=41.0, body=0.97%)",
-        "4-Bar CVD Flow misaligned (cvd4=-244700.1)",
-        "ATR14 1.63% outside 0.25-1.3%",
+        "15m Dip Snapback Reclaim pending (prevRSI=43.7, body=0.32%)",
+        "4-Bar CVD Flow misaligned (cvd4=-34805.8)",
+        "Volume 0.79x outside 0.9x-2.65x",
+        "ATR14 1.52% outside 0.25-1.3%",
         "Score 71 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
         "4-Bar CVD Flow",
-        "ATR 1.63%",
+        "Vol 0.79x",
+        "ATR 1.52%",
         "Score 71/80"
       ],
-      "evaluatedAt": 1798702054996
+      "evaluatedAt": 1798703461176
     },
     "HBARUSDT": {
       "symbol": "HBARUSDT",
@@ -4116,30 +4117,66 @@
     "XPLUSDT": {
       "symbol": "XPLUSDT",
       "pair": "XPL/USDT",
-      "livePrice": 0.02603,
+      "livePrice": 0.02621,
       "timeframe": "15m",
       "htfBias": "BULLISH",
       "htf1hBias": "BULLISH",
       "htf4hBias": "BULLISH",
       "direction": "LONG",
       "confluenceScore": 76,
-      "adx14": 33.89,
-      "rsi14": 58.61,
-      "volumeRatio": 1.87,
+      "adx14": 34.2,
+      "rsi14": 62.34,
+      "volumeRatio": 2.94,
       "rrRatio": 0.69,
       "smcStructure": "RANGE",
       "passed": false,
       "cooldownRemainingMs": 0,
-      "statusLabel": "VETO: DR_VETO_LONG_SL_ABOVE_POC",
-      "lockBadge": "VETO: DR_VETO_LONG_SL_ABOVE_POC",
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
       "blockReasons": [
-        "Blocked LONG: Parabolic extension +2.59% above POC ($0.025372)"
+        "15m Dip Snapback Reclaim pending (prevRSI=57.0, body=0.73%)",
+        "Volume 2.94x outside 0.9x-2.65x",
+        "Score 76 < 80"
       ],
       "missingCriteria": [
         "15m RSI<=43 Reclaim",
+        "Vol 2.94x",
         "Score 76/80"
       ],
-      "evaluatedAt": 1798702066052
+      "evaluatedAt": 1798703462358
+    },
+    "MINAUSDT": {
+      "symbol": "MINAUSDT",
+      "pair": "MINA/USDT",
+      "livePrice": 0.0527,
+      "timeframe": "15m",
+      "htfBias": "BULLISH",
+      "htf1hBias": "BULLISH",
+      "htf4hBias": "NEUTRAL",
+      "direction": "LONG",
+      "confluenceScore": 73,
+      "adx14": 59.54,
+      "rsi14": 77.28,
+      "volumeRatio": 49.49,
+      "rrRatio": 0.69,
+      "smcStructure": "BOS_BULL",
+      "passed": false,
+      "cooldownRemainingMs": 0,
+      "statusLabel": "OPPOSING VETO",
+      "lockBadge": null,
+      "blockReasons": [
+        "15m Dip Snapback Reclaim pending (prevRSI=72.8, body=7.34%)",
+        "Volume 49.49x outside 0.9x-2.65x",
+        "ATR14 5.87% outside 0.25-1.3%",
+        "Score 73 < 80"
+      ],
+      "missingCriteria": [
+        "15m RSI<=43 Reclaim",
+        "Vol 49.49x",
+        "ATR 5.87%",
+        "Score 73/80"
+      ],
+      "evaluatedAt": 1798703456435
     }
   },
   "savedConfig": {
@@ -4157,103 +4194,99 @@
   },
   "latestDiagnostics": {
     "cycleNumber": 1,
-    "startedAt": 1798702040040,
-    "completedAt": 1798702077931,
-    "durationMs": 37891,
+    "startedAt": 1798703423442,
+    "completedAt": 1798703477345,
+    "durationMs": 53903,
     "totalPairsLoaded": 70,
     "pairsFetchedOk": 70,
     "pairsFetchFailed": 0,
     "fetchErrors": [],
-    "rejectedHtf": 9,
+    "rejectedHtf": 8,
     "rejectedAdx": 0,
-    "rejectedVolumeVwap": 2,
-    "rejectedConfluence": 57,
+    "rejectedVolumeVwap": 3,
+    "rejectedConfluence": 55,
     "rejectedRr": 0,
     "rejectedCooldown": 0,
     "rejectedMaxActiveCap": 0,
     "rejectedRrCooldownCap": 0,
     "rejectedConflictSkipped": 0,
-    "rejectedMutexLock": 2,
-    "passedCandidates": 3,
+    "rejectedMutexLock": 4,
+    "passedCandidates": 4,
     "totalSignalsEmitted": 0,
     "cumulativeSignalsEmitted": 0,
     "topNearMisses": [
       {
-        "symbol": "PUMPUSDT",
-        "pair": "PUMP/USDT",
+        "symbol": "1000PEPEUSDT",
+        "pair": "1000PEPE/USDT",
         "direction": "LONG",
         "confluenceScore": 85,
         "minConfluenceScore": 75,
         "missingScore": 0,
-        "adx14": 25.52,
-        "volumeRatio": 0.45,
+        "adx14": 23.72,
+        "volumeRatio": 0.66,
         "rrRatio": 0.69,
         "htf1hBias": "BULLISH",
         "htf4hBias": "BULLISH",
         "missingCriteria": [
           "4-Bar CVD Flow",
-          "Vol 0.45x",
-          "ATR 1.30%"
+          "Vol 0.66x"
         ],
         "blockReasons": [
-          "4-Bar CVD Flow misaligned (cvd4=-8647534.9)",
-          "Volume 0.45x outside 0.9x-2.65x",
-          "ATR14 1.30% outside 0.25-1.3%"
+          "4-Bar CVD Flow misaligned (cvd4=-11255400.0)",
+          "Volume 0.66x outside 0.9x-2.65x"
         ]
       },
       {
-        "symbol": "ACUUSDT",
-        "pair": "ACU/USDT",
+        "symbol": "SUPERUSDT",
+        "pair": "SUPER/USDT",
         "direction": "LONG",
         "confluenceScore": 85,
         "minConfluenceScore": 75,
         "missingScore": 0,
-        "adx14": 26.5,
-        "volumeRatio": 0.72,
+        "adx14": 22.48,
+        "volumeRatio": 0.23,
         "rrRatio": 0.69,
         "htf1hBias": "BULLISH",
         "htf4hBias": "BULLISH",
         "missingCriteria": [
           "4-Bar CVD Flow",
-          "Vol 0.72x",
-          "ATR 3.64%"
+          "Vol 0.23x"
         ],
         "blockReasons": [
-          "4-Bar CVD Flow misaligned (cvd4=-109772.8)",
-          "Volume 0.72x outside 0.9x-2.65x",
-          "ATR14 3.64% outside 0.25-1.3%"
+          "4-Bar CVD Flow misaligned (cvd4=-45735.4)",
+          "Volume 0.23x outside 0.9x-2.65x"
         ]
       },
       {
-        "symbol": "HYPEUSDT",
-        "pair": "HYPE/USDT",
-        "direction": "SHORT",
-        "confluenceScore": 76,
+        "symbol": "OPUSDT",
+        "pair": "OP/USDT",
+        "direction": "LONG",
+        "confluenceScore": 85,
         "minConfluenceScore": 75,
         "missingScore": 0,
-        "adx14": 58.52,
-        "volumeRatio": 1.07,
+        "adx14": 24.84,
+        "volumeRatio": 0.55,
         "rrRatio": 0.69,
         "htf1hBias": "BULLISH",
-        "htf4hBias": "NEUTRAL",
+        "htf4hBias": "BULLISH",
         "missingCriteria": [
-          "1H Trend BULLISH",
-          "Score 76/80"
+          "4-Bar CVD Flow",
+          "Vol 0.55x"
         ],
         "blockReasons": [
-          "[SHORT_SEQUENCE] 1H EMA21/EMA50 trend misaligned (1H=BULLISH)",
-          "Score 76 < 80"
+          "4-Bar CVD Flow misaligned (cvd4=-55393.0)",
+          "Volume 0.55x outside 0.9x-2.65x"
         ]
       },
       {
-        "symbol": "NEARUSDT",
-        "pair": "NEAR/USDT",
+        "symbol": "BTCUSDT",
+        "pair": "BTC/USDT",
         "direction": "LONG",
         "confluenceScore": 76,
         "minConfluenceScore": 75,
         "missingScore": 0,
-        "adx14": 34.23,
-        "volumeRatio": 0.92,
+        "adx14": 34.81,
+        "volumeRatio": 1.89,
         "rrRatio": 0.69,
         "htf1hBias": "BULLISH",
         "htf4hBias": "BULLISH",
@@ -4262,28 +4295,28 @@
           "Score 76/80"
         ],
         "blockReasons": [
-          "15m Dip Snapback Reclaim pending (prevRSI=52.4, body=0.46%)",
+          "15m Dip Snapback Reclaim pending (prevRSI=56.1, body=0.37%)",
           "Score 76 < 80"
         ]
       },
       {
-        "symbol": "TAOUSDT",
-        "pair": "TAO/USDT",
-        "direction": "SHORT",
+        "symbol": "SOLUSDT",
+        "pair": "SOL/USDT",
+        "direction": "LONG",
         "confluenceScore": 76,
         "minConfluenceScore": 75,
         "missingScore": 0,
-        "adx14": 12.52,
-        "volumeRatio": 1.69,
+        "adx14": 20.43,
+        "volumeRatio": 1.32,
         "rrRatio": 0.69,
-        "htf1hBias": "BEARISH",
-        "htf4hBias": "BEARISH",
+        "htf1hBias": "BULLISH",
+        "htf4hBias": "BULLISH",
         "missingCriteria": [
-          "15m RSI<=57 Reclaim",
+          "15m RSI<=43 Reclaim",
           "Score 76/80"
         ],
         "blockReasons": [
-          "15m Rally Snapback Reclaim pending (prevRSI=43.4, body=0.19%)",
+          "15m Dip Snapback Reclaim pending (prevRSI=51.6, body=0.26%)",
           "Score 76 < 80"
         ]
       }
@@ -4292,9 +4325,9 @@
       "mode": "ALL",
       "source": "binance-futures",
       "pairCount": 70,
-      "totalEligible": 95,
+      "totalEligible": 92,
       "minVolumeUsd": 15000000,
-      "lastRefreshedAt": 1798702040476,
+      "lastRefreshedAt": 1798703424007,
       "error": null
     },
     "quantEngine": {
@@ -4317,16 +4350,16 @@
     }
   },
   "stats": {
-    "startedAt": 1798702038202,
+    "startedAt": 1798703421476,
     "scanCycles": 1,
-    "totalPairsScanned": 4830,
+    "totalPairsScanned": 4900,
     "totalSignalsGenerated": 0,
     "errorCount": 0,
-    "lastScanAt": 1798702077931,
-    "lastScanDurationMs": 37891,
+    "lastScanAt": 1798703477345,
+    "lastScanDurationMs": 53903,
     "lastHeartbeatAt": 1798694222581,
     "lastErrorMessage": null,
     "lastErrorAt": null
   },
-  "updatedAt": 1798702077931
+  "updatedAt": 1798703477345
 }

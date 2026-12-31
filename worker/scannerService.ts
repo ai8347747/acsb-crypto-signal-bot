@@ -107,10 +107,10 @@ const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.
 const SIGNALS_STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'signals-state.json');
 const PAPER_NOTIONAL_USD = 100;
 const UNIVERSE_REFRESH_MS = 6 * 3_600_000;
-const MIN_DISCOVERY_VOLUME_USD = 15_000_000;
-const MAX_DISCOVERY_PAIRS = 70;
-const BATCH_CONCURRENCY = 5;
-const BATCH_DELAY_MS = 120;
+const MIN_DISCOVERY_VOLUME_USD = 5_000_000;
+const MAX_DISCOVERY_PAIRS = 160;
+const BATCH_CONCURRENCY = 6;
+const BATCH_DELAY_MS = 100;
 
 export type ForwardTradeStatus = 'ACTIVE' | 'TP1_HIT' | 'TP2_HIT' | 'TP3_HIT' | 'SL_HIT';
 
@@ -2237,16 +2237,16 @@ export class AcsbScannerService {
         }
       }
 
-      // Rank standard passing setups highest Confluence Score first, then up to 12 Triad near-miss candidates
+      // Rank standard passing setups highest Confluence Score first, then up to 20 Triad near-miss candidates
       candidateResults.sort((a, b) => b.confluenceScore - a.confluenceScore);
       promotedNearMissPool.sort((a, b) => b.evalResult.confluenceScore - a.evalResult.confluenceScore);
-      const promoSlice = promotedNearMissPool.slice(0, 12);
+      const promoSlice = promotedNearMissPool.slice(0, 20);
       for (const p of promoSlice) {
         promotedSymbolsSet.add(p.evalResult.symbol.toUpperCase());
         candidateResults.push(p.evalResult);
         candidateCandlesBySymbol.set(p.evalResult.symbol.toUpperCase(), p.candlesPrimary);
       }
-      for (const skippedPromo of promotedNearMissPool.slice(12)) {
+      for (const skippedPromo of promotedNearMissPool.slice(20)) {
         if (skippedPromo.evalResult.triadPromoMissingStage === 'VOL') rejectedVolumeVwap += 1;
         else rejectedConfluence += 1;
       }
@@ -2509,6 +2509,14 @@ export class AcsbScannerService {
       console.log(
         `[ScannerCycle #${cycleNumber}] Completed in ${(durationMs / 1000).toFixed(1)}s | Fetched=${pairsFetchedOk}/${universe.length}${skippedTag} | Gate[HTF=${rejectedHtf}, ADX=${rejectedAdx}, Vol=${rejectedVolumeVwap}, Score=${rejectedConfluence}, Conflict=${rejectedConflictSkipped}, Mutex=${rejectedMutexLock}, RR=${rejectedRr}, CD=${rejectedCooldown}] | Qualified=${candidateResults.length} | Active=${this.state.activeTrades.length}/${capLabel} | Emitted=${emittedCount}`
       );
+
+      // Prune stale verdicts older than 2 hours so Scanner tab always reflects fresh live cycles
+      const verdictCutoffMs = Date.now() - 2 * 3_600_000;
+      for (const [symKey, v] of Object.entries(this.state.latestVerdicts)) {
+        if (!v || !Number.isFinite(v.evaluatedAt) || v.evaluatedAt < verdictCutoffMs) {
+          delete this.state.latestVerdicts[symKey];
+        }
+      }
 
       await this.maybeSendHeartbeat(false);
       await this.saveState();

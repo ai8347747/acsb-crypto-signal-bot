@@ -1086,7 +1086,7 @@ function evaluateDirectionalSequenceInternal(
     currRsi15 <= prevRsi15 &&
     currBar.close < currBar.open &&
     currBodyPct <= MAX_PULLBACK_BODY_PCT;
-  const continuationPromoOk = snapbackBlocked && (longContOk || shortContOk) && !volumeBlocked && confluenceScore >= 72;
+  const continuationPromoOk = snapbackBlocked && (longContOk || shortContOk) && !volumeBlocked && confluenceScore >= 70;
 
   const atrEdgePromoOk =
     atrBlocked &&

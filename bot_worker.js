@@ -2269,7 +2269,10 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   }
 
   // 5. Volume & ATR% Band (5x Leverage sweet spot)
-  const minVol = allowTriadPromotion && analysis.pullbackSnapbackOk ? 0.75 : MIN_VOLUME_RATIO;
+  const minVol =
+    allowTriadPromotion && (analysis.pullbackSnapbackOk || (continuationPromoOk && Number(analysis.score) >= 72))
+      ? 0.75
+      : MIN_VOLUME_RATIO;
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }

@@ -225,13 +225,91 @@ export class ResilientExchangeClient {
   }
 
   public async fetchTopLiquidUsdtPerps(
-    minVolumeUsd = 15_000_000,
-    maxPairs = 70
+    minVolumeUsd = 5_000_000,
+    maxPairs = 160
   ): Promise<DiscoveredUniverseResult> {
-    const safeCap = Math.max(15, Math.min(80, Math.round(maxPairs)));
+    const safeCap = Math.max(15, Math.min(220, Math.round(maxPairs)));
     const errors: string[] = [];
 
-    // 1. Primary: Binance USD-M Perpetual Futures (skip temporarily if HTTP 451 geo-blocked)
+    // 0. Merged Binance Vision Spot (>=$1M) + Bitget USDT-FUTURES (>=minVolumeUsd) — unblocked on US/GitHub/Cloud runners
+    try {
+      const [spotRes, bgRes] = await Promise.allSettled([
+        this.fetchWithBackoff('https://data-api.binance.vision/api/v3/ticker/24hr', 12_000),
+        this.isHostGeoBlocked('https://api.bitget.com')
+          ? Promise.reject(new Error('Bitget skipped (geo-block cooldown)'))
+          : this.fetchWithBackoff('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', 12_000)
+      ]);
+      const volMap = new Map<string, number>();
+      let binanceCount = 0;
+      let bitgetCount = 0;
+
+      if (spotRes.status === 'fulfilled' && spotRes.value.ok) {
+        const rows: any[] = await spotRes.value.json();
+        for (const r of Array.isArray(rows) ? rows : []) {
+          const sym = String(r?.symbol || '').toUpperCase();
+          const qv = Number(r?.quoteVolume || 0);
+          const lp = Number(r?.lastPrice || 0);
+          if (
+            sym.endsWith('USDT') &&
+            !STABLE_OR_EXOTIC_EXCLUSIONS.has(sym) &&
+            Number.isFinite(qv) &&
+            qv >= Math.min(minVolumeUsd, 1_000_000) &&
+            Number.isFinite(lp) &&
+            lp > 0
+          ) {
+            volMap.set(sym, Math.max(volMap.get(sym) || 0, qv));
+            binanceCount += 1;
+          }
+        }
+      }
+      if (bgRes.status === 'fulfilled' && bgRes.value.ok) {
+        const json: any = await bgRes.value.json();
+        const rows: any[] = Array.isArray(json?.data) ? json.data : [];
+        for (const r of rows) {
+          const sym = String(r?.symbol || '').toUpperCase();
+          const qv = Number(r?.usdtVolume || r?.quoteVolume || 0);
+          const lp = Number(r?.lastPr || 0);
+          if (
+            sym.endsWith('USDT') &&
+            !STABLE_OR_EXOTIC_EXCLUSIONS.has(sym) &&
+            Number.isFinite(qv) &&
+            qv >= minVolumeUsd &&
+            Number.isFinite(lp) &&
+            lp > 0
+          ) {
+            volMap.set(sym, Math.max(volMap.get(sym) || 0, qv));
+            bitgetCount += 1;
+          }
+        }
+      } else if (bgRes.status === 'fulfilled' && (bgRes.value.status === 403 || bgRes.value.status === 451)) {
+        this.markHostGeoBlocked('https://api.bitget.com');
+      }
+
+      const merged = Array.from(volMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([sym]) => sym);
+
+      if (merged.length >= 25) {
+        const prov = binanceCount > 0 && bitgetCount > 0
+          ? 'binance-vision+bitget'
+          : bitgetCount > 0
+          ? 'bitget-futures'
+          : 'data-api.binance.vision';
+        this.stats.lastProvider = prov;
+        return {
+          symbols: merged.slice(0, safeCap),
+          source: prov,
+          totalEligible: merged.length,
+          minVolumeUsd,
+          fetchedAt: Date.now(),
+          error: null
+        };
+      }
+    } catch (err: any) {
+      errors.push(`Merged Binance+Bitget: ${err?.message || err}`);
+    }
+
+    // 1. Primary fallback: Binance USD-M Perpetual Futures (skip temporarily if HTTP 451 geo-blocked)
     for (const base of BINANCE_FUTURES_BASES) {
       if (this.isHostGeoBlocked(base)) {
         errors.push(`Binance Futures skipped (HTTP 451 geo-block cooldown)`);
@@ -430,8 +508,35 @@ export class ResilientExchangeClient {
       }
     }
 
-    // 2. Fallback: Bybit Linear Futures Tickers (also fills futures-only pairs missing on Binance Spot)
-    if (Object.keys(out).length < wanted.size) {
+    // 2. Fallback / supplement: Bitget USDT-FUTURES (unblocked, fills futures-only symbols)
+    if (Object.keys(out).length < wanted.size && !this.isHostGeoBlocked('https://api.bitget.com')) {
+      try {
+        const res = await this.fetchWithBackoff('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES');
+        if (res.ok) {
+          const json: any = await res.json();
+          const rows = Array.isArray(json?.data) ? json.data : [];
+          for (const row of rows) {
+            const sym = String(row?.symbol || '').toUpperCase();
+            const price = Number(row?.lastPr);
+            if (wanted.has(sym) && !(out[sym] > 0) && Number.isFinite(price) && price > 0) {
+              out[sym] = price;
+            }
+          }
+          if (Object.keys(out).length >= wanted.size) {
+            this.stats.lastProvider = 'data-api.binance.vision+bitget';
+            return { prices: out, provider: 'data-api.binance.vision+bitget', error: null };
+          }
+        } else {
+          if (res.status === 403 || res.status === 451) this.markHostGeoBlocked('https://api.bitget.com');
+          errors.push(`Bitget Futures HTTP ${res.status}`);
+        }
+      } catch (err: any) {
+        errors.push(`Bitget Futures: ${err?.message || err}`);
+      }
+    }
+
+    // 3. Fallback / supplement: Bybit Linear Futures Tickers (also fills futures-only pairs missing on Binance Spot)
+    if (Object.keys(out).length < wanted.size && !this.isHostGeoBlocked('https://api.bybit.com')) {
       try {
         const res = await this.fetchWithBackoff('https://api.bybit.com/v5/market/tickers?category=linear');
         if (res.ok) {
@@ -451,6 +556,7 @@ export class ResilientExchangeClient {
           }
           errors.push('Bybit Linear returned 0 matching symbols');
         } else {
+          if (res.status === 403 || res.status === 451) this.markHostGeoBlocked('https://api.bybit.com');
           errors.push(`Bybit Linear HTTP ${res.status}`);
         }
       } catch (err: any) {
@@ -582,42 +688,89 @@ export class ResilientExchangeClient {
       }
     }
 
-    // 2. Fallback: Bybit Linear Futures Klines (covers HTTP 451 & futures-only symbols)
-    try {
-      const bybitInterval = interval === '5m' ? '5' : interval === '15m' ? '15' : interval === '1h' ? '60' : '240';
-      const res = await this.fetchWithBackoff(
-        `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(cleanSym)}&interval=${bybitInterval}&limit=${safeLimit}`
-      );
-      if (res.ok) {
-        const json: any = await res.json();
-        const raw = Array.isArray(json?.result?.list) ? json.result.list : [];
-        if (raw.length > 0) {
-          this.stats.lastProvider = 'bybit-linear';
-          return {
-            candles: dropUnclosed(
-              [...raw].reverse().map((k: any[]) => {
-                const openTime = Number(k[0]);
-                return {
-                  openTime,
-                  open: Number(k[1]),
-                  high: Number(k[2]),
-                  low: Number(k[3]),
-                  close: Number(k[4]),
-                  volume: Number(k[5]),
-                  closeTime: openTime + tfMs
-                };
-              })
-            ),
-            provider: 'bybit-linear',
-            error: null
-          };
+    // 2. Fallback: Bitget USDT-FUTURES Klines (unblocked globally, covers futures-only symbols)
+    if (!this.isHostGeoBlocked('https://api.bitget.com')) {
+      try {
+        const bgGran = interval === '5m' ? '5m' : interval === '15m' ? '15m' : interval === '1h' ? '1H' : '4H';
+        const bgLimit = Math.min(200, safeLimit);
+        const res = await this.fetchWithBackoff(
+          `https://api.bitget.com/api/v2/mix/market/candles?symbol=${encodeURIComponent(cleanSym)}&productType=USDT-FUTURES&granularity=${bgGran}&limit=${bgLimit}`
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          const raw = Array.isArray(json?.data) ? json.data : [];
+          if (json?.code === '00000' && raw.length > 0) {
+            this.stats.lastProvider = 'bitget-futures';
+            return {
+              candles: dropUnclosed(
+                raw
+                  .map((k: any[]) => {
+                    const openTime = Number(k[0]);
+                    return {
+                      openTime,
+                      open: Number(k[1]),
+                      high: Number(k[2]),
+                      low: Number(k[3]),
+                      close: Number(k[4]),
+                      volume: Number(k[5]),
+                      closeTime: openTime + tfMs
+                    };
+                  })
+                  .sort((a: OhlcvCandle, b: OhlcvCandle) => a.openTime - b.openTime)
+              ),
+              provider: 'bitget-futures',
+              error: null
+            };
+          }
+          errors.push(`Bitget empty (${json?.msg || 'no data'})`);
+        } else {
+          if (res.status === 403 || res.status === 451) this.markHostGeoBlocked('https://api.bitget.com');
+          errors.push(`Bitget HTTP ${res.status}`);
         }
-        errors.push(`Bybit Linear empty (${json?.retMsg || 'no data'})`);
-      } else {
-        errors.push(`Bybit Linear HTTP ${res.status}`);
+      } catch (err: any) {
+        errors.push(`Bitget: ${err?.message || err}`);
       }
-    } catch (err: any) {
-      errors.push(`Bybit Linear: ${err?.message || err}`);
+    }
+
+    // 3. Fallback: Bybit Linear Futures Klines (covers HTTP 451 & futures-only symbols)
+    if (!this.isHostGeoBlocked('https://api.bybit.com')) {
+      try {
+        const bybitInterval = interval === '5m' ? '5' : interval === '15m' ? '15' : interval === '1h' ? '60' : '240';
+        const res = await this.fetchWithBackoff(
+          `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(cleanSym)}&interval=${bybitInterval}&limit=${safeLimit}`
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          const raw = Array.isArray(json?.result?.list) ? json.result.list : [];
+          if (raw.length > 0) {
+            this.stats.lastProvider = 'bybit-linear';
+            return {
+              candles: dropUnclosed(
+                [...raw].reverse().map((k: any[]) => {
+                  const openTime = Number(k[0]);
+                  return {
+                    openTime,
+                    open: Number(k[1]),
+                    high: Number(k[2]),
+                    low: Number(k[3]),
+                    close: Number(k[4]),
+                    volume: Number(k[5]),
+                    closeTime: openTime + tfMs
+                  };
+                })
+              ),
+              provider: 'bybit-linear',
+              error: null
+            };
+          }
+          errors.push(`Bybit Linear empty (${json?.retMsg || 'no data'})`);
+        } else {
+          if (res.status === 403 || res.status === 451) this.markHostGeoBlocked('https://api.bybit.com');
+          errors.push(`Bybit Linear HTTP ${res.status}`);
+        }
+      } catch (err: any) {
+        errors.push(`Bybit Linear: ${err?.message || err}`);
+      }
     }
 
     // 3. Fallback: Binance USD-M Futures Klines (if not HTTP 451 geo-blocked)
@@ -717,12 +870,16 @@ export class ResilientExchangeClient {
   public async fetchFundingRatePct(symbol: string): Promise<number | null> {
     const cleanSym = symbol.toUpperCase();
     for (const base of BINANCE_FUTURES_BASES) {
+      if (this.isHostGeoBlocked(base)) continue;
       try {
         const res = await this.fetchWithBackoff(
           `${base}/fapi/v1/premiumIndex?symbol=${encodeURIComponent(cleanSym)}`,
           6_000
         );
-        if (!res.ok) continue;
+        if (!res.ok) {
+          if (res.status === 451) this.markHostGeoBlocked(base);
+          continue;
+        }
         const json: any = await res.json().catch(() => null);
         const rate = Number(json?.lastFundingRate);
         if (Number.isFinite(rate)) {
@@ -730,6 +887,24 @@ export class ResilientExchangeClient {
         }
       } catch {
         // Non-fatal; allow scan to proceed if Binance Futures is unreachable
+      }
+    }
+    // Bitget V2 USDT-FUTURES funding rate fallback
+    if (!this.isHostGeoBlocked('https://api.bitget.com')) {
+      try {
+        const res = await this.fetchWithBackoff(
+          `https://api.bitget.com/api/v2/mix/market/current-fund-rate?symbol=${encodeURIComponent(cleanSym)}&productType=USDT-FUTURES`,
+          5_000
+        );
+        if (res.ok) {
+          const json: any = await res.json().catch(() => null);
+          const rate = Number(json?.data?.[0]?.fundingRate);
+          if (Number.isFinite(rate)) {
+            return Number((rate * 100).toFixed(4));
+          }
+        }
+      } catch {
+        // Non-fatal
       }
     }
     // Bybit Linear public API fallback when Binance Futures is geo-blocked

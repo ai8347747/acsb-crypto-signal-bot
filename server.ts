@@ -7,6 +7,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
+import { createClient } from '@supabase/supabase-js';
+import { supabaseUrl, supabaseAnonKey, TABLE_SIGNALS_HISTORY } from './src/lib/supabase';
 import {
   evaluateMasterConfluence,
   evaluateBayesianAutoTuning,
@@ -1068,7 +1070,10 @@ async function startServer() {
             requestedSymbols = parsed.map((s) => String(s || '').toUpperCase().trim()).filter(Boolean);
           }
         } catch {
-          requestedSymbols = [];
+          requestedSymbols = symbolsParam
+            .split(',')
+            .map((s) => s.toUpperCase().trim())
+            .filter(Boolean);
         }
       }
 
@@ -1355,26 +1360,99 @@ async function startServer() {
       const nowMs = Date.now();
       const bounds = getTimezoneDayBoundsMs(nowMs, timeZone);
 
-      const statePath = path.resolve(__dirname, 'data', 'signals-state.json');
+      const EXCLUDED_SUMMARY_STABLES = new Set(['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'BUSDUSDT', 'USDPUSDT', 'DAIUSDT', 'EURUSDT', 'AEURUSDT']);
       let rawActive: any[] = [];
       let rawClosed: any[] = [];
       let lastRunAt: string | null = null;
-      if (fs.existsSync(statePath)) {
-        const parsed = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
-        rawActive = Array.isArray(parsed?.activeSignals) ? parsed.activeSignals : [];
-        rawClosed = Array.isArray(parsed?.closedSignals) ? parsed.closedSignals : [];
-        lastRunAt = typeof parsed?.lastRunAt === 'string' ? parsed.lastRunAt : null;
+      let dataSource: 'supabase' | 'local_file' = 'local_file';
+
+      // Primary: live Supabase signals_history (matches Signals / Portfolio / History / Analytics 100%)
+      let supabaseDiag: string | null = null;
+      try {
+        const rawEnvUrl = String(process.env.SUPABASE_URL || '').trim();
+        const sbUrl = (/^https?:\/\//i.test(rawEnvUrl) ? rawEnvUrl : String(supabaseUrl || '')).replace(/\/+$/, '').trim();
+        const sbKey = String(supabaseAnonKey || '').trim();
+        if (sbUrl && sbKey) {
+          const sb = createClient(sbUrl, sbKey, { auth: { persistSession: false, autoRefreshToken: false } });
+          const windowStartIso = new Date(bounds.startOfDayMs - 2 * 3600_000).toISOString();
+          const { data: sbRows, error: sbErr } = await sb
+            .from(TABLE_SIGNALS_HISTORY)
+            .select('id,symbol,direction,status,entry_price,sl_price,tp1_price,tp2_price,tp3_price,leverage,score,created_at,archived,raw_data')
+            .gte('created_at', windowStartIso)
+            .order('created_at', { ascending: false })
+            .limit(200);
+          if (sbErr) {
+            supabaseDiag = sbErr.message;
+            console.warn('[live-summary] Supabase query error:', sbErr.message);
+          } else if (Array.isArray(sbRows)) {
+            dataSource = 'supabase';
+            for (const row of sbRows) {
+              const sym = String(row?.symbol || '').toUpperCase();
+              if (!sym || EXCLUDED_SUMMARY_STABLES.has(sym)) continue;
+              const raw = row?.raw_data && typeof row.raw_data === 'object' ? row.raw_data : {};
+              const createdMs = Date.parse(String(row?.created_at || ''));
+              const isClosed = Boolean(row?.archived || String(row?.status || '').toUpperCase() === 'CLOSED' || raw.frozen);
+              const tp1Hit = Boolean(raw.hit_10_pct_roi || raw.tp1_hit || Number(raw.highestTpHit || 0) >= 1);
+              const slHit = Boolean(raw.sl_hit || raw.sl_hit_before_10 || raw.stoppedOut);
+              const beClosed = Boolean(raw.closedByBeLock);
+              const targets = Array.isArray(raw.targets) && raw.targets.length > 0
+                ? raw.targets
+                : [
+                    row?.tp1_price ? { level: 1, label: 'TP1', price: Number(row.tp1_price), hit: tp1Hit } : null
+                  ].filter(Boolean);
+              const mapped = {
+                ...raw,
+                id: String(row.id),
+                symbol: sym,
+                pair: typeof raw.pair === 'string' && raw.pair.includes('/') ? raw.pair : `${sym.replace(/USDT$/, '')}/USDT`,
+                direction: String(row.direction || '').toUpperCase(),
+                status: tp1Hit ? 'TP1 HIT' : beClosed ? 'BE LOCK' : slHit ? 'STOPPED OUT' : String(row.status || 'ACTIVE'),
+                summary_bucket: tp1Hit ? 'ROI_5_PLUS' : beClosed ? 'BE_LOCK' : slHit ? 'LOSS' : 'PENDING',
+                entryPrice: Number(row.entry_price || raw.entryPrice || 0),
+                stopLossPrice: Number(row.sl_price || raw.stopLossPrice || 0),
+                leverageNum: Number(row.leverage || raw.leverageNum || 5) || 5,
+                targets,
+                highestTpHit: tp1Hit ? Math.max(1, Number(raw.highestTpHit || 0)) : Number(raw.highestTpHit || 0),
+                stoppedOut: slHit && !tp1Hit && !beClosed,
+                slHit: slHit && !tp1Hit && !beClosed,
+                hit_10_pct_roi: tp1Hit,
+                closedByBeLock: beClosed,
+                score: Number(row.score || raw.score || 0),
+                createdAtMs: Number.isFinite(createdMs) && createdMs > 0 ? createdMs : Number(raw.createdAtMs || 0),
+                isClosedHistory: isClosed
+              };
+              if (!lastRunAt && typeof row?.created_at === 'string') lastRunAt = row.created_at;
+              if (isClosed) rawClosed.push(mapped);
+              else rawActive.push(mapped);
+            }
+          }
+        }
+      } catch (err: any) {
+        supabaseDiag = err?.message || String(err);
+        console.warn('[live-summary] Supabase fetch exception:', supabaseDiag);
+        dataSource = 'local_file';
+      }
+
+      // Offline fallback: local signals-state.json if Supabase is unreachable
+      if (dataSource !== 'supabase') {
+        const statePath = path.resolve(__dirname, 'data', 'signals-state.json');
+        if (fs.existsSync(statePath)) {
+          const parsed = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
+          rawActive = Array.isArray(parsed?.activeSignals) ? parsed.activeSignals : [];
+          rawClosed = Array.isArray(parsed?.closedSignals) ? parsed.closedSignals : [];
+          lastRunAt = typeof parsed?.lastRunAt === 'string' ? parsed.lastRunAt : null;
+        }
       }
 
       // Union unique signals by id (active overrides closed if duplicate id)
       const union = new Map<string, any>();
       for (const s of rawClosed) {
-        if (s && typeof s.id === 'string') {
+        if (s && typeof s.id === 'string' && !EXCLUDED_SUMMARY_STABLES.has(String(s.symbol || '').toUpperCase())) {
           union.set(s.id, { ...s, isClosedHistory: true });
         }
       }
       for (const s of rawActive) {
-        if (s && typeof s.id === 'string') {
+        if (s && typeof s.id === 'string' && !EXCLUDED_SUMMARY_STABLES.has(String(s.symbol || '').toUpperCase())) {
           union.set(s.id, { ...s, isClosedHistory: false });
         }
       }
@@ -1497,10 +1575,11 @@ async function startServer() {
         startOfDayMs: bounds.startOfDayMs,
         endOfDayMs: bounds.endOfDayMs,
         lastRunAt,
+        dataSource,
         priceSource,
         latencyMs: Date.now() - startedAt,
         counts: {
-          totalCoins: win10Ids.length + lossIds.length + pendingIds.length,
+          totalCoins: win10Ids.length + lossIds.length + pendingIds.length + breakevenIds.length,
           uniqueSymbols: uniqueSymbols.size,
           win10: win10Ids.length,
           loss: lossIds.length,
