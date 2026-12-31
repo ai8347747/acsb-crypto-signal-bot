@@ -445,15 +445,130 @@ async function fetchBinanceFuturesJson(endpoint, { timeoutMs = 15_000 } = {}) {
   }
 }
 
+const UNIVERSE_MODE = String(process.env.UNIVERSE_MODE || 'auto').trim().toLowerCase();
+
+async function fetchBinanceVisionSpotCandidates() {
+  const [info, tickers24h] = await Promise.all([
+    fetchBinanceJson('/api/v3/exchangeInfo', { timeoutMs: 15_000 }),
+    fetchBinanceJson('/api/v3/ticker/24hr', { timeoutMs: 15_000 }).catch(() => null)
+  ]);
+  const rawSymbols = Array.isArray(info?.symbols) ? info.symbols : [];
+  const quoteVolMap = new Map();
+  if (Array.isArray(tickers24h)) {
+    for (const t of tickers24h) {
+      const sym = String(t?.symbol || '').toUpperCase().trim();
+      const qv = parseFloat(t?.quoteVolume);
+      if (sym && Number.isFinite(qv) && qv >= 0) quoteVolMap.set(sym, qv);
+    }
+  }
+  const seen = new Set();
+  const candidates = [];
+  for (const s of rawSymbols) {
+    if (s?.status !== 'TRADING' || s?.quoteAsset !== 'USDT' || s?.isSpotTradingAllowed === false) continue;
+    const sym = String(s.symbol || '').toUpperCase().trim();
+    const base = String(s.baseAsset || sym.replace(/USDT$/, '')).toUpperCase().trim();
+    if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+    if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base, { isBinanceSpot: true })) continue;
+    if (!seen.has(sym)) {
+      seen.add(sym);
+      candidates.push({ sym, qv: quoteVolMap.get(sym) ?? 0 });
+    }
+  }
+  let pairs = candidates.filter((c) => quoteVolMap.size === 0 || c.qv >= MIN_SPOT_24H_QUOTE_VOL_USDT);
+  if (quoteVolMap.size > 0 && pairs.length < 25) {
+    pairs = candidates.filter((c) => c.qv >= 500_000).sort((a, b) => b.qv - a.qv).slice(0, 80);
+  }
+  return pairs;
+}
+
+async function fetchBitgetFuturesCandidates() {
+  if (bitgetGeoBlocked) return [];
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch('https://api.bitget.com/api/v2/mix/market/tickers?productType=USDT-FUTURES', {
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      if (res.status === 451 || res.status === 403) bitgetGeoBlocked = true;
+      throw new Error(`Bitget tickers -> HTTP ${res.status}`);
+    }
+    const json = await res.json();
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    const seen = new Set();
+    const out = [];
+    for (const row of rows) {
+      const sym = String(row?.symbol || '').toUpperCase().trim();
+      if (!/^[A-Z0-9]+USDT$/.test(sym)) continue;
+      const base = sym.replace(/USDT$/, '');
+      const lastPx = parseFloat(row?.lastPr);
+      const qv = parseFloat(row?.usdtVolume || row?.quoteVolume || '0');
+      if (!Number.isFinite(lastPx) || lastPx <= 0) continue;
+      if (IGNORE_SYMBOLS.has(sym) || !isAllowedUsdtBaseAsset(base)) continue;
+      if (!seen.has(sym) && qv >= MIN_24H_QUOTE_VOL_USDT) {
+        seen.add(sym);
+        out.push({ sym, qv: Number.isFinite(qv) ? qv : 0 });
+      }
+    }
+    return out;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchBinanceBitgetMergedUniverse() {
+  const [spotRes, bgRes] = await Promise.allSettled([
+    fetchBinanceVisionSpotCandidates(),
+    fetchBitgetFuturesCandidates()
+  ]);
+  const spotList = spotRes.status === 'fulfilled' ? spotRes.value : [];
+  const bgList = bgRes.status === 'fulfilled' ? bgRes.value : [];
+  const volMap = new Map();
+  for (const item of spotList) {
+    volMap.set(item.sym, Math.max(volMap.get(item.sym) || 0, item.qv));
+  }
+  for (const item of bgList) {
+    volMap.set(item.sym, Math.max(volMap.get(item.sym) || 0, item.qv));
+  }
+  const merged = [...volMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([sym]) => sym);
+  return {
+    merged,
+    binanceCount: spotList.length,
+    bitgetCount: bgList.length
+  };
+}
+
 async function getAllUsdtPairs() {
   const now = Date.now();
-  const minCacheSize = pairsCache.source === 'bybit' ? 50 : 100;
+  const minCacheSize = 25;
   if (Array.isArray(pairsCache.pairs) && pairsCache.pairs.length >= minCacheSize && now - pairsCache.fetchedAtMs < PAIRS_CACHE_TTL_MS) {
     return pairsCache.pairs;
   }
 
+  // 0. GitHub Actions / US Runner Fast Path: merged Binance Vision (unblocked) + Bitget USDT-FUTURES
+  // Ensures full pair coverage & zero HTTP 451/403 delays when fapi.binance.com and api.bybit.com are blocked.
+  if (UNIVERSE_MODE === 'binance_bitget' || UNIVERSE_MODE === 'binance-bitget' || (fapiGeoBlocked && bybitGeoBlocked)) {
+    try {
+      const { merged, binanceCount, bitgetCount } = await fetchBinanceBitgetMergedUniverse();
+      if (merged.length >= 25) {
+        pairsCache.pairs = merged;
+        pairsCache.fetchedAtMs = Date.now();
+        pairsCache.source = 'binance+bitget';
+        workerMetrics.universeSize = merged.length;
+        console.log(
+          `[Classic Worker] Universe refreshed: ${merged.length} liquid USDT pairs (Binance Vision=${binanceCount} + Bitget Futures=${bitgetCount} merged)`
+        );
+        return merged;
+      }
+    } catch (err) {
+      console.warn(`[Classic Worker] Merged Binance Vision + Bitget universe failed (${err?.message || err}); trying individual fallbacks...`);
+    }
+  }
+
   // 1. Primary: Binance Futures USDT Perpetuals (/fapi/v1/exchangeInfo + /fapi/v1/ticker/24hr)
-  if (!fapiGeoBlocked) {
+  if (!fapiGeoBlocked && UNIVERSE_MODE !== 'binance_bitget' && UNIVERSE_MODE !== 'binance-bitget') {
     try {
       const [info, tickers24h] = await Promise.all([
         fetchBinanceFuturesJson('/fapi/v1/exchangeInfo', { timeoutMs: 15_000 }),
@@ -1321,11 +1436,20 @@ async function fetchLivePricesMap(symbols) {
   };
 
   const steps =
-    pairsCache.source === 'okx'
+    pairsCache.source === 'binance+bitget'
       ? [
+          fillFromSpot,
+          (m) => fillFromMap(fetchBitgetPricesMap, m),
           (m) => fillFromMap(fetchOkxPricesMap, m),
           (m) => fillFromMap(fetchGatePricesMap, m),
+          fillFromFutures,
+          (m) => fillFromMap(fetchBybitPricesMap, m)
+        ]
+      : pairsCache.source === 'okx'
+      ? [
+          (m) => fillFromMap(fetchOkxPricesMap, m),
           (m) => fillFromMap(fetchBitgetPricesMap, m),
+          (m) => fillFromMap(fetchGatePricesMap, m),
           fillFromSpot,
           fillFromFutures,
           (m) => fillFromMap(fetchBybitPricesMap, m)
@@ -1333,8 +1457,8 @@ async function fetchLivePricesMap(symbols) {
       : pairsCache.source === 'gate'
         ? [
             (m) => fillFromMap(fetchGatePricesMap, m),
-            (m) => fillFromMap(fetchOkxPricesMap, m),
             (m) => fillFromMap(fetchBitgetPricesMap, m),
+            (m) => fillFromMap(fetchOkxPricesMap, m),
             fillFromSpot,
             fillFromFutures,
             (m) => fillFromMap(fetchBybitPricesMap, m)
@@ -1342,28 +1466,28 @@ async function fetchLivePricesMap(symbols) {
         : pairsCache.source === 'bitget'
           ? [
               (m) => fillFromMap(fetchBitgetPricesMap, m),
+              fillFromSpot,
               (m) => fillFromMap(fetchOkxPricesMap, m),
               (m) => fillFromMap(fetchGatePricesMap, m),
-              fillFromSpot,
               fillFromFutures,
               (m) => fillFromMap(fetchBybitPricesMap, m)
             ]
           : pairsCache.source === 'binance'
             ? [
                 fillFromSpot,
+                (m) => fillFromMap(fetchBitgetPricesMap, m),
                 (m) => fillFromMap(fetchOkxPricesMap, m),
                 (m) => fillFromMap(fetchGatePricesMap, m),
-                (m) => fillFromMap(fetchBitgetPricesMap, m),
                 fillFromFutures,
                 (m) => fillFromMap(fetchBybitPricesMap, m)
               ]
             : [
                 fillFromFutures,
                 (m) => fillFromMap(fetchBybitPricesMap, m),
-                (m) => fillFromMap(fetchOkxPricesMap, m),
-                (m) => fillFromMap(fetchGatePricesMap, m),
+                fillFromSpot,
                 (m) => fillFromMap(fetchBitgetPricesMap, m),
-                fillFromSpot
+                (m) => fillFromMap(fetchOkxPricesMap, m),
+                (m) => fillFromMap(fetchGatePricesMap, m)
               ];
 
   for (const step of steps) {
@@ -1440,17 +1564,19 @@ async function fetchKlines(symbol, interval, { limit = 120, startTime, includeOp
   const tryBitget = async () => fetchBitgetKlines(upperSym, interval, { limit, startTime });
 
   const order =
-    pairsCache.source === 'binance-futures' && !fapiGeoBlocked
-      ? [tryFutures, tryBybit, tryOkx, tryGate, tryBitget, trySpot]
+    pairsCache.source === 'binance+bitget'
+      ? [trySpot, tryBitget, tryOkx, tryGate, tryBybit, tryFutures]
+      : pairsCache.source === 'binance-futures' && !fapiGeoBlocked
+      ? [tryFutures, trySpot, tryBitget, tryOkx, tryGate, tryBybit]
       : pairsCache.source === 'bybit' && !bybitGeoBlocked
-        ? [tryBybit, tryOkx, tryGate, tryBitget, trySpot, tryFutures]
+        ? [tryBybit, trySpot, tryBitget, tryOkx, tryGate, tryFutures]
         : pairsCache.source === 'okx' && !okxGeoBlocked
-          ? [tryOkx, tryGate, tryBitget, trySpot, tryBybit, tryFutures]
+          ? [tryOkx, trySpot, tryBitget, tryGate, tryBybit, tryFutures]
           : pairsCache.source === 'gate' && !gateGeoBlocked
-            ? [tryGate, tryOkx, tryBitget, trySpot, tryBybit, tryFutures]
+            ? [tryGate, trySpot, tryBitget, tryOkx, tryBybit, tryFutures]
             : pairsCache.source === 'bitget' && !bitgetGeoBlocked
-              ? [tryBitget, tryOkx, tryGate, trySpot, tryBybit, tryFutures]
-              : [trySpot, tryOkx, tryGate, tryBitget, tryBybit, tryFutures];
+              ? [tryBitget, trySpot, tryOkx, tryGate, tryBybit, tryFutures]
+              : [trySpot, tryBitget, tryOkx, tryGate, tryBybit, tryFutures];
 
   for (const fn of order) {
     if (parsed.length > 0) break;
@@ -1490,34 +1616,86 @@ async function fetchFuturesSentiment(symbol) {
     }
   };
 
-  try {
-    const [prem, oiHist, topLs] = await Promise.all([
-      safeFetchJson(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`),
-      safeFetchJson(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(symbol)}&period=15m&limit=5`),
-      safeFetchJson(`https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=${encodeURIComponent(symbol)}&period=15m&limit=1`)
-    ]);
-    if (prem && prem.lastFundingRate !== undefined) {
-      const fr = Number(prem.lastFundingRate);
-      if (Number.isFinite(fr)) result.fundingRatePct = Number((fr * 100).toFixed(4));
-    }
-    if (Array.isArray(oiHist) && oiHist.length >= 2) {
-      const firstOi = Number(oiHist[0]?.sumOpenInterestValue || oiHist[0]?.sumOpenInterest);
-      const lastOi = Number(oiHist[oiHist.length - 1]?.sumOpenInterestValue || oiHist[oiHist.length - 1]?.sumOpenInterest);
-      if (Number.isFinite(firstOi) && firstOi > 0 && Number.isFinite(lastOi)) {
-        result.oiChangePct = Number((((lastOi - firstOi) / firstOi) * 100).toFixed(2));
+  if (!fapiGeoBlocked) {
+    try {
+      const [prem, oiHist, topLs] = await Promise.all([
+        safeFetchJson(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(symbol)}`),
+        safeFetchJson(`https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(symbol)}&period=15m&limit=5`),
+        safeFetchJson(`https://fapi.binance.com/futures/data/topLongShortAccountRatio?symbol=${encodeURIComponent(symbol)}&period=15m&limit=1`)
+      ]);
+      if (prem && prem.lastFundingRate !== undefined) {
+        const fr = Number(prem.lastFundingRate);
+        if (Number.isFinite(fr)) result.fundingRatePct = Number((fr * 100).toFixed(4));
       }
-    }
-    if (Array.isArray(topLs) && topLs.length > 0) {
-      const ratio = Number(topLs[0]?.longShortRatio);
-      if (Number.isFinite(ratio) && ratio > 0) {
-        result.topLongShortRatio = Number(ratio.toFixed(3));
+      if (Array.isArray(oiHist) && oiHist.length >= 2) {
+        const firstOi = Number(oiHist[0]?.sumOpenInterestValue || oiHist[0]?.sumOpenInterest);
+        const lastOi = Number(oiHist[oiHist.length - 1]?.sumOpenInterestValue || oiHist[oiHist.length - 1]?.sumOpenInterest);
+        if (Number.isFinite(firstOi) && firstOi > 0 && Number.isFinite(lastOi)) {
+          result.oiChangePct = Number((((lastOi - firstOi) / firstOi) * 100).toFixed(2));
+        }
       }
+      if (Array.isArray(topLs) && topLs.length > 0) {
+        const ratio = Number(topLs[0]?.longShortRatio);
+        if (Number.isFinite(ratio) && ratio > 0) {
+          result.topLongShortRatio = Number(ratio.toFixed(3));
+        }
+      }
+    } catch {
+      // Non-fatal soft fail-open
     }
-  } catch {
-    // Non-fatal soft fail-open
   }
 
-  if (result.fundingRatePct === null || result.oiChangePct === null || result.topLongShortRatio === null) {
+  // Fallback 1: Bitget + OKX (both globally accessible from GitHub Actions US runners)
+  if ((result.fundingRatePct === null || result.oiChangePct === null || result.topLongShortRatio === null) && (!bitgetGeoBlocked || !okxGeoBlocked)) {
+    const base = String(symbol || '').toUpperCase().replace(/USDT$/, '');
+    const okxSwapId = `${base}-USDT-SWAP`;
+    const [bgFund, okxFund, okxOiH, okxLs] = await Promise.all([
+      result.fundingRatePct === null && !bitgetGeoBlocked
+        ? safeFetchJson(`https://api.bitget.com/api/v2/mix/market/current-fund-rate?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}`)
+        : Promise.resolve(null),
+      result.fundingRatePct === null && !okxGeoBlocked
+        ? safeFetchJson(`https://www.okx.com/api/v5/public/funding-rate?instId=${encodeURIComponent(okxSwapId)}`)
+        : Promise.resolve(null),
+      result.oiChangePct === null && !okxGeoBlocked
+        ? safeFetchJson(`https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history?ccy=${encodeURIComponent(base)}&period=15m&limit=6`)
+        : Promise.resolve(null),
+      result.topLongShortRatio === null && !okxGeoBlocked
+        ? safeFetchJson(`https://www.okx.com/api/v5/rubik/stat/contracts/long-short-account-ratio?ccy=${encodeURIComponent(base)}&period=5m`)
+        : Promise.resolve(null)
+    ]);
+    let usedAlt = false;
+    const bgFr = bgFund?.data?.[0]?.fundingRate;
+    if (result.fundingRatePct === null && bgFr !== undefined && Number.isFinite(Number(bgFr))) {
+      result.fundingRatePct = Number((Number(bgFr) * 100).toFixed(4));
+      usedAlt = true;
+    }
+    const okxFr = okxFund?.data?.[0]?.fundingRate;
+    if (result.fundingRatePct === null && okxFr !== undefined && Number.isFinite(Number(okxFr))) {
+      result.fundingRatePct = Number((Number(okxFr) * 100).toFixed(4));
+      usedAlt = true;
+    }
+    if (result.oiChangePct === null && Array.isArray(okxOiH?.data) && okxOiH.data.length >= 2) {
+      const newest = Number(okxOiH.data[0]?.[3] || okxOiH.data[0]?.[2]);
+      const oldest = Number(okxOiH.data[okxOiH.data.length - 1]?.[3] || okxOiH.data[okxOiH.data.length - 1]?.[2]);
+      if (Number.isFinite(oldest) && oldest > 0 && Number.isFinite(newest)) {
+        result.oiChangePct = Number((((newest - oldest) / oldest) * 100).toFixed(2));
+        usedAlt = true;
+      }
+    }
+    if (result.topLongShortRatio === null && Array.isArray(okxLs?.data) && okxLs.data[0]?.[1]) {
+      const ratio = Number(okxLs.data[0][1]);
+      if (Number.isFinite(ratio) && ratio > 0) {
+        result.topLongShortRatio = Number(ratio.toFixed(3));
+        usedAlt = true;
+      }
+    }
+    if (usedAlt) {
+      result.source = fapiGeoBlocked ? 'BITGET+OKX' : 'BINANCE+BITGET+OKX';
+    }
+  }
+
+  // Fallback 2: Bybit (skipped cleanly if geo-blocked)
+  if (!bybitGeoBlocked && (result.fundingRatePct === null || result.oiChangePct === null || result.topLongShortRatio === null)) {
     const bybit = await fetchBybitFuturesSentimentFallback(symbol, 4500);
     let usedBybit = false;
     if (result.fundingRatePct === null && bybit.fundingRatePct !== null) {
@@ -1533,7 +1711,7 @@ async function fetchFuturesSentiment(symbol) {
       usedBybit = true;
     }
     if (usedBybit) {
-      result.source = result.source === 'BINANCE' ? 'BINANCE+BYBIT' : 'BYBIT';
+      result.source = result.source === 'BINANCE' ? 'BINANCE+BYBIT' : `${result.source}+BYBIT`;
     }
   }
   return result;
@@ -1788,11 +1966,17 @@ function analyzeSingleTimeframe(candles) {
   const superTrendDir = calcSuperTrendDir(candles, 10, 3.0);
   const macdInfo = calcMacd(closes);
 
-  // Compare last COMPLETED candle's volume against the prior 20 COMPLETED candles
+  // Compare last COMPLETED candle's volume against the prior 20 COMPLETED candles (Median resists single-bar spike skew)
   const prior20 = candles.length >= 21 ? candles.slice(-21, -1) : candles.slice(-20);
-  const avgVol20 = prior20.reduce((s, c) => s + c.volume, 0) / Math.max(1, prior20.length);
+  const prior20Vols = prior20.map((c) => c.volume).filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  const medVol20 =
+    prior20Vols.length === 0
+      ? 0
+      : prior20Vols.length % 2 === 1
+      ? prior20Vols[Math.floor(prior20Vols.length / 2)]
+      : (prior20Vols[prior20Vols.length / 2 - 1] + prior20Vols[prior20Vols.length / 2]) / 2;
   const latestVol = candles[candles.length - 1].volume;
-  const volumeSpike = avgVol20 > 0 ? latestVol / avgVol20 : 1;
+  const volumeSpike = medVol20 > 0 ? latestVol / medVol20 : 1;
 
   let bias = 0;
   const reasons = [];
@@ -2089,7 +2273,11 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
-  if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > MAX_ATR14_PCT_FOR_5X) {
+  const maxAtrAllowed =
+    allowTriadPromotion && analysis.pullbackSnapbackOk && analysis.score >= 88
+      ? 1.45
+      : MAX_ATR14_PCT_FOR_5X;
+  if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > maxAtrAllowed) {
     return 'Atr';
   }
 
@@ -2122,7 +2310,7 @@ async function evaluateLongSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && candidate.pullbackSnapbackOk && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -2133,7 +2321,7 @@ async function evaluateShortSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && candidate.pullbackSnapbackOk && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }

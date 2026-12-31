@@ -157,6 +157,7 @@ jobs:
           HEARTBEAT_INTERVAL_HOURS: '5'
           RESPECT_NEXT_CRON: 'true'
           ENABLE_EMBEDDED_SCANNER: 'false'
+          UNIVERSE_MODE: 'binance_bitget'
         run: node bot_worker.js
 
       - name: Save runtime signal state cache

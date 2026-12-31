@@ -621,9 +621,16 @@ function analyzeTimeframeTrendCore(candles: OhlcvCandle[]): TimeframeTrendCore |
   const superTrend = calcSuperTrend(candles, 10, 3.0);
 
   const prior20 = candles.length >= 21 ? candles.slice(-21, -1) : candles.slice(-20);
-  const avgVol20 = calcSmaLast(prior20.map((c) => c.volume), 20);
+  const prior20Vols = prior20.map((c) => c.volume).filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
+  const medVol20 =
+    prior20Vols.length === 0
+      ? 0
+      : prior20Vols.length % 2 === 1
+      ? prior20Vols[Math.floor(prior20Vols.length / 2)]
+      : (prior20Vols[prior20Vols.length / 2 - 1] + prior20Vols[prior20Vols.length / 2]) / 2;
   const latestVol = candles[candles.length - 1].volume;
-  const volumeSpike = avgVol20 > 0 ? Number((latestVol / avgVol20).toFixed(2)) : 1;
+  // Median(20) prevents a single 4x-5x outlier spike bar from inflating the baseline and falsely blocking normal candles
+  const volumeSpike = medVol20 > 0 ? Number((latestVol / medVol20).toFixed(2)) : 1;
 
   let biasScore = 0;
   const ribbonBull = ema9 > ema21 && ema21 > ema50 && close > ema21;
@@ -1081,16 +1088,24 @@ function evaluateDirectionalSequenceInternal(
     currBodyPct <= MAX_PULLBACK_BODY_PCT;
   const continuationPromoOk = snapbackBlocked && (longContOk || shortContOk) && !volumeBlocked && confluenceScore >= 72;
 
+  const atrEdgePromoOk =
+    atrBlocked &&
+    !snapbackBlocked &&
+    !volumeBlocked &&
+    atrPct > MAX_ATR14_PCT_FOR_5X &&
+    atrPct <= 1.45 &&
+    confluenceScore >= 88;
+
   const triadNearMissEligible =
     !passed &&
     !htfBlocked &&
     !cvdBlocked &&
     !btcBlocked &&
-    !atrBlocked &&
     !fundingBlocked &&
     (
-      (!snapbackBlocked && volumeRatio >= 0.75 && volumeRatio <= MAX_VOLUME_RATIO && confluenceScore >= 76) ||
-      continuationPromoOk
+      (!atrBlocked && !snapbackBlocked && volumeRatio >= 0.75 && volumeRatio <= MAX_VOLUME_RATIO && confluenceScore >= 76) ||
+      (!atrBlocked && continuationPromoOk) ||
+      atrEdgePromoOk
     );
 
   const triadPromoMissingStage: 'VOL' | 'SCORE' | null = triadNearMissEligible
