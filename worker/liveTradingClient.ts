@@ -427,7 +427,7 @@ function formatPriceForStep(value: number, tickSize?: number | string, maxDecima
 async function fetchJsonWithTimeout(
   url: string,
   init: RequestInit = {},
-  timeoutMs = 9000
+  timeoutMs = 18000
 ): Promise<{ ok: boolean; status: number; data: any; text: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -457,15 +457,20 @@ function sanitizeExchangeError(raw: unknown, status?: number): string {
 // ---------- Binance Time Sync & Cached Exchange Metadata ----------
 async function getBinanceTimestamp(): Promise<number> {
   const now = Date.now();
-  if (!binanceTimeOffsetCache || now - binanceTimeOffsetCache.fetchedAtMs > 5 * 60_000) {
+  if (!binanceTimeOffsetCache || now - binanceTimeOffsetCache.fetchedAtMs > 30 * 60_000) {
     try {
-      const r = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/time', {}, 4000);
+      const r = await fetchJsonWithTimeout('https://fapi.binance.com/fapi/v1/time', {}, 5000);
       const serverTime = Number(r.data?.serverTime || 0);
       if (r.ok && Number.isFinite(serverTime) && serverTime > 0) {
         binanceTimeOffsetCache = { fetchedAtMs: Date.now(), offsetMs: serverTime - Date.now() };
+      } else if (!binanceTimeOffsetCache) {
+        // Avoid blocking every call with another 5s timeout if /time is momentarily slow
+        binanceTimeOffsetCache = { fetchedAtMs: Date.now() - 25 * 60_000, offsetMs: 0 };
       }
     } catch {
-      // Fallback to local clock
+      if (!binanceTimeOffsetCache) {
+        binanceTimeOffsetCache = { fetchedAtMs: Date.now() - 25 * 60_000, offsetMs: 0 };
+      }
     }
   }
   return Date.now() + (binanceTimeOffsetCache?.offsetMs ?? 0);
@@ -476,7 +481,7 @@ async function binanceSignedRequest(
   pathWithQuery: string,
   extraQueryParams: Record<string, string | number | boolean> = {},
   method: 'GET' | 'POST' | 'DELETE' = 'GET',
-  timeoutMs = 9000
+  timeoutMs = 18000
 ): Promise<{ ok: boolean; status: number; data: any; text: string }> {
   const buildUrl = async () => {
     const ts = await getBinanceTimestamp();
@@ -492,12 +497,23 @@ async function binanceSignedRequest(
     return `https://fapi.binance.com${pathWithQuery}?${qs}&signature=${sig}`;
   };
 
-  let url = await buildUrl();
-  let res = await fetchJsonWithTimeout(url, { method, headers: { 'X-MBX-APIKEY': creds.apiKey } }, timeoutMs);
+  let res: { ok: boolean; status: number; data: any; text: string };
+  try {
+    const url = await buildUrl();
+    res = await fetchJsonWithTimeout(url, { method, headers: { 'X-MBX-APIKEY': creds.apiKey } }, timeoutMs);
+  } catch (err: any) {
+    // Only retry safe idempotent GET calls on transient connection timeouts (never duplicate POST orders)
+    if (method === 'GET') {
+      const retryUrl = await buildUrl();
+      res = await fetchJsonWithTimeout(retryUrl, { method, headers: { 'X-MBX-APIKEY': creds.apiKey } }, timeoutMs);
+    } else {
+      throw err;
+    }
+  }
   // Retry once automatically if Binance reports minor clock skew (-1021)
   if (!res.ok && res.data?.code === -1021) {
     binanceTimeOffsetCache = null;
-    url = await buildUrl();
+    const url = await buildUrl();
     res = await fetchJsonWithTimeout(url, { method, headers: { 'X-MBX-APIKEY': creds.apiKey } }, timeoutMs);
   }
   return res;
@@ -819,6 +835,138 @@ export async function refreshConnectedBalances(): Promise<PublicExchangeStatus[]
 }
 
 // ---------- Live Binance Account, Open Positions & Realized PnL ----------
+// ---------- Binance Conditional / Algo Order Helpers (SL & TP Migration) ----------
+interface NormalizedConditionalOrder {
+  id: string;
+  isAlgo: boolean;
+  symbol: string;
+  positionSide: string;
+  orderType: string;
+  triggerPrice: number;
+}
+
+async function fetchBinanceOpenConditionalOrders(
+  creds: { apiKey: string; apiSecret: string },
+  symbol?: string
+): Promise<NormalizedConditionalOrder[]> {
+  const params: Record<string, string | number | boolean> = symbol ? { symbol } : {};
+  const [ordRes, algoRes] = await Promise.all([
+    binanceSignedRequest(creds, '/fapi/v1/openOrders', params).catch(() => null),
+    binanceSignedRequest(creds, '/fapi/v1/openAlgoOrders', params).catch(() => null)
+  ]);
+
+  const out: NormalizedConditionalOrder[] = [];
+  if (ordRes?.ok && Array.isArray(ordRes.data)) {
+    for (const o of ordRes.data) {
+      const ot = String(o.type || o.origType || '').toUpperCase();
+      const oid = String(o.orderId || '');
+      if (!oid) continue;
+      out.push({
+        id: oid,
+        isAlgo: false,
+        symbol: String(o.symbol || '').toUpperCase(),
+        positionSide: String(o.positionSide || 'BOTH').toUpperCase(),
+        orderType: ot,
+        triggerPrice: Number(o.stopPrice || o.triggerPrice || 0)
+      });
+    }
+  }
+  const algoRows = algoRes?.ok
+    ? Array.isArray(algoRes.data)
+      ? algoRes.data
+      : Array.isArray(algoRes.data?.orders)
+      ? algoRes.data.orders
+      : []
+    : [];
+  for (const a of algoRows) {
+    const ot = String(a.orderType || a.type || '').toUpperCase();
+    const aid = String(a.algoId || a.orderId || '');
+    if (!aid) continue;
+    out.push({
+      id: aid,
+      isAlgo: true,
+      symbol: String(a.symbol || '').toUpperCase(),
+      positionSide: String(a.positionSide || 'BOTH').toUpperCase(),
+      orderType: ot,
+      triggerPrice: Number(a.triggerPrice || a.stopPrice || 0)
+    });
+  }
+  return out;
+}
+
+async function placeBinanceConditionalOrder(
+  creds: { apiKey: string; apiSecret: string },
+  params: {
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    positionSide?: 'LONG' | 'SHORT';
+    type: 'STOP_MARKET' | 'TAKE_PROFIT_MARKET';
+    triggerPriceStr: string;
+  }
+): Promise<{ ok: boolean; orderId: string | null; isAlgo: boolean; error: string | null }> {
+  const algoParams: Record<string, string | number | boolean> = {
+    algoType: 'CONDITIONAL',
+    symbol: params.symbol,
+    side: params.side,
+    type: params.type,
+    triggerPrice: params.triggerPriceStr,
+    closePosition: 'true',
+    workingType: 'MARK_PRICE',
+    priceProtect: 'true'
+  };
+  if (params.positionSide) algoParams.positionSide = params.positionSide;
+
+  const algoRes = await binanceSignedRequest(creds, '/fapi/v1/algoOrder', algoParams, 'POST');
+  if (algoRes.ok && (algoRes.data?.algoId || algoRes.data?.orderId)) {
+    return {
+      ok: true,
+      orderId: String(algoRes.data.algoId || algoRes.data.orderId),
+      isAlgo: true,
+      error: null
+    };
+  }
+  // Fallback to legacy /fapi/v1/order ONLY if Binance returns 404 (older endpoint environment)
+  if (algoRes.status === 404) {
+    const legacyParams: Record<string, string | number | boolean> = {
+      symbol: params.symbol,
+      side: params.side,
+      type: params.type,
+      stopPrice: params.triggerPriceStr,
+      closePosition: 'true',
+      workingType: 'MARK_PRICE',
+      priceProtect: 'true'
+    };
+    if (params.positionSide) legacyParams.positionSide = params.positionSide;
+    const legRes = await binanceSignedRequest(creds, '/fapi/v1/order', legacyParams, 'POST');
+    if (legRes.ok && legRes.data?.orderId) {
+      return { ok: true, orderId: String(legRes.data.orderId), isAlgo: false, error: null };
+    }
+    return {
+      ok: false,
+      orderId: null,
+      isAlgo: false,
+      error: sanitizeExchangeError(legRes.data?.msg || legRes.text, legRes.status)
+    };
+  }
+  return {
+    ok: false,
+    orderId: null,
+    isAlgo: true,
+    error: sanitizeExchangeError(algoRes.data?.msg || algoRes.text, algoRes.status)
+  };
+}
+
+async function cancelBinanceConditionalOrder(
+  creds: { apiKey: string; apiSecret: string },
+  order: NormalizedConditionalOrder
+): Promise<void> {
+  if (order.isAlgo) {
+    await binanceSignedRequest(creds, '/fapi/v1/algoOrder', { algoId: order.id }, 'DELETE').catch(() => null);
+  } else {
+    await binanceSignedRequest(creds, '/fapi/v1/order', { symbol: order.symbol, orderId: order.id }, 'DELETE').catch(() => null);
+  }
+}
+
 export async function fetchLiveBinanceAccountSummary(): Promise<LiveBinanceAccountSummary> {
   const checkedAtMs = Date.now();
   const empty: LiveBinanceAccountSummary = {
@@ -845,11 +993,11 @@ export async function fetchLiveBinanceAccountSummary(): Promise<LiveBinanceAccou
   }
 
   try {
-    const [balRes, posRes, dualRes, ordRes, incRes] = await Promise.all([
+    const [balRes, posRes, dualRes, openConditionalOrders, incRes] = await Promise.all([
       binanceSignedRequest(creds, '/fapi/v2/balance'),
       binanceSignedRequest(creds, '/fapi/v2/positionRisk'),
       binanceSignedRequest(creds, '/fapi/v1/positionSide/dual'),
-      binanceSignedRequest(creds, '/fapi/v1/openOrders'),
+      fetchBinanceOpenConditionalOrders(creds),
       binanceSignedRequest(creds, '/fapi/v1/income', { limit: 100 })
     ]);
 
@@ -883,7 +1031,6 @@ export async function fetchLiveBinanceAccountSummary(): Promise<LiveBinanceAccou
       });
     }
 
-    const openOrders = Array.isArray(ordRes.data) ? ordRes.data : [];
     const positions: LiveBinancePosition[] = [];
     let totalUnrealized = 0;
 
@@ -903,13 +1050,15 @@ export async function fetchLiveBinanceAccountSummary(): Promise<LiveBinanceAccou
         const roiPct = marginBase > 0 ? (unPnl / marginBase) * 100 : 0;
         totalUnrealized += unPnl;
 
-        const symOrders = openOrders.filter(
-          (o: any) =>
-            String(o.symbol || '').toUpperCase() === symbol &&
-            (!hedgeMode || String(o.positionSide || '').toUpperCase() === direction)
+        const symOrders = openConditionalOrders.filter(
+          (o) =>
+            o.symbol === symbol &&
+            (!hedgeMode || o.positionSide === direction)
         );
-        const slOrd = symOrders.find((o: any) => String(o.type || '').includes('STOP') && !String(o.type || '').includes('TAKE_PROFIT'));
-        const tpOrd = symOrders.find((o: any) => String(o.type || '').includes('TAKE_PROFIT'));
+        const slOrd = symOrders.find(
+          (o) => o.orderType.includes('STOP') && !o.orderType.includes('TAKE_PROFIT')
+        );
+        const tpOrd = symOrders.find((o) => o.orderType.includes('TAKE_PROFIT'));
 
         positions.push({
           symbol,
@@ -923,8 +1072,8 @@ export async function fetchLiveBinanceAccountSummary(): Promise<LiveBinanceAccou
           isolatedMarginUsd: Number(marginBase.toFixed(2)),
           marginType: String(p.marginType || '').toLowerCase() === 'isolated' ? 'ISOLATED' : 'CROSS',
           liquidationPrice: Number(p.liquidationPrice || 0),
-          slPrice: slOrd ? Number(slOrd.stopPrice || 0) || null : null,
-          tpPrice: tpOrd ? Number(tpOrd.stopPrice || 0) || null : null
+          slPrice: slOrd && slOrd.triggerPrice > 0 ? slOrd.triggerPrice : null,
+          tpPrice: tpOrd && tpOrd.triggerPrice > 0 ? tpOrd.triggerPrice : null
         });
       }
     }
@@ -1029,13 +1178,146 @@ export async function closeLiveBinancePosition(
       return { ok: false, orderId: null, closedQty: 0, error: sanitizeExchangeError(closeRes.data?.msg || closeRes.text, closeRes.status) };
     }
 
-    // Best-effort cleanup of remaining protective SL/TP orders on the symbol
-    await binanceSignedRequest(creds, '/fapi/v1/allOpenOrders', { symbol }, 'DELETE').catch(() => null);
+    // Best-effort cleanup of remaining standard & algo SL/TP orders on the symbol
+    await Promise.all([
+      binanceSignedRequest(creds, '/fapi/v1/allOpenOrders', { symbol }, 'DELETE').catch(() => null),
+      binanceSignedRequest(creds, '/fapi/v1/algoOpenOrders', { symbol }, 'DELETE').catch(() => null)
+    ]);
     await refreshConnectedBalances().catch(() => null);
 
     return { ok: true, orderId: String(closeRes.data.orderId), closedQty: qty, error: null };
   } catch (err: any) {
     return { ok: false, orderId: null, closedQty: 0, error: sanitizeExchangeError(err) };
+  }
+}
+
+export async function protectLiveBinancePosition(
+  rawSymbol: string,
+  preferredDirection?: 'LONG' | 'SHORT',
+  opts?: { slRoiPct?: number; tpRoiPct?: number }
+): Promise<{
+  ok: boolean;
+  symbol: string;
+  direction: 'LONG' | 'SHORT' | null;
+  slPrice: number | null;
+  tpPrice: number | null;
+  slOrderId: string | null;
+  tpOrderId: string | null;
+  warnings: string[];
+  error: string | null;
+}> {
+  const symbol = safeSymbol(rawSymbol);
+  const creds = getEffectiveCredentials('binance');
+  if (!creds) {
+    return { ok: false, symbol, direction: null, slPrice: null, tpPrice: null, slOrderId: null, tpOrderId: null, warnings: [], error: 'Binance Futures API key is not connected.' };
+  }
+
+  try {
+    const [posRes, dualRes, openOrders, symMeta] = await Promise.all([
+      binanceSignedRequest(creds, '/fapi/v2/positionRisk', { symbol }),
+      binanceSignedRequest(creds, '/fapi/v1/positionSide/dual'),
+      fetchBinanceOpenConditionalOrders(creds, symbol),
+      getBinanceSymbolMeta(symbol)
+    ]);
+    if (!posRes.ok || !Array.isArray(posRes.data) || !symMeta) {
+      return { ok: false, symbol, direction: null, slPrice: null, tpPrice: null, slOrderId: null, tpOrderId: null, warnings: [], error: sanitizeExchangeError(posRes.data?.msg || posRes.text, posRes.status) };
+    }
+
+    const isHedgeMode = Boolean(dualRes.ok && dualRes.data?.dualSidePosition === true);
+    const active = posRes.data.find((p: any) => {
+      const amt = Number(p.positionAmt || 0);
+      if (!amt) return false;
+      if (!preferredDirection) return true;
+      return (amt > 0 ? 'LONG' : 'SHORT') === preferredDirection;
+    });
+    if (!active) {
+      return { ok: false, symbol, direction: null, slPrice: null, tpPrice: null, slOrderId: null, tpOrderId: null, warnings: [], error: `No open Binance Futures position found for ${symbol}.` };
+    }
+
+    const amt = Number(active.positionAmt);
+    const direction: 'LONG' | 'SHORT' = amt > 0 ? 'LONG' : 'SHORT';
+    const isLong = direction === 'LONG';
+    const closeSide: 'BUY' | 'SELL' = isLong ? 'SELL' : 'BUY';
+    const entryPrice = Number(active.entryPrice || 0);
+    const markPrice = Number(active.markPrice || entryPrice);
+    const lev = Math.max(1, Number(active.leverage || 10));
+    const slRoiPct = Math.max(1, Math.min(90, Number(opts?.slRoiPct ?? 25)));
+    const tpRoiPct = Math.max(1, Math.min(200, Number(opts?.tpRoiPct ?? 12)));
+    const feePct = 0.001; // ~0.10% round-trip taker fee cushion
+
+    const slMove = Math.max(0.002, slRoiPct / 100 / lev - feePct);
+    const tpMove = Math.max(0.002, tpRoiPct / 100 / lev + feePct);
+    const targetSl = isLong ? entryPrice * (1 - slMove) : entryPrice * (1 + slMove);
+    const targetTp = isLong ? entryPrice * (1 + tpMove) : entryPrice * (1 - tpMove);
+
+    const existingSideOrders = openOrders.filter((o) => !isHedgeMode || o.positionSide === direction);
+    const hasSl = existingSideOrders.some((o) => o.orderType.includes('STOP') && !o.orderType.includes('TAKE_PROFIT'));
+    const hasTp = existingSideOrders.some((o) => o.orderType.includes('TAKE_PROFIT'));
+
+    const warnings: string[] = [];
+    let slOrderId: string | null = null;
+    let tpOrderId: string | null = null;
+    let placedSl: number | null = null;
+    let placedTp: number | null = null;
+
+    if (!hasSl) {
+      const validSl = isLong ? targetSl < markPrice : targetSl > markPrice;
+      if (!validSl) {
+        warnings.push(`Calculated SL ($${formatPriceForStep(targetSl, symMeta.tickSizeStr, symMeta.pricePrecision)}) is already crossed by mark price ($${markPrice}).`);
+      } else {
+        const slStr = formatPriceForStep(targetSl, symMeta.tickSizeStr, symMeta.pricePrecision);
+        const r = await placeBinanceConditionalOrder(creds, {
+          symbol,
+          side: closeSide,
+          positionSide: isHedgeMode ? direction : undefined,
+          type: 'STOP_MARKET',
+          triggerPriceStr: slStr
+        });
+        if (r.ok) {
+          slOrderId = r.orderId;
+          placedSl = Number(slStr);
+        } else {
+          warnings.push(`SL rejected: ${r.error}`);
+        }
+      }
+    }
+
+    if (!hasTp) {
+      const validTp = isLong ? targetTp > markPrice : targetTp < markPrice;
+      if (!validTp) {
+        warnings.push(`Calculated TP ($${formatPriceForStep(targetTp, symMeta.tickSizeStr, symMeta.pricePrecision)}) is already crossed by mark price ($${markPrice}).`);
+      } else {
+        const tpStr = formatPriceForStep(targetTp, symMeta.tickSizeStr, symMeta.pricePrecision);
+        const r = await placeBinanceConditionalOrder(creds, {
+          symbol,
+          side: closeSide,
+          positionSide: isHedgeMode ? direction : undefined,
+          type: 'TAKE_PROFIT_MARKET',
+          triggerPriceStr: tpStr
+        });
+        if (r.ok) {
+          tpOrderId = r.orderId;
+          placedTp = Number(tpStr);
+        } else {
+          warnings.push(`TP rejected: ${r.error}`);
+        }
+      }
+    }
+
+    const ok = (hasSl || Boolean(slOrderId)) && (hasTp || Boolean(tpOrderId));
+    return {
+      ok,
+      symbol,
+      direction,
+      slPrice: placedSl,
+      tpPrice: placedTp,
+      slOrderId,
+      tpOrderId,
+      warnings,
+      error: ok ? null : warnings.join(' | ') || 'Could not attach SL/TP.'
+    };
+  } catch (err: any) {
+    return { ok: false, symbol, direction: null, slPrice: null, tpPrice: null, slOrderId: null, tpOrderId: null, warnings: [], error: sanitizeExchangeError(err) };
   }
 }
 
@@ -1054,10 +1336,10 @@ export async function syncBreakevenStopOnBinance(
   }
   const symbol = safeSymbol(symbolRaw);
   try {
-    const [posRes, dualRes, openOrdRes, symMeta] = await Promise.all([
+    const [posRes, dualRes, existingOrders, symMeta] = await Promise.all([
       binanceSignedRequest(creds, '/fapi/v2/positionRisk', { symbol }),
       binanceSignedRequest(creds, '/fapi/v1/positionSide/dual'),
-      binanceSignedRequest(creds, '/fapi/v1/openOrders', { symbol }),
+      fetchBinanceOpenConditionalOrders(creds, symbol),
       getBinanceSymbolMeta(symbol)
     ]);
     const isHedgeMode = Boolean(dualRes.ok && dualRes.data?.dualSidePosition === true);
@@ -1069,45 +1351,35 @@ export async function syncBreakevenStopOnBinance(
 
     const markPx = await fetchMarkPrice('binance', symbol).catch(() => 0);
     if (markPx > 0) {
-      // Avoid -2021 immediate trigger if price already crossed breakeven
       if ((direction === 'LONG' && newStopPrice >= markPx) || (direction === 'SHORT' && newStopPrice <= markPx)) {
         return { ok: false, slOrderId: null, error: 'Breakeven stop price already crossed mark price.' };
       }
     }
 
-    const closeSide = direction === 'LONG' ? 'SELL' : 'BUY';
+    const closeSide: 'BUY' | 'SELL' = direction === 'LONG' ? 'SELL' : 'BUY';
     const stopPriceStr = formatPriceForStep(newStopPrice, symMeta.tickSizeStr, symMeta.pricePrecision);
 
-    // Place new breakeven STOP_MARKET FIRST so position is never left unprotected even for 1ms
-    const slParams: Record<string, string | number | boolean> = {
+    // Place new breakeven STOP_MARKET FIRST via Algo Order API so position is never left unprotected
+    const newSl = await placeBinanceConditionalOrder(creds, {
       symbol,
       side: closeSide,
+      positionSide: isHedgeMode ? direction : undefined,
       type: 'STOP_MARKET',
-      stopPrice: stopPriceStr,
-      closePosition: 'true',
-      workingType: 'MARK_PRICE',
-      priceProtect: 'true'
-    };
-    if (isHedgeMode) slParams.positionSide = direction;
-
-    const newSlRes = await binanceSignedRequest(creds, '/fapi/v1/order', slParams, 'POST');
-    if (!newSlRes.ok || !newSlRes.data?.orderId) {
-      return { ok: false, slOrderId: null, error: sanitizeExchangeError(newSlRes.data?.msg || newSlRes.text, newSlRes.status) };
+      triggerPriceStr: stopPriceStr
+    });
+    if (!newSl.ok || !newSl.orderId) {
+      return { ok: false, slOrderId: null, error: newSl.error };
     }
 
-    const newOrderId = String(newSlRes.data.orderId);
-    // Cancel old STOP_MARKET orders on this symbol/side
-    if (Array.isArray(openOrdRes.data)) {
-      for (const o of openOrdRes.data) {
-        const oid = String(o.orderId || '');
-        const isStop = String(o.type || '').includes('STOP') && !String(o.type || '').includes('TAKE_PROFIT');
-        const sideMatch = !isHedgeMode || String(o.positionSide || '').toUpperCase() === direction;
-        if (isStop && sideMatch && oid && oid !== newOrderId) {
-          await binanceSignedRequest(creds, '/fapi/v1/order', { symbol, orderId: oid }, 'DELETE').catch(() => null);
-        }
+    // Cancel old STOP_MARKET orders (both standard and algo) on this symbol/side
+    for (const o of existingOrders) {
+      const isStop = o.orderType.includes('STOP') && !o.orderType.includes('TAKE_PROFIT');
+      const sideMatch = !isHedgeMode || o.positionSide === direction;
+      if (isStop && sideMatch && o.id !== newSl.orderId) {
+        await cancelBinanceConditionalOrder(creds, o);
       }
     }
-    return { ok: true, slOrderId: newOrderId, error: null };
+    return { ok: true, slOrderId: newSl.orderId, error: null };
   } catch (err: any) {
     return { ok: false, slOrderId: null, error: sanitizeExchangeError(err) };
   }
@@ -1385,26 +1657,18 @@ export async function executeLiveFuturesOrder(
           warnings.push(`SL ($${effectiveSlPrice}) was already crossed by fill price ($${fillPrice}).`);
         } else {
           const slStopStr = formatPriceForStep(effectiveSlPrice, symInfo.tickSizeStr, symInfo.pricePrecision);
-          const slRes = await binanceSignedRequest(
-            creds,
-            '/fapi/v1/order',
-            {
-              symbol,
-              side: closeSide,
-              ...posSideParam,
-              type: 'STOP_MARKET',
-              stopPrice: slStopStr,
-              closePosition: 'true',
-              workingType: 'MARK_PRICE',
-              priceProtect: 'true'
-            },
-            'POST'
-          );
-          if (slRes.ok && slRes.data?.orderId) {
-            slOrderId = String(slRes.data.orderId);
+          const slRes = await placeBinanceConditionalOrder(creds, {
+            symbol,
+            side: closeSide,
+            positionSide: isHedgeMode ? direction : undefined,
+            type: 'STOP_MARKET',
+            triggerPriceStr: slStopStr
+          });
+          if (slRes.ok && slRes.orderId) {
+            slOrderId = slRes.orderId;
             slStatus = 'LIVE';
           } else {
-            warnings.push(`SL rejected: ${sanitizeExchangeError(slRes.data?.msg || slRes.text, slRes.status)}`);
+            warnings.push(`SL rejected: ${slRes.error}`);
           }
         }
       }
@@ -1415,26 +1679,18 @@ export async function executeLiveFuturesOrder(
           warnings.push(`TP ($${effectiveTpPrice}) was already crossed by fill price ($${fillPrice}).`);
         } else {
           const tpStopStr = formatPriceForStep(effectiveTpPrice, symInfo.tickSizeStr, symInfo.pricePrecision);
-          const tpRes = await binanceSignedRequest(
-            creds,
-            '/fapi/v1/order',
-            {
-              symbol,
-              side: closeSide,
-              ...posSideParam,
-              type: 'TAKE_PROFIT_MARKET',
-              stopPrice: tpStopStr,
-              closePosition: 'true',
-              workingType: 'MARK_PRICE',
-              priceProtect: 'true'
-            },
-            'POST'
-          );
-          if (tpRes.ok && tpRes.data?.orderId) {
-            tpOrderId = String(tpRes.data.orderId);
+          const tpRes = await placeBinanceConditionalOrder(creds, {
+            symbol,
+            side: closeSide,
+            positionSide: isHedgeMode ? direction : undefined,
+            type: 'TAKE_PROFIT_MARKET',
+            triggerPriceStr: tpStopStr
+          });
+          if (tpRes.ok && tpRes.orderId) {
+            tpOrderId = tpRes.orderId;
             tpStatus = 'LIVE';
           } else {
-            warnings.push(`TP rejected: ${sanitizeExchangeError(tpRes.data?.msg || tpRes.text, tpRes.status)}`);
+            warnings.push(`TP rejected: ${tpRes.error}`);
           }
         }
       }

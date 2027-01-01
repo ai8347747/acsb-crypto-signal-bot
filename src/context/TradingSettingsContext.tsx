@@ -114,6 +114,10 @@ interface TradingSettingsContextValue {
     symbol: string,
     direction?: 'LONG' | 'SHORT'
   ) => Promise<{ ok: boolean; error?: string }>;
+  protectBinancePosition: (
+    symbol: string,
+    direction?: 'LONG' | 'SHORT'
+  ) => Promise<{ ok: boolean; slPrice?: number | null; tpPrice?: number | null; error?: string }>;
   saveConfig: (patch: {
     selectedExchange?: SupportedExchangeId;
     investPerTradeUsd?: number;
@@ -494,6 +498,30 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
     [refreshLiveBinance, refreshStatus]
   );
 
+  const protectBinancePosition = useCallback(
+    async (
+      symbol: string,
+      direction?: 'LONG' | 'SHORT'
+    ): Promise<{ ok: boolean; slPrice?: number | null; tpPrice?: number | null; error?: string }> => {
+      try {
+        const res = await fetch('/api/trading/positions/protect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, direction, slRoiPct: 25, tpRoiPct: 12 })
+        });
+        const data = await res.json().catch(() => ({}));
+        await refreshLiveBinance();
+        if (!res.ok || !data?.ok) {
+          return { ok: false, error: data?.error || 'Could not attach SL/TP.' };
+        }
+        return { ok: true, slPrice: data.slPrice ?? null, tpPrice: data.tpPrice ?? null };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Network error attaching SL/TP.' };
+      }
+    },
+    [refreshLiveBinance]
+  );
+
   const activeExchangeInfo = useMemo(
     () => exchanges.find((e) => e.id === selectedExchange),
     [exchanges, selectedExchange]
@@ -520,6 +548,7 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       refreshStatus,
       refreshLiveBinance,
       closeBinancePosition,
+      protectBinancePosition,
       saveConfig,
       connectExchangeApi,
       disconnectExchangeApi,
@@ -541,6 +570,7 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       refreshStatus,
       refreshLiveBinance,
       closeBinancePosition,
+      protectBinancePosition,
       saveConfig,
       connectExchangeApi,
       disconnectExchangeApi,

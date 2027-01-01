@@ -67,6 +67,7 @@ import {
   executeLiveFuturesOrder,
   fetchLiveBinanceAccountSummary,
   closeLiveBinancePosition,
+  protectLiveBinancePosition,
   isSupportedExchange
 } from './worker/liveTradingClient';
 
@@ -4852,6 +4853,26 @@ $${live.fmt(tp3Price)}
       res.json(result);
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Failed closing position.' });
+    }
+  });
+
+  app.post('/api/trading/positions/protect', async (req, res) => {
+    try {
+      const symbol = String(req.body?.symbol || '').trim();
+      const rawDir = String(req.body?.direction || '').toUpperCase();
+      const direction = rawDir === 'LONG' || rawDir === 'SHORT' ? rawDir : undefined;
+      if (!symbol) {
+        return res.status(400).json({ ok: false, error: 'Symbol is required.' });
+      }
+      const slRoiPct = req.body?.slRoiPct !== undefined ? Number(req.body.slRoiPct) : 25;
+      const tpRoiPct = req.body?.tpRoiPct !== undefined ? Number(req.body.tpRoiPct) : 12;
+      const result = await protectLiveBinancePosition(symbol, direction, { slRoiPct, tpRoiPct });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Failed attaching SL/TP orders.' });
     }
   });
 
