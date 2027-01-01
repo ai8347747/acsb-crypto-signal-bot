@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
-import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
+import { Firestore, FieldValue } from 'firebase-admin/firestore';
 import {
   evaluateLongSpecialist,
   evaluateShortSpecialist,
@@ -16,6 +16,7 @@ import {
 import { postMortemAll65, type QuantCandleBar } from '../src/engine/quant65Engine';
 import {
   ConfluenceStateStore,
+  getOrCreateAdminFirestore,
   recordTradeCalibration,
   getCalibrationMaps,
   isFirestoreTemporarilyPaused,
@@ -592,8 +593,8 @@ export class AcsbScannerService {
           projectId: parsed.project_id || FIREBASE_PROJECT_ID
         });
       }
-      this.db = getFirestore(app);
-      console.log('[ScannerService] Firestore connected for Forward-Test persistence.');
+      this.db = getOrCreateAdminFirestore(app);
+      console.log('[ScannerService] Firestore connected via REST for Forward-Test persistence.');
     } catch (err: any) {
       console.warn('[ScannerService] Firestore unavailable, using local JSON fallback:', err?.message || err);
       this.db = null;

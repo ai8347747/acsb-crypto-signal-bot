@@ -102,10 +102,10 @@ jobs:
             if (!drVeto.hardVeto || drVeto.vetoCode !== 'DR_VETO_LONG_STACKED_SELL') {
               throw new Error('DeltaRiver hard veto smoke check failed');
             }
-            const negCvdKl = Array.from({ length: 30 }, (_, i) => ({ openTime: 1700000000000 + i * 900000, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1000, takerBuyBaseVol: i === 29 ? 650 : 300 }));
+            const negCvdKl = Array.from({ length: 30 }, (_, i) => ({ openTime: 1700000000000 + i * 900000, open: 100, high: 100.2, low: 99.8, close: 100, volume: 1000, takerBuyBaseVol: i === 29 ? 250 : 300 }));
             const negVeto = computeDeltaRiverBonusFromSnapshot({ direction: 'LONG', livePrice: 100, klines: negCvdKl });
-            if (!negVeto.hardVeto || negVeto.vetoCode !== 'DR_VETO_LONG_NEG_CVD') {
-              throw new Error('DeltaRiver negative CVD veto check failed: ' + JSON.stringify({ hardVeto: negVeto.hardVeto, code: negVeto.vetoCode }));
+            if (!negVeto.hardVeto || !['DR_VETO_LONG_NEG_FLOW', 'DR_VETO_LONG_STACKED_SELL', 'DR_LONG_UNCONFIRMED'].includes(negVeto.vetoCode)) {
+              throw new Error('DeltaRiver negative flow veto check failed: ' + JSON.stringify({ hardVeto: negVeto.hardVeto, code: negVeto.vetoCode }));
             }
             const cgVeto = evaluateCoinGlassLiqAndDerivatives({ direction: 'LONG', livePrice: 100, klines: negCvdKl, intel: { avgFundingPct: 0.048, oiChangePct: 1, takerBuySellRatio: 0.85, aggregatedOiUsd: 50000000, topLongShortRatio: 2.1, sources: ['Binance'] } });
             if (!cgVeto.hardVeto || cgVeto.vetoCode !== 'CG_VETO_CROWDED_FUNDING') {

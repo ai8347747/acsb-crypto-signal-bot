@@ -602,8 +602,8 @@ export function computeDeltaRiverBonusFromSnapshot({
     const askUsd = top20Asks.reduce((s, r) => s + toNum(r[0]) * toNum(r[1]), 0);
     const avgBid = top20Bids.reduce((s, r) => s + toNum(r[1]), 0) / Math.max(1, top20Bids.length);
     const avgAsk = top20Asks.reduce((s, r) => s + toNum(r[1]), 0) / Math.max(1, top20Asks.length);
-    hasBidWall = top20Bids.slice(0, 6).some((r) => toNum(r[1]) >= avgBid * 2.4);
-    hasAskWall = top20Asks.slice(0, 6).some((r) => toNum(r[1]) >= avgAsk * 2.4);
+    hasBidWall = top20Bids.slice(0, 6).some((r) => toNum(r[1]) >= avgBid * 3.2);
+    hasAskWall = top20Asks.slice(0, 6).some((r) => toNum(r[1]) >= avgAsk * 3.2);
     domImbalancePct = bidUsd + askUsd > 0 ? ((bidUsd - askUsd) / (bidUsd + askUsd)) * 100 : 0;
 
     // Institutional queue detection (when OKX real order count r[2] is available)
@@ -628,17 +628,24 @@ export function computeDeltaRiverBonusFromSnapshot({
   const recentCvd = recentWindow20.reduce((s, r) => s + r.barDelta, 0);
   const fallingCvd = cvdSlope < 0 || clusterDelta < 0;
   const risingCvd = cvdSlope > 0 || clusterDelta > 0;
-  // Broader opposing pressure check so a single positive micro-tick cannot mask negative cumulative CVD/DOM
-  const opposingBearPressure = fallingCvd || recentCvd < 0 || runningCvd < 0 || domImbalancePct < -1.0;
-  const opposingBullPressure = risingCvd || recentCvd > 0 || runningCvd > 0 || domImbalancePct > 1.0;
-  const wallBearConfirm = fallingCvd || (recentCvd < 0 && runningCvd < 0) || domImbalancePct < -3.0;
-  const wallBullConfirm = risingCvd || (recentCvd > 0 && runningCvd > 0) || domImbalancePct > 3.0;
+  // Meaningful opposing pressure — ignore tiny ±1%–3% order-book flickers!
+  const hasLiveTape = Array.isArray(trades) && trades.length >= 20;
+  const opposingBearPressure =
+    (fallingCvd && (hasLiveTape ? tapeSkewPct < -6 : recentCvd < 0)) ||
+    domImbalancePct < -10.0;
+  const opposingBullPressure =
+    (risingCvd && (hasLiveTape ? tapeSkewPct > 6 : recentCvd > 0)) ||
+    domImbalancePct > 10.0;
+  const wallBearConfirm = (cvdSlope < 0 && clusterDelta < 0) || domImbalancePct < -12.0;
+  const wallBullConfirm = (cvdSlope > 0 && clusterDelta > 0) || domImbalancePct > 12.0;
 
   let stackedBuyImbalance = false;
   let stackedSellImbalance = false;
   const recentBarsForStack = bars.slice(-3);
-  if (Array.isArray(trades) && trades.length >= 15) {
-    const recentPrices = trades.slice(-100);
+  if (Array.isArray(trades) && trades.length >= 25) {
+    const recentPrices = trades.slice(-120);
+    const totalTapeQty = recentPrices.reduce((s, t) => s + toNum(t.qty), 0);
+    const minBucketQty = totalTapeQty * 0.03; // Filter out stray 1-trade noise buckets
     const minTp = Math.min(...recentPrices.map((t) => toNum(t.price)));
     const maxTp = Math.max(...recentPrices.map((t) => toNum(t.price)));
     const bCount = 8;
@@ -654,13 +661,13 @@ export function computeDeltaRiverBonusFromSnapshot({
     for (let i = 0; i < bCount; i++) {
       const prevSell = i > 0 ? tBuckets[i - 1].sell : 0;
       const nextBuy = i < bCount - 1 ? tBuckets[i + 1].buy : 0;
-      if (prevSell > 0 && tBuckets[i].buy >= prevSell * 2.5) {
+      if (tBuckets[i].buy >= minBucketQty && prevSell > 0 && tBuckets[i].buy >= prevSell * 3.0) {
         conBuy += 1;
         if (conBuy >= 2) stackedBuyImbalance = true;
       } else {
         conBuy = 0;
       }
-      if (nextBuy > 0 && tBuckets[i].sell >= nextBuy * 2.5) {
+      if (tBuckets[i].sell >= minBucketQty && nextBuy > 0 && tBuckets[i].sell >= nextBuy * 3.0) {
         conSell += 1;
         if (conSell >= 2) stackedSellImbalance = true;
       } else {
@@ -668,8 +675,8 @@ export function computeDeltaRiverBonusFromSnapshot({
       }
     }
   } else if (recentBarsForStack.length >= 2) {
-    const buyDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume >= 0.72).length;
-    const sellDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume <= 0.28).length;
+    const buyDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume >= 0.75).length;
+    const sellDominantBars = recentBarsForStack.filter((b) => b.volume > 0 && b.takerBuyBaseVol / b.volume <= 0.25).length;
     stackedBuyImbalance = buyDominantBars >= 2;
     stackedSellImbalance = sellDominantBars >= 2;
   }
@@ -682,34 +689,30 @@ export function computeDeltaRiverBonusFromSnapshot({
   let shortConfirmed = false;
   let longConfirmed = false;
 
-  const MAX_POC_DIST_PCT = 0.024;
+  // Matched to -25% SL / +12% TP policy at 5x leverage (+2.5% target / -5.0% SL spot move)
+  const MAX_POC_DIST_PCT = 0.042;
 
   if (isLong) {
+    const liveBuyerFlow = (hasLiveTape && tapeSkewPct >= 6) || clusterDelta > 0;
     const hasPosRecentCvd = (recentCvd > 0 || runningCvd > 0) && cvdSlope >= 0;
-    const hasFreshReclaimFlow = cvdSlope > 0 && clusterDelta > 0 && domImbalancePct >= -1.0;
-    const strongBidAbsorption = domImbalancePct >= 15 && clusterDelta > 0;
-    longConfirmed = !stackedSellImbalance && (
-      recentCvd >= 0
-        ? (hasPosRecentCvd || clusterDelta > 0 || domImbalancePct >= 8)
-        : (hasFreshReclaimFlow && runningCvd >= 0) || strongBidAbsorption
+    const hasFreshReclaimFlow = (cvdSlope > 0 || tapeSkewPct >= 6) && liveBuyerFlow && domImbalancePct >= -4.0;
+    const strongBidAbsorption = domImbalancePct >= 10 && (clusterDelta > 0 || tapeSkewPct >= 0);
+    longConfirmed = !(stackedSellImbalance && opposingBearPressure) && (
+      hasPosRecentCvd || hasFreshReclaimFlow || strongBidAbsorption || (nearPoc && domImbalancePct >= 4)
     );
 
     if (stackedSellImbalance && opposingBearPressure) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_STACKED_SELL';
-      vetoReason = 'Blocked LONG: Stacked sell imbalance with opposing CVD/DOM pressure';
+      vetoReason = 'Blocked LONG: Validated stacked sell imbalance with strong opposing flow';
     } else if (hasAskWall && wallBearConfirm) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_ASK_WALL';
-      vetoReason = 'Blocked LONG: Heavy Ask Wall directly above entry with opposing CVD/DOM pressure';
-    } else if (recentCvd < 0 && clusterDelta < 0 && cvdSlope <= 0) {
+      vetoReason = 'Blocked LONG: Dominant Ask Wall directly above entry with active selling flow';
+    } else if (recentCvd < 0 && clusterDelta < 0 && cvdSlope <= 0 && tapeSkewPct < -6) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_NEG_FLOW';
-      vetoReason = `Blocked LONG: Both 20-bar CVD (${recentCvd.toFixed(0)}) and recent Delta (${clusterDelta.toFixed(0)}) are negative`;
-    } else if (recentCvd < 0 && cvdSlope <= 0 && domImbalancePct < 15) {
-      hardVeto = true;
-      vetoCode = 'DR_VETO_LONG_NEG_CVD';
-      vetoReason = `Blocked LONG: Negative 20-bar CVD (${recentCvd.toFixed(0)}) without strong bid absorption (DOM ${domImbalancePct.toFixed(1)}%)`;
+      vetoReason = `Blocked LONG: Both CVD (${recentCvd.toFixed(0)}) and live tape (${tapeSkewPct.toFixed(1)}%) are strongly negative`;
     } else if (buyingClimaxTrap) {
       hardVeto = true;
       vetoCode = 'DR_VETO_LONG_BUY_CLIMAX';
@@ -721,27 +724,29 @@ export function computeDeltaRiverBonusFromSnapshot({
     } else if (!longConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_LONG_UNCONFIRMED';
-      vetoReason = `Blocked LONG: Insufficient bullish order flow (CVD=${runningCvd.toFixed(0)}, Recent=${recentCvd.toFixed(0)}, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
+      vetoReason = `Blocked LONG: Insufficient bullish order flow (CVD=${runningCvd.toFixed(0)}, Tape=${tapeSkewPct.toFixed(1)}%, Delta=${clusterDelta.toFixed(0)}, DOM=${domImbalancePct.toFixed(1)}%)`;
     }
   } else {
     const pocHvnSupplyRejection =
       (nearPoc && price <= pocPrice * 1.008) || nearHvnResist || nearSupplyZone;
-    const cvdNeg = recentCvd < 0 || (clusterDelta < 0 && cvdSlope < 0);
+    const liveSellerFlow = (hasLiveTape && tapeSkewPct <= -6) || clusterDelta < 0;
+    const cvdNeg = recentCvd < 0 || (clusterDelta < 0 && cvdSlope <= 0) || (hasLiveTape && tapeSkewPct <= -6);
     const bearishOrderFlowOrDom =
       domImbalancePct <= -3 ||
-      (pocHvnSupplyRejection && domImbalancePct <= 2) ||
+      (hasLiveTape && tapeSkewPct <= -6) ||
+      (pocHvnSupplyRejection && domImbalancePct <= 5) ||
       (cvdSlope < 0 && clusterDelta < 0) ||
-      (runningCvd < 0 && clusterDelta < 0 && domImbalancePct <= 1.5);
-    shortConfirmed = !stackedBuyImbalance && cvdNeg && bearishOrderFlowOrDom;
+      (runningCvd < 0 && liveSellerFlow && domImbalancePct <= 5);
+    shortConfirmed = !(stackedBuyImbalance && opposingBullPressure) && cvdNeg && bearishOrderFlowOrDom;
 
     if (stackedBuyImbalance && opposingBullPressure) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_STACKED_BUY';
-      vetoReason = 'Blocked SHORT: Stacked buy imbalance with opposing CVD/DOM pressure (squeeze risk)';
+      vetoReason = 'Blocked SHORT: Validated stacked buy imbalance with strong opposing flow (squeeze risk)';
     } else if (hasBidWall && nearDemandZone && wallBullConfirm) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_ABSORPTION';
-      vetoReason = 'Blocked SHORT: Buyer absorption (Bid Wall) at Demand zone with opposing flow';
+      vetoReason = 'Blocked SHORT: Dominant Bid Wall absorption at Demand zone with active buying flow';
     } else if (sellingClimaxTrap) {
       hardVeto = true;
       vetoCode = 'DR_VETO_SHORT_SELL_CLIMAX';
@@ -753,7 +758,7 @@ export function computeDeltaRiverBonusFromSnapshot({
     } else if (!shortConfirmed) {
       hardVeto = true;
       vetoCode = 'DR_SHORT_UNCONFIRMED';
-      vetoReason = `Blocked SHORT: Needs recent CVD<0 (${cvdNeg ? 'OK' : 'NO'}) & Bearish flow/DOM/Supply (${bearishOrderFlowOrDom ? 'OK' : 'NO'})`;
+      vetoReason = `Blocked SHORT: Needs negative flow/tape (${cvdNeg ? 'OK' : 'NO'}) & bearish DOM/Supply (${bearishOrderFlowOrDom ? 'OK' : 'NO'})`;
     }
   }
 
@@ -833,7 +838,8 @@ export function computeDeltaRiverBonusFromSnapshot({
       if (!isSellIceberg && !isBuyIceberg) continue;
       const execUsd = Math.max(row.buyUsd, row.sellUsd);
       const ratio = visUsd > 0 ? execUsd / visUsd : 0;
-      if (row.fills >= 5 && execUsd >= Math.max(avgTrUsd * 5, 3500) && ratio >= 1.35) {
+      // Require institutional absorption scale so 5 tiny fills never trigger a false iceberg veto
+      if (row.fills >= 8 && execUsd >= Math.max(avgTrUsd * 8, 8000) && ratio >= 1.85) {
         const nearEntry = Math.abs(row.price - price) / price <= 0.0085;
         if (isBuyIceberg) {
           buyIcebergCount += 1;
@@ -910,11 +916,11 @@ export function computeDeltaRiverBonusFromSnapshot({
       isLong &&
       sellIcebergCount >= 1 &&
       buyIcebergCount === 0 &&
-      (domImbalancePct < 0 || runningCvd < 0 || whaleSellUsd > whaleBuyUsd * 1.25)
+      (sellIcebergCount >= 2 || (domImbalancePct < -6 && tapeSkewPct < -5) || whaleSellUsd > whaleBuyUsd * 1.5)
     ) {
       hardVeto = true;
       vetoCode = 'BM_VETO_LONG_SELL_ICEBERG';
-      vetoReason = `Bookmap blocked LONG: ${sellIcebergCount} active Sell Iceberg(s) with 0 Buy Icebergs & opposing pressure`;
+      vetoReason = `Bookmap blocked LONG: ${sellIcebergCount} institutional Sell Iceberg(s) with opposing pressure`;
     } else if (
       !isLong &&
       majorBidWallNear &&
@@ -928,11 +934,11 @@ export function computeDeltaRiverBonusFromSnapshot({
       !isLong &&
       buyIcebergCount >= 1 &&
       sellIcebergCount === 0 &&
-      (domImbalancePct > 0 || runningCvd > 0 || whaleBuyUsd > whaleSellUsd * 1.25)
+      (buyIcebergCount >= 2 || (domImbalancePct > 6 && tapeSkewPct > 5) || whaleBuyUsd > whaleSellUsd * 1.5)
     ) {
       hardVeto = true;
       vetoCode = 'BM_VETO_SHORT_BUY_ICEBERG';
-      vetoReason = `Bookmap blocked SHORT: ${buyIcebergCount} active Buy Iceberg(s) with 0 Sell Icebergs & opposing pressure`;
+      vetoReason = `Bookmap blocked SHORT: ${buyIcebergCount} institutional Buy Iceberg(s) with opposing pressure`;
     }
   }
 
@@ -971,8 +977,8 @@ export function computeDeltaRiverBonusFromSnapshot({
   let drCoreBonus = 0;
   const matchedTags = [];
   const drBlockedByConflict = isLong
-    ? stackedSellImbalance || (hasAskWall && domImbalancePct < 0)
-    : stackedBuyImbalance || (hasBidWall && domImbalancePct > 0);
+    ? (stackedSellImbalance && opposingBearPressure) || (hasAskWall && domImbalancePct < -12)
+    : (stackedBuyImbalance && opposingBullPressure) || (hasBidWall && domImbalancePct > 12);
 
   if (!drBlockedByConflict) {
     if (isLong) {
@@ -1451,8 +1457,10 @@ export function evaluateCoinGlassLiqAndDerivatives({
     { dist: 0.038, weight: 0.34 },
     { dist: 0.095, weight: 0.22 }
   ];
+  // Cap structural L/S share to [0.42, 0.58] so crypto's persistent 1.5-2.3 long bias
+  // does NOT permanently skew every single coin's SL zone 3x-5x against LONG setups!
   const ls = intel?.topLongShortRatio > 0 ? intel.topLongShortRatio : 1.05;
-  const longShare = Math.min(0.75, Math.max(0.25, ls / (1 + ls)));
+  const longShare = Math.min(0.58, Math.max(0.42, ls / (1 + ls)));
   const shortShare = 1 - longShare;
   const effectiveOi = Math.max(
     toNum(intel?.aggregatedOiUsd, 0),
@@ -1525,8 +1533,9 @@ export function evaluateCoinGlassLiqAndDerivatives({
   const recentLongLiqUsd = toNum(intel?.recentLongLiqUsd, 0);
   const recentShortLiqUsd = toNum(intel?.recentShortLiqUsd, 0);
 
+  // Calibrated to crypto futures baseline where 1.6-2.3 L/S is normal on liquid majors
   const longShortCrowdingBias =
-    topLs !== null && topLs >= 2.1 ? 'CROWDED_LONG' : topLs !== null && topLs <= 0.48 ? 'CROWDED_SHORT' : 'NEUTRAL';
+    topLs !== null && topLs >= 2.6 ? 'CROWDED_LONG' : topLs !== null && topLs <= 0.38 ? 'CROWDED_SHORT' : 'NEUTRAL';
 
   if (avgFund !== null) {
     if (isLong && avgFund >= 0.035) {
@@ -1571,15 +1580,27 @@ export function evaluateCoinGlassLiqAndDerivatives({
     }
   }
 
-  // Independent Local SL-Zone Skew Guard (0.35%..2.20%): catches OKB-style 3.3x flush traps even when 96-bar magnetBias is BALANCED
-  if (!hardVeto && isLong && longSlZoneUsd >= 150_000 && longSlZoneUsd >= Math.max(shortSlZoneUsd, 1) * 2.0) {
+  // Local SL-Zone Skew Guard — requires extreme 2.8x structural skew PLUS weak taker/funding confirmation
+  if (
+    !hardVeto &&
+    isLong &&
+    longSlZoneUsd >= 250_000 &&
+    longSlZoneUsd >= Math.max(shortSlZoneUsd, 1) * 2.8 &&
+    ((takerRatio !== null && takerRatio < 0.92) || (avgFund !== null && avgFund >= 0.015))
+  ) {
     hardVeto = true;
     vetoCode = 'CG_VETO_LONG_SL_POOL_SKEW';
-    vetoReason = `CoinGlass blocked LONG: Local SL zone has ${(longSlZoneUsd / Math.max(shortSlZoneUsd, 1)).toFixed(1)}× more long liqs ($${Math.round(longSlZoneUsd).toLocaleString()} vs $${Math.round(shortSlZoneUsd).toLocaleString()})`;
-  } else if (!hardVeto && !isLong && shortSlZoneUsd >= 150_000 && shortSlZoneUsd >= Math.max(longSlZoneUsd, 1) * 2.0) {
+    vetoReason = `CoinGlass blocked LONG: Local SL zone has ${(longSlZoneUsd / Math.max(shortSlZoneUsd, 1)).toFixed(1)}× more long liqs with weak taker/high funding`;
+  } else if (
+    !hardVeto &&
+    !isLong &&
+    shortSlZoneUsd >= 250_000 &&
+    shortSlZoneUsd >= Math.max(longSlZoneUsd, 1) * 2.8 &&
+    ((takerRatio !== null && takerRatio > 1.08) || (avgFund !== null && avgFund <= -0.015))
+  ) {
     hardVeto = true;
     vetoCode = 'CG_VETO_SHORT_SL_POOL_SKEW';
-    vetoReason = `CoinGlass blocked SHORT: Local SL zone has ${(shortSlZoneUsd / Math.max(longSlZoneUsd, 1)).toFixed(1)}× more short liqs ($${Math.round(shortSlZoneUsd).toLocaleString()} vs $${Math.round(longSlZoneUsd).toLocaleString()})`;
+    vetoReason = `CoinGlass blocked SHORT: Local SL zone has ${(shortSlZoneUsd / Math.max(longSlZoneUsd, 1)).toFixed(1)}× more short liqs with strong taker/negative funding`;
   }
 
   // Real Gate.io liquidation cascade guard
@@ -1593,12 +1614,12 @@ export function evaluateCoinGlassLiqAndDerivatives({
     vetoReason = `CoinGlass blocked SHORT: Active short liquidations ($${Math.round(recentShortLiqUsd).toLocaleString()}) outweigh longs`;
   }
 
-  // Weak-taker & OI-outflow guard (catches CAKEUSDT taker=0.008 / SOLUSDT oi=-0.28% traps)
-  if (!hardVeto && isLong && takerRatio !== null && takerRatio > 0 && takerRatio < 0.75) {
+  // Extreme taker imbalance guard (ignores minor 15m noise prints)
+  if (!hardVeto && isLong && takerRatio !== null && takerRatio > 0 && takerRatio < 0.65) {
     hardVeto = true;
     vetoCode = 'CG_VETO_LONG_WEAK_TAKER';
     vetoReason = `CoinGlass blocked LONG: Weak taker buy/sell ratio (${takerRatio})`;
-  } else if (!hardVeto && !isLong && takerRatio !== null && takerRatio > 1.35) {
+  } else if (!hardVeto && !isLong && takerRatio !== null && takerRatio > 1.50) {
     hardVeto = true;
     vetoCode = 'CG_VETO_SHORT_STRONG_TAKER';
     vetoReason = `CoinGlass blocked SHORT: Strong buyer taker ratio (${takerRatio})`;
@@ -1747,11 +1768,11 @@ export async function evaluateTriadFinalistSafe({
       ? (drAndBm.bookmap?.sellIcebergCount || 0) === 0
       : (drAndBm.bookmap?.buyIcebergCount || 0) === 0);
   const localSlBalanced = isLong
-    ? cg.longSlZoneUsd < Math.max(cg.shortSlZoneUsd, 1) * 1.6
-    : cg.shortSlZoneUsd < Math.max(cg.longSlZoneUsd, 1) * 1.6;
+    ? cg.longSlZoneUsd < Math.max(cg.shortSlZoneUsd, 1) * 2.2
+    : cg.shortSlZoneUsd < Math.max(cg.longSlZoneUsd, 1) * 2.2;
   const cgConfirmed =
     (cg.bonusPoints || 0) >= 2 &&
-    (isLong ? cg.magnetBias !== 'LONG_FLUSH_MAGNET' : cg.magnetBias !== 'SHORT_SQUEEZE_MAGNET') &&
+    (isLong ? cg.magnetBias !== 'LONG_FLUSH_MAGNET' || cg.bonusPoints >= 3 : cg.magnetBias !== 'SHORT_SQUEEZE_MAGNET' || cg.bonusPoints >= 3) &&
     localSlBalanced;
   const confirmedPillars = (drConfirmed ? 1 : 0) + (bmConfirmed ? 1 : 0) + (cgConfirmed ? 1 : 0);
 

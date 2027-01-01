@@ -87,13 +87,13 @@ const STOP_LOSS_NET_ROI_PCT = 25.0;
 const TP1_NET_ROI_PCT = 12.0;
 const BE_TRIGGER_NET_ROI_PCT = 7.0;
 const BE_LOCK_NET_ROI_PCT = 0.5;
-const MAX_SAME_DIR_PER_HOUR = 2;
-const MAX_ACTIVE_AT_RISK_PER_DIR = 3;
+const MAX_SAME_DIR_PER_HOUR = 4;
+const MAX_ACTIVE_AT_RISK_PER_DIR = 6;
 const ROUND_TRIP_FEE_RATE = 0.001; // 0.10% notional round-trip trading fees
 const DEFAULT_MARGIN_USD = 50.0;
 
 // Classic Scanner Quality Thresholds (positive 0-100 scale for BOTH LONG and SHORT)
-// Quant-tuned F3/F8 Dip/Rally Snapback for 5x leverage (+5.5% Net TP / +3.2%->+0.2% BE / -8.0% Net SL)
+// Expert-tuned Dip/Rally Snapback for 5x leverage (+12.0% Net TP / +7.0%->+0.5% BE / -25.0% Net SL)
 const SHADOW_MODE = false;
 const SIGNAL_MODE = 'LIVE';
 const STRICT_SCORE_THRESHOLD = 80;
@@ -101,19 +101,19 @@ const MIN_SCORE_LONG = 80;
 const MIN_SCORE_SHORT = 80;
 const MIN_ADX_TREND = 14;
 const MAX_ADX_TREND = 42;
-const MAX_LONG_EMA21_DIST_ATR = 2.0;
-const MAX_SHORT_EMA21_DIST_ATR = 2.0;
-const MIN_VOLUME_RATIO = 0.90;
-const MAX_VOLUME_RATIO = 2.65;
+const MAX_LONG_EMA21_DIST_ATR = 2.2;
+const MAX_SHORT_EMA21_DIST_ATR = 2.2;
+const MIN_VOLUME_RATIO = 0.65;
+const MAX_VOLUME_RATIO = 3.80;
 const MIN_ATR14_PCT_FOR_5X = 0.25;
-const MAX_ATR14_PCT_FOR_5X = 1.30; // Empirical sweet spot for 5x leverage (+5.5% Net TP / -8.0% Net SL)
-const MAX_PULLBACK_BODY_PCT = 1.60;
-const MAX_RSI_PULLBACK_LONG = 43.0;
-const MIN_RSI_PULLBACK_SHORT = 57.0;
-const MIN_RSI_LONG = 32;
-const MAX_RSI_LONG = 66;
-const MIN_RSI_SHORT = 34;
-const MAX_RSI_SHORT = 68;
+const MAX_ATR14_PCT_FOR_5X = 1.85; // Matched to -25% Net SL (-5.0% spot buffer) at 5x leverage
+const MAX_PULLBACK_BODY_PCT = 1.90;
+const MAX_RSI_PULLBACK_LONG = 47.0;
+const MIN_RSI_PULLBACK_SHORT = 53.0;
+const MIN_RSI_LONG = 30;
+const MAX_RSI_LONG = 68;
+const MIN_RSI_SHORT = 32;
+const MAX_RSI_SHORT = 70;
 const MIN_24H_QUOTE_VOL_USDT = Math.max(1_000_000, Number(process.env.MIN_24H_QUOTE_VOL_USDT || 5_000_000));
 const MIN_SPOT_24H_QUOTE_VOL_USDT = Math.max(500_000, Number(process.env.MIN_SPOT_24H_QUOTE_VOL_USDT || 1_000_000));
 // Standalone funding/L-S crowd veto (#31) delegated to CoinGlass inside evaluateTriadFinalistSafe()
@@ -2210,7 +2210,7 @@ function evaluateDirectionCandidate(symbol, tf15m, tf1h, tf4h, k15m, k1h, k4h, l
     vpValPrice,
     confluenceConditionsMet,
     isVerifiedInstitutional,
-    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || `${sequenceUsed} +5.5% Net Core`,
+    reasonBreakdown: combinedReasons.slice(0, 3).join(' | ') || `${sequenceUsed} +12.0% Net Core`,
     timeframe: ENTRY_TIMEFRAME
   };
 }
@@ -2238,14 +2238,13 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
     (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH');
   if (!htfAligned) return 'Htf';
 
-  // 2. STRICT 15m Dip/Rally Snapback Reclaim (RSI curl <=43 LONG / >=57 SHORT + close > prevHigh / < prevLow + body <= 1.60%)
-  // Disabled base=72 continuationPromoOk shortcut after Dec 29-31 forensics (real base>=80: 77.8% WR vs promo: 25.0% WR).
+  // 2. 15m Dip/Rally Snapback Reclaim (RSI curl <=47 LONG / >=53 SHORT + close > prevHigh / < prevLow + body <= 1.90%)
   if (!analysis.pullbackSnapbackOk) return 'Rsi';
 
-  // 3. 4-Bar Completed Taker Delta / CVD Flow alignment
-  if (!analysis.cvd4Aligned) return 'Ribbon';
+  // Note: 4-bar candle cvd4 is kept as a +4 score bonus only (not a hard veto),
+  // because live aggTrades DeltaRiver + Bookmap + CoinGlass verify real order flow.
 
-  // 4. Completed BTC Dump/Pump Guard + Macro BTC Bias vs Counter-Trend 15m Guard (blocks OKB -72 bias trap without choking aligned runners)
+  // 3. Completed BTC Dump/Pump Guard + Macro BTC Bias vs Counter-Trend 15m Guard
   if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcGuard.vetoLong) {
     return 'BtcGuard';
   }
@@ -2253,43 +2252,43 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
     return 'BtcGuard';
   }
   const btcBiasVal = Number(btcGuard?.btcTrendBias || 0);
-  if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcBiasVal <= -50 && (analysis.st15m !== 1 || !analysis.ribbonAligned15m)) {
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'LONG' && btcBiasVal <= -60 && (analysis.st15m !== 1 || !analysis.ribbonAligned15m)) {
     return 'BtcGuard';
   }
-  if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcBiasVal >= 50 && (analysis.st15m !== -1 || !analysis.ribbonAligned15m)) {
+  if (symbol !== 'BTCUSDT' && analysis.direction === 'SHORT' && btcBiasVal >= 60 && (analysis.st15m !== -1 || !analysis.ribbonAligned15m)) {
     return 'BtcGuard';
   }
 
-  // 5. Volume & ATR% Band (5x Leverage sweet spot)
-  const minVol = allowTriadPromotion && analysis.pullbackSnapbackOk ? 0.75 : MIN_VOLUME_RATIO;
+  // 4. Volume & ATR% Band (matched to -25% SL / +12% TP at 5x leverage)
+  const minVol = allowTriadPromotion && analysis.pullbackSnapbackOk ? 0.55 : MIN_VOLUME_RATIO;
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
   const maxAtrAllowed =
-    allowTriadPromotion && analysis.pullbackSnapbackOk && analysis.score >= 88
-      ? 1.45
+    allowTriadPromotion && analysis.pullbackSnapbackOk && analysis.score >= 86
+      ? 2.10
       : MAX_ATR14_PCT_FOR_5X;
   if (!Number.isFinite(analysis.atr15mPct) || analysis.atr15mPct < MIN_ATR14_PCT_FOR_5X || analysis.atr15mPct > maxAtrAllowed) {
     return 'Atr';
   }
 
-  // 5B. Minimum ADX Trend, Directional Control & Momentum Floors (blocks dead chop & counter-trend DI fights like OKB -DI 24.2 > +DI 19.7)
+  // 5. Minimum ADX Trend & Directional Control (filters dead chop without lagging MACD hard vetoes)
   const adxVal = Number(analysis.adx15m);
-  const adxHealthyForEntry = Number.isFinite(adxVal) && (adxVal >= 18 || (adxVal >= 15 && analysis.adxRising15m));
+  const adxHealthyForEntry = Number.isFinite(adxVal) && (adxVal >= 16 || (adxVal >= 14 && analysis.adxRising15m));
   if (!adxHealthyForEntry) return 'Adx';
   if (analysis.adxExhausted) return 'Exh';
   const plusDi = Number(analysis.plusDi15m || 0);
   const minusDi = Number(analysis.minusDi15m || 0);
-  if (analysis.direction === 'LONG' && minusDi > plusDi * 1.18 && analysis.st15m !== 1 && !analysis.ribbonAligned15m) {
+  if (analysis.direction === 'LONG' && minusDi > plusDi * 1.25 && analysis.st15m !== 1 && !analysis.ribbonAligned15m) {
     return 'Adx';
   }
-  if (analysis.direction === 'SHORT' && plusDi > minusDi * 1.18 && analysis.st15m !== -1 && !analysis.ribbonAligned15m) {
+  if (analysis.direction === 'SHORT' && plusDi > minusDi * 1.25 && analysis.st15m !== -1 && !analysis.ribbonAligned15m) {
     return 'Adx';
   }
-  if (!analysis.macdAligned && adxVal < 22) return 'Macd';
+  // Note: MACD histogram is kept as a +5 score bonus only (lagging derivative removed as hard veto).
 
   const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
-  if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
+  if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional && analysis.score < 84)) {
     return 'Confluence';
   }
 
@@ -3848,10 +3847,10 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           if (freshMap[symbol] > 0) freshPrice = freshMap[symbol];
           if (freshMap['BTCUSDT'] > 0 && btcLastClosedClose > 0) {
             const freshBtcMovePct = ((freshMap['BTCUSDT'] - btcLastClosedClose) / btcLastClosedClose) * 100;
-            if (analysis.direction === 'LONG' && freshBtcMovePct <= -0.35) {
+            if (analysis.direction === 'LONG' && freshBtcMovePct <= -0.55) {
               freshBtcVeto = true;
               console.log(`[BTC Live Guard] Skipped ${symbol} LONG: BTC dumping ${freshBtcMovePct.toFixed(2)}% on live forming bar`);
-            } else if (analysis.direction === 'SHORT' && freshBtcMovePct >= 0.35) {
+            } else if (analysis.direction === 'SHORT' && freshBtcMovePct >= 0.55) {
               freshBtcVeto = true;
               console.log(`[BTC Live Guard] Skipped ${symbol} SHORT: BTC pumping +${freshBtcMovePct.toFixed(2)}% on live forming bar`);
             }
@@ -3859,7 +3858,7 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
           if (!freshBtcVeto && symbol !== 'BTCUSDT' && freshPrice > 0) {
             const lastClosed15mClose = k15m.at(-1)?.close || freshPrice;
             const driftPct = lastClosed15mClose > 0 ? Math.abs(freshPrice - lastClosed15mClose) / lastClosed15mClose : 0;
-            if (driftPct > 0.0055) {
+            if (driftPct > 0.0080) {
               rejectCounts.Slippage++;
               console.log(`[Slippage Guard] Skipped ${symbol} ${analysis.direction}: live price drifted ${(driftPct * 100).toFixed(2)}% from 15m close`);
               continue;
@@ -3958,9 +3957,9 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
         newSig.baseScore = normalizeScorePct(analysis.score);
         newSig.score = Math.min(100, Math.round(newSig.baseScore + triadBonusPts));
 
-        // Mandatory TRIAD_V3 gate for ALL signals (no bypass for high base scores!):
-        // Must confirm >= 2 of 3 pillars (DeltaRiver / Bookmap / CoinGlass) and reach >=82% LONG / >=84% SHORT.
-        const minFinalScore = newSig.direction === 'SHORT' ? 84 : 82;
+        // Mandatory TRIAD_V3 gate for ALL signals:
+        // Must confirm >= 2 of 3 pillars (DeltaRiver / Bookmap / CoinGlass) and reach >=82% symmetric floor.
+        const minFinalScore = 82;
         const confirmedPillars = Number(deltaRiverBonus?.confirmedPillars || 0);
         if (confirmedPillars < 2 || newSig.score < minFinalScore) {
           rejectCounts.DrVeto++;

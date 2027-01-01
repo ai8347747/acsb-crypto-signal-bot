@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
-import { getFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
+import { initializeApp, getApps, getApp, cert, type App } from 'firebase-admin/app';
+import { getFirestore, initializeFirestore, Firestore, FieldValue } from 'firebase-admin/firestore';
 import type {
   MasterConfluenceResult,
   DashboardIndicatorCardSchema
@@ -14,6 +14,22 @@ import { buildNewSignalTelegramMessage } from '../telegramDeepLinks.js';
 
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_BACKUP_PATH = path.resolve(process.cwd(), 'data', 'confluence-state.json');
+
+let adminFirestoreInstance: Firestore | null = null;
+
+/**
+ * Use REST transport (preferRest: true) so server-side Firestore works cleanly
+ * through HTTP proxies without failing on gRPC HTTP/2 tunnel 502 errors.
+ */
+export function getOrCreateAdminFirestore(app: App): Firestore {
+  if (adminFirestoreInstance) return adminFirestoreInstance;
+  try {
+    adminFirestoreInstance = initializeFirestore(app, { preferRest: true });
+  } catch {
+    adminFirestoreInstance = getFirestore(app);
+  }
+  return adminFirestoreInstance;
+}
 
 export interface TrackedTradeRecord {
   id: string;
@@ -314,8 +330,10 @@ export function getCalibrationMaps(state: PersistedConfluenceState): {
 }
 
 const FIRESTORE_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+const FIRESTORE_TRANSIENT_COOLDOWN_MS = 2 * 60 * 1000;
 let firestoreDisabledUntilMs = 0;
 let firestoreDisabledLogged = false;
+let firestoreTransientLogged = false;
 
 export function isFirestoreApiDisabledError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -324,9 +342,18 @@ export function isFirestoreApiDisabledError(err: unknown): boolean {
   return (
     e.code === 7 ||
     e.code === 'permission-denied' ||
-    /Cloud Firestore API has not been used|firestore\.googleapis\.com|SERVICE_DISABLED|PERMISSION_DENIED/i.test(
-      text
-    )
+    /Cloud Firestore API has not been used|SERVICE_DISABLED|PERMISSION_DENIED/i.test(text)
+  );
+}
+
+export function isFirestoreProxyOrNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown; details?: unknown };
+  const text = `${String(e.message || '')} ${String(e.details || '')}`;
+  return (
+    e.code === 14 ||
+    e.code === 'unavailable' ||
+    /502|503|504|ECONNRESET|ETIMEDOUT|ENOTFOUND|proxy|Failed to connect to firestore\.googleapis\.com/i.test(text)
   );
 }
 
@@ -342,6 +369,14 @@ export function reportFirestoreUnavailable(source: string, err: unknown): void {
       console.log(
         `[${source}] Cloud Firestore API is disabled for project ${FIREBASE_PROJECT_ID} — using local JSON persistence fallback (retrying in 10m). Enable it at https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=${FIREBASE_PROJECT_ID}`
       );
+    }
+    return;
+  }
+  if (isFirestoreProxyOrNetworkError(err)) {
+    firestoreDisabledUntilMs = Date.now() + FIRESTORE_TRANSIENT_COOLDOWN_MS;
+    if (!firestoreTransientLogged) {
+      firestoreTransientLogged = true;
+      console.log(`[${source}] Firestore temporarily unreachable via proxy — using local JSON fallback (retrying in 2m).`);
     }
     return;
   }
@@ -378,8 +413,8 @@ export class ConfluenceStateStore {
               credential: cert(parsed),
               projectId: parsed.project_id || FIREBASE_PROJECT_ID
             });
-      this.db = getFirestore(app);
-      console.log('[StateStore] Firebase Admin Firestore connected (project: acsb-crypto-bot)');
+      this.db = getOrCreateAdminFirestore(app);
+      console.log('[StateStore] Firebase Admin Firestore connected via REST (project: acsb-crypto-bot)');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.log(`[StateStore] Firebase Admin unavailable, using local JSON fallback: ${msg}`);
