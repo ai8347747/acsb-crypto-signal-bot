@@ -98,10 +98,12 @@ function getScannerSupabase(): SupabaseClient | null {
 
 const DEFAULT_TRADE_LEVERAGE = 5;
 const STRATEGY_CONFIG_VERSION = 3;
-const STOP_LOSS_NET_ROI_PCT = 8.0;
-const TP1_NET_ROI_PCT = 5.5;
-const BE_TRIGGER_NET_ROI_PCT = 3.2;
-const BE_LOCK_NET_ROI_PCT = 0.2;
+const STOP_LOSS_NET_ROI_PCT = 25.0;
+const TP1_NET_ROI_PCT = 12.0;
+const BE_TRIGGER_NET_ROI_PCT = 7.0;
+const BE_LOCK_NET_ROI_PCT = 0.5;
+const MAX_SAME_DIR_PER_HOUR = 2;
+const MAX_ACTIVE_AT_RISK_PER_DIR = 3;
 const FIREBASE_PROJECT_ID = 'acsb-crypto-bot';
 const STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'forward-test-state.json');
 const SIGNALS_STATE_FILE_PATH = path.resolve(process.cwd(), 'data', 'signals-state.json');
@@ -875,7 +877,7 @@ export class AcsbScannerService {
         targets: [
           {
             level: 1,
-            label: 'TP1 (+5.5% Net)',
+            label: `TP1 (+${TP1_NET_ROI_PCT.toFixed(1)}% Net)`,
             price: trade.tp1,
             priceFormatted: formatDynamicFixed(trade.tp1),
             expectedRoiPct: TP1_NET_ROI_PCT,
@@ -968,7 +970,7 @@ export class AcsbScannerService {
           targets: [
             {
               level: 1,
-              label: 'TP1 (+5.5% Net)',
+              label: `TP1 (+${TP1_NET_ROI_PCT.toFixed(1)}% Net)`,
               price: trade.tp1,
               priceFormatted: formatDynamicFixed(trade.tp1),
               expectedRoiPct: TP1_NET_ROI_PCT,
@@ -1483,7 +1485,7 @@ export class AcsbScannerService {
       `🌊 <b>Order Flow:</b> ${escapeHtml(tagsTxt)}`,
       pocTxt ? `📐 ${pocTxt}` : null,
       `📍 <b>Entry:</b> <code>$${formatPrice(trade.entryLow)} – $${formatPrice(trade.entryHigh)}</code>`,
-      `🎯 <b>TP (+5.5% Net):</b> <code>$${formatPrice(trade.tp1)}</code> | 🛡 <b>SL (-8% Net · +3.2% BE):</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
+      `🎯 <b>TP (+${TP1_NET_ROI_PCT.toFixed(1)}% Net):</b> <code>$${formatPrice(trade.tp1)}</code> | 🛡 <b>SL (-${STOP_LOSS_NET_ROI_PCT.toFixed(0)}% Net · +${BE_TRIGGER_NET_ROI_PCT.toFixed(1)}% BE):</b> <code>$${formatPrice(trade.stopLoss)}</code>`,
       SHADOW_MODE
         ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
         : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
@@ -1620,7 +1622,7 @@ export class AcsbScannerService {
       `• <b>Active Cooldowns:</b> ${activeCooldownCount} pairs`,
       `• <b>Error Count:</b> ${this.state.stats.errorCount}`,
       `• <b>Forward-Test Win Rate:</b> ${perf.winRatePct.toFixed(1)}% (${perf.wins}W/${perf.losses}L) · <b>PF:</b> ${perf.profitFactor.toFixed(2)}`,
-      `• <b>Risk Core:</b> 5x · +5.5% Net TP / +3.2%→+0.2% BE / -8.0% Net SL`
+      `• <b>Risk Core:</b> 5x · +${TP1_NET_ROI_PCT.toFixed(1)}% Net TP / +${BE_TRIGGER_NET_ROI_PCT.toFixed(1)}%→+${BE_LOCK_NET_ROI_PCT.toFixed(1)}% BE / -${STOP_LOSS_NET_ROI_PCT.toFixed(1)}% Net SL`
     ].join('\n');
 
     await this.sendTelegram(html, { adminOnly: false, silent: true, waitForCooldown: false });
@@ -2262,6 +2264,18 @@ export class AcsbScannerService {
         if (!setup.direction) continue;
 
         const now = Date.now();
+        // Correlated Same-Direction Burst Cap (max 2 opened/60m, max 3 concurrent pre-BE)
+        const dirAtRiskOpen = this.state.activeTrades.filter(
+          (t) => t.direction === setup.direction && !t.beArmed && !t.tp1Hit
+        ).length;
+        const dirRecentHour = [...this.state.activeTrades, ...this.state.closedTrades].filter(
+          (t) => t.direction === setup.direction && Number(t.openedAt || 0) >= now - 60 * 60_000
+        ).length;
+        if (dirAtRiskOpen >= MAX_ACTIVE_AT_RISK_PER_DIR || dirRecentHour >= MAX_SAME_DIR_PER_HOUR) {
+          rejectedMaxActiveCap += 1;
+          console.log(`[Burst Cap] ${setup.symbol} ${setup.direction} blocked (atRisk=${dirAtRiskOpen}, last60m=${dirRecentHour})`);
+          continue;
+        }
         const dirCooldownKey = buildDirCooldownKey(setup.symbol, setup.timeframe, setup.direction);
         const dirCooldownExpires = this.state.cooldowns[dirCooldownKey] || 0;
         const activeDirMem = activeDirectionBySymbol.get(setup.symbol.toUpperCase());

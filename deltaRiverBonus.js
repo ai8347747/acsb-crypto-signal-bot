@@ -1593,6 +1593,33 @@ export function evaluateCoinGlassLiqAndDerivatives({
     vetoReason = `CoinGlass blocked SHORT: Active short liquidations ($${Math.round(recentShortLiqUsd).toLocaleString()}) outweigh longs`;
   }
 
+  // Weak-taker & OI-outflow guard (catches CAKEUSDT taker=0.008 / SOLUSDT oi=-0.28% traps)
+  if (!hardVeto && isLong && takerRatio !== null && takerRatio > 0 && takerRatio < 0.75) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_LONG_WEAK_TAKER';
+    vetoReason = `CoinGlass blocked LONG: Weak taker buy/sell ratio (${takerRatio})`;
+  } else if (!hardVeto && !isLong && takerRatio !== null && takerRatio > 1.35) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_SHORT_STRONG_TAKER';
+    vetoReason = `CoinGlass blocked SHORT: Strong buyer taker ratio (${takerRatio})`;
+  }
+  if (!hardVeto && isLong && oiChg !== null && oiChg < -0.25 && (takerRatio === null || takerRatio < 1.0)) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_LONG_OI_OUTFLOW';
+    vetoReason = `CoinGlass blocked LONG: Declining OI (${oiChg}%) without buyer taker dominance`;
+  } else if (!hardVeto && !isLong && oiChg !== null && oiChg < -0.25 && (takerRatio === null || takerRatio > 1.0)) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_SHORT_OI_OUTFLOW';
+    vetoReason = `CoinGlass blocked SHORT: Declining OI (${oiChg}%) without seller taker dominance`;
+  }
+
+  // Reject non-crypto/commodity tickers returning zero real futures derivatives telemetry
+  if (!hardVeto && intel && oiChg === null && takerRatio === null && toNum(intel.aggregatedOiUsd, 0) <= 0) {
+    hardVeto = true;
+    vetoCode = 'CG_VETO_NO_DERIVATIVES_DATA';
+    vetoReason = `CoinGlass blocked ${isLong ? 'LONG' : 'SHORT'}: Missing futures OI/taker telemetry`;
+  }
+
   // CoinGlass Pillar Score (0..5 pts)
   let bonusPoints = 0;
   const tags = [];

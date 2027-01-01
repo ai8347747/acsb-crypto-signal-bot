@@ -83,10 +83,12 @@ const SINGLE_RUN = process.argv.includes('--single-run');
 const ENTRY_TIMEFRAME = (process.env.SCAN_TIMEFRAME || '15m').trim();
 const MAX_NEW_SIGNAL_LEVERAGE = 5;
 const DEFAULT_LEVERAGE = Math.max(1, Math.min(MAX_NEW_SIGNAL_LEVERAGE, Number(process.env.DEFAULT_LEVERAGE || 5)));
-const STOP_LOSS_NET_ROI_PCT = 8.0;
-const TP1_NET_ROI_PCT = 5.5;
-const BE_TRIGGER_NET_ROI_PCT = 3.2;
-const BE_LOCK_NET_ROI_PCT = 0.2;
+const STOP_LOSS_NET_ROI_PCT = 25.0;
+const TP1_NET_ROI_PCT = 12.0;
+const BE_TRIGGER_NET_ROI_PCT = 7.0;
+const BE_LOCK_NET_ROI_PCT = 0.5;
+const MAX_SAME_DIR_PER_HOUR = 2;
+const MAX_ACTIVE_AT_RISK_PER_DIR = 3;
 const ROUND_TRIP_FEE_RATE = 0.001; // 0.10% notional round-trip trading fees
 const DEFAULT_MARGIN_USD = 50.0;
 
@@ -162,12 +164,14 @@ const EXCLUDED_STABLECOINS = new Set([
 ]);
 const BINANCE_CRYPTO_B_WHITELIST = new Set(['BNB', 'DGB', 'TRB', 'CKB', 'SHIB', 'ARB', 'BB', 'YB']);
 const EXCLUDED_STOCK_BASES = new Set([
-  'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'SPY', 'QQQ', 'IWM', 'UVXY', 'TMF',
+  'SOXL', 'SOXS', 'TQQQ', 'SQQQ', 'SPY', 'QQQ', 'IWM', 'UVXY', 'TMF', 'SPXL', 'SPXS',
   'AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMZN', 'GOOG', 'GOOGL', 'META', 'NFLX',
   'AMD', 'INTC', 'AVGO', 'MU', 'QCOM', 'ARM', 'TSM', 'ASML', 'SMCI', 'MRVL',
   'MSTR', 'COIN', 'PLTR', 'HOOD', 'ORCL', 'IBM', 'BABA', 'CRWD', 'DELL', 'PYPL',
   'GME', 'AMC', 'DJT', 'RDDT', 'JPM', 'BRKB', 'LLY', 'COST', 'AMGN', 'KBLAMINATES',
-  'CRCL', 'SPCX', 'EWY', 'EWJ', 'EWT', 'EWZ', 'TENCENT', 'XIAOMI', 'BYD', 'MEITUAN'
+  'CRCL', 'SPCX', 'EWY', 'EWJ', 'EWT', 'EWZ', 'TENCENT', 'XIAOMI', 'BYD', 'MEITUAN',
+  'COPPER', 'GOLD', 'SILVER', 'XAU', 'XAG', 'XAUT', 'PAXG', 'OIL', 'CRUDE', 'BRENT', 'WTI', 'NGAS',
+  'MSTU', 'MSTX', 'NVDL', 'TSLL', 'TSLQ', 'BITX', 'CONL', 'CL', 'KORU', 'USAR', 'SNDK'
 ]);
 const LEVERAGED_TOKEN_BASE_WHITELIST = new Set(['JUP', 'SYRUP']);
 const LEVERAGED_TOKEN_RE = /(UP|DOWN|BULL|BEAR)$/;
@@ -2234,21 +2238,9 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
     (analysis.direction === 'SHORT' && analysis.htf1hTrend === 'BEARISH');
   if (!htfAligned) return 'Htf';
 
-  // 2. 15m Dip/Rally Snapback Reclaim (RSI curl <=43 / >=57 + close > prevHigh / < prevLow + body <= 1.60%)
-  // Triad Promotion only: admit safe 1H+4H trend-continuation setups (prevRSI <=58 LONG / >=42 SHORT) so
-  // profitable runners like PUMP/USDT are verified by DR+BM+CG instead of blindly dropped.
-  const htf4hAlignedForPromo =
-    (analysis.direction === 'LONG' && analysis.htf4hTrend === 'BULLISH') ||
-    (analysis.direction === 'SHORT' && analysis.htf4hTrend === 'BEARISH');
-  const continuationPromoOk =
-    allowTriadPromotion &&
-    htf4hAlignedForPromo &&
-    Number.isFinite(analysis.currBodyPct15m) &&
-    analysis.currBodyPct15m <= MAX_PULLBACK_BODY_PCT &&
-    (analysis.direction === 'LONG'
-      ? Number(analysis.prevRsi15m) <= 58 && Number(analysis.rsi15m) >= Number(analysis.prevRsi15m)
-      : Number(analysis.prevRsi15m) >= 42 && Number(analysis.rsi15m) <= Number(analysis.prevRsi15m));
-  if (!analysis.pullbackSnapbackOk && !continuationPromoOk) return 'Rsi';
+  // 2. STRICT 15m Dip/Rally Snapback Reclaim (RSI curl <=43 LONG / >=57 SHORT + close > prevHigh / < prevLow + body <= 1.60%)
+  // Disabled base=72 continuationPromoOk shortcut after Dec 29-31 forensics (real base>=80: 77.8% WR vs promo: 25.0% WR).
+  if (!analysis.pullbackSnapbackOk) return 'Rsi';
 
   // 3. 4-Bar Completed Taker Delta / CVD Flow alignment
   if (!analysis.cvd4Aligned) return 'Ribbon';
@@ -2269,10 +2261,7 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   }
 
   // 5. Volume & ATR% Band (5x Leverage sweet spot)
-  const minVol =
-    allowTriadPromotion && (analysis.pullbackSnapbackOk || (continuationPromoOk && Number(analysis.score) >= 72))
-      ? 0.75
-      : MIN_VOLUME_RATIO;
+  const minVol = allowTriadPromotion && analysis.pullbackSnapbackOk ? 0.75 : MIN_VOLUME_RATIO;
   if (!Number.isFinite(analysis.volumeRatio) || analysis.volumeRatio < minVol || analysis.volumeRatio > MAX_VOLUME_RATIO) {
     return 'Vol';
   }
@@ -2299,7 +2288,7 @@ function evaluateSpecialistGateSet(analysis, symbol, btcGuard, options = {}) {
   }
   if (!analysis.macdAligned && adxVal < 22) return 'Macd';
 
-  const requiredScore = allowTriadPromotion ? (continuationPromoOk ? 70 : 76) : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
+  const requiredScore = allowTriadPromotion ? 76 : (analysis.direction === 'SHORT' ? MIN_SCORE_SHORT : MIN_SCORE_LONG);
   if (analysis.score < requiredScore || (!allowTriadPromotion && !analysis.isVerifiedInstitutional)) {
     return 'Confluence';
   }
@@ -2313,7 +2302,8 @@ async function evaluateLongSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && candidate.pullbackSnapbackOk && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    candidate.pullbackSnapbackOk &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -2324,7 +2314,8 @@ async function evaluateShortSpecialist(snapshot) {
   const rejectedReason = btcGuard ? evaluateSpecialistGateSet(candidate, symbol, btcGuard) : null;
   const triadNearMissOk =
     Boolean(btcGuard) &&
-    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || rejectedReason === 'Rsi' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && candidate.pullbackSnapbackOk && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
+    candidate.pullbackSnapbackOk &&
+    (rejectedReason === 'Vol' || rejectedReason === 'Confluence' || (rejectedReason === 'Atr' && Number(candidate.score) >= 88 && Number(candidate.atr15mPct) <= 1.45) || (rejectedReason === 'Macd' && Number(candidate.adx15m) >= 20)) &&
     evaluateSpecialistGateSet(candidate, symbol, btcGuard, { allowTriadPromotion: true }) === null;
   return { candidate, rejectedReason, triadNearMissOk, passed: rejectedReason === null };
 }
@@ -2377,18 +2368,18 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     ? `${formatDynamicPrice(entryLow)} - ${formatDynamicPrice(entryHigh)}`
     : `${formatDynamicPrice(entryHigh)} - ${formatDynamicPrice(entryLow)}`;
 
-  // Strict -8.0% Net ROI SL (gross loss = -(8.0 - fee_pct) / leverage) with +3.2% -> +0.2% BE Lock
+  // Strict -25.0% Net ROI SL (gross loss = -(25.0 - fee_pct) / leverage) with +7.0% -> +0.5% BE Lock
   const feePct = Number((ROUND_TRIP_FEE_RATE * safeLeverageNum * 100).toFixed(2));
   const slMove = Math.max(0.2, STOP_LOSS_NET_ROI_PCT - feePct) / 100 / safeLeverageNum;
   const stopLossPrice = isLong ? avgEntry * (1 - slMove) : avgEntry * (1 + slMove);
 
-  // Single target ONLY: exact +5.5% Net ROI after 0.10% round-trip fee
+  // Single target ONLY: exact +12.0% Net ROI after 0.10% round-trip fee
   const tp1SpotMove = (TP1_NET_ROI_PCT / 100 / safeLeverageNum) + ROUND_TRIP_FEE_RATE;
   const tp1Price = Math.max(avgEntry * 0.05, isLong ? avgEntry * (1 + tp1SpotMove) : avgEntry * (1 - tp1SpotMove));
   const targets = [
     {
       level: 1,
-      label: 'TP1 (+5.5% Net)',
+      label: `TP1 (+${TP1_NET_ROI_PCT.toFixed(1)}% Net)`,
       price: tp1Price,
       priceFormatted: formatDynamicPrice(tp1Price),
       expectedRoiPct: TP1_NET_ROI_PCT,
@@ -2404,7 +2395,7 @@ function createSignalFromAnalysis(analysis, nowMs, btcGuard, futuresSentiment = 
     leverageNum: safeLeverageNum,
     positionSizeUsd
   });
-  riskMetrics.riskRewardLabel = '0.69:1 Net (BE)';
+  riskMetrics.riskRewardLabel = `${(TP1_NET_ROI_PCT / STOP_LOSS_NET_ROI_PCT).toFixed(2)}:1 Net (BE)`;
   const riskUsd = ((positionSizeUsd * riskMetrics.slPercentNum) / 100).toFixed(2);
 
   return {
@@ -3018,7 +3009,7 @@ function buildDeltaRiverCaptionHtml(sig) {
     `🌊 <b>Order Flow:</b> ${tags}`,
     pocLine ? `📐 ${pocLine}` : null,
     `📍 <b>Entry:</b> <code>${sig.entryRange}</code>`,
-    `🎯 <b>TP (+5.5% Net):</b> <code>$${tp}</code> | 🛡 <b>SL (-8% Net · +3.2% BE):</b> <code>$${sig.stopLossFormatted}</code>`,
+    `🎯 <b>TP (+${TP1_NET_ROI_PCT.toFixed(1)}% Net):</b> <code>$${tp}</code> | 🛡 <b>SL (-${STOP_LOSS_NET_ROI_PCT.toFixed(0)}% Net · +${BE_TRIGGER_NET_ROI_PCT.toFixed(1)}% BE):</b> <code>$${sig.stopLossFormatted}</code>`,
     SHADOW_MODE
       ? `<i>Shadow Mode: ON · Exchange Auto: OFF</i>`
       : `<i>LIVE SIGNAL MODE · Exchange Auto: OFF</i>`
@@ -3793,6 +3784,28 @@ async function runSingleScanCycle(supabase, botToken, chatId) {
 
         if (MAX_ACTIVE_TRADES > 0 && state.activeSignals.length >= MAX_ACTIVE_TRADES) {
           rejectCounts.Cap++;
+          continue;
+        }
+
+        // 2B. Correlated Same-Direction Burst Cap (max 2 opened/60m, max 3 active pre-BE in same direction)
+        const dirActiveAtRisk = state.activeSignals.filter(
+          (s) => s.direction === analysis.direction && !s.beArmed && !s.tp1Hit
+        ).length;
+        const dirRecentHour = [...state.activeSignals, ...state.closedSignals].filter(
+          (s) => s.direction === analysis.direction && Number(s.createdAtMs || 0) >= startedAt - 60 * 60_000
+        ).length;
+        if (dirActiveAtRisk >= MAX_ACTIVE_AT_RISK_PER_DIR || dirRecentHour >= MAX_SAME_DIR_PER_HOUR) {
+          rejectCounts.Cap++;
+          lockBlocks.push({
+            symbol,
+            pair: analysis.pair,
+            direction: analysis.direction,
+            badge: `LOCKED: ${analysis.direction} Burst Cap`,
+            reason: `Skipped ${analysis.direction} — burst cap reached (atRisk=${dirActiveAtRisk}/${MAX_ACTIVE_AT_RISK_PER_DIR}, last60m=${dirRecentHour}/${MAX_SAME_DIR_PER_HOUR})`,
+            score: normalizeScorePct(analysis.score),
+            blockedAtMs: Date.now()
+          });
+          console.log(`[Burst Cap] ${symbol} ${analysis.direction} blocked (atRisk=${dirActiveAtRisk}, last60m=${dirRecentHour})`);
           continue;
         }
 

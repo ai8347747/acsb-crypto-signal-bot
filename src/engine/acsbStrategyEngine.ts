@@ -45,7 +45,7 @@ export interface StrategyConfig {
 export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
   entryTimeframe: '15m',
   minConfluenceScore: 80,
-  minRiskReward: 0.68, // +5.5% Net TP1 / -8.0% Net SL with +3.2%->+0.2% BE Lock
+  minRiskReward: 0.48, // +12.0% Net TP1 / -25.0% Net SL with +7.0%->+0.5% BE Lock
   minAdx: 14,
   maxAdx: 42,
   volumeSpikeMultiplier: 0.9,
@@ -138,8 +138,8 @@ const MAX_ATR14_PCT_FOR_5X = 1.30;
 const MAX_PULLBACK_BODY_PCT = 1.60;
 const MAX_RSI_PULLBACK_LONG = 43.0;
 const MIN_RSI_PULLBACK_SHORT = 57.0;
-const TP1_NET_ROI_FRAC = 0.055; // +5.5% Net ROI
-const SL_NET_ROI_FRAC = 0.08;   // -8.0% Net ROI (with +3.2% -> +0.2% BE lock)
+const TP1_NET_ROI_FRAC = 0.12;  // +12.0% Net ROI
+const SL_NET_ROI_FRAC = 0.25;   // -25.0% Net ROI (with +7.0% -> +0.5% BE lock)
 
 function computeQuickVolumeProfileLevels(candles: OhlcvCandle[]): {
   pocPrice: number;
@@ -1068,26 +1068,9 @@ function evaluateDirectionalSequenceInternal(
 
   const reasoningSummary = passed
     ? alignedIndicators.slice(0, 4).join(' · ')
-    : blockReasons.join(' · ') || `Awaiting ${seqLabel} +5.5% Net setup`;
+    : blockReasons.join(' · ') || `Awaiting ${seqLabel} +12.0% Net setup`;
 
-  const longContOk =
-    isLong &&
-    Boolean(currBar && prevBar) &&
-    htf4hConfluence &&
-    prevRsi15 <= 58 &&
-    currRsi15 >= prevRsi15 &&
-    currBar.close > currBar.open &&
-    currBodyPct <= MAX_PULLBACK_BODY_PCT;
-  const shortContOk =
-    !isLong &&
-    Boolean(currBar && prevBar) &&
-    htf4hConfluence &&
-    prevRsi15 >= 42 &&
-    currRsi15 <= prevRsi15 &&
-    currBar.close < currBar.open &&
-    currBodyPct <= MAX_PULLBACK_BODY_PCT;
-  const continuationPromoOk = snapbackBlocked && (longContOk || shortContOk) && !volumeBlocked && confluenceScore >= 70;
-
+  // Disabled continuationPromoOk shortcut after Dec 29-31 forensics (real base>=80: 77.8% WR vs promo: 25.0% WR).
   const atrEdgePromoOk =
     atrBlocked &&
     !snapbackBlocked &&
@@ -1099,12 +1082,12 @@ function evaluateDirectionalSequenceInternal(
   const triadNearMissEligible =
     !passed &&
     !htfBlocked &&
+    !snapbackBlocked &&
     !cvdBlocked &&
     !btcBlocked &&
     !fundingBlocked &&
     (
-      (!atrBlocked && !snapbackBlocked && volumeRatio >= 0.75 && volumeRatio <= MAX_VOLUME_RATIO && confluenceScore >= 76) ||
-      (!atrBlocked && continuationPromoOk) ||
+      (!atrBlocked && volumeRatio >= 0.75 && volumeRatio <= MAX_VOLUME_RATIO && confluenceScore >= 76) ||
       atrEdgePromoOk
     );
 
