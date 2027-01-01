@@ -65,6 +65,8 @@ import {
   connectExchange,
   disconnectExchange,
   executeLiveFuturesOrder,
+  fetchLiveBinanceAccountSummary,
+  closeLiveBinancePosition,
   isSupportedExchange
 } from './worker/liveTradingClient';
 
@@ -4802,6 +4804,7 @@ $${live.fmt(tp3Price)}
       const tpPrice = body.tpPrice !== undefined ? Number(body.tpPrice) : null;
       const slPrice = body.slPrice !== undefined ? Number(body.slPrice) : null;
       const signalId = typeof body.signalId === 'string' ? body.signalId.slice(0, 120) : null;
+      const signalLeverage = body.signalLeverage !== undefined ? Number(body.signalLeverage) : undefined;
 
       const result = await executeLiveFuturesOrder({
         exchange: exchangeRaw,
@@ -4812,7 +4815,8 @@ $${live.fmt(tp3Price)}
         entryPrice,
         tpPrice,
         slPrice,
-        signalId
+        signalId,
+        signalLeverage
       });
 
       if (!result.ok) {
@@ -4821,6 +4825,33 @@ $${live.fmt(tp3Price)}
       res.json({ ok: true, order: result.order });
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Order execution failed' });
+    }
+  });
+
+  app.get('/api/trading/live-account', async (_req, res) => {
+    try {
+      const summary = await fetchLiveBinanceAccountSummary();
+      res.json(summary);
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed fetching live Binance account' });
+    }
+  });
+
+  app.post('/api/trading/positions/close', async (req, res) => {
+    try {
+      const symbol = String(req.body?.symbol || '').trim();
+      const rawDir = String(req.body?.direction || '').toUpperCase();
+      const direction = rawDir === 'LONG' || rawDir === 'SHORT' ? rawDir : undefined;
+      if (!symbol) {
+        return res.status(400).json({ ok: false, error: 'Symbol is required.' });
+      }
+      const result = await closeLiveBinancePosition(symbol, direction);
+      if (!result.ok) {
+        return res.status(400).json({ ok: false, error: result.error || 'Failed closing position.' });
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Failed closing position.' });
     }
   });
 

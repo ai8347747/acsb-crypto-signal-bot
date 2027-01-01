@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" style="background:#0B0E14">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,7 +12,7 @@
 
     <!-- PWA & Mobile App Metadata -->
     <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#0a0e17" />
+    <meta name="theme-color" content="#0B0E14" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -21,9 +21,21 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <style>
+      html, body { background: #0B0E14; color: #fff; margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+      #acsb-boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+      #acsb-boot .ring { width: 32px; height: 32px; border: 3px solid #1E293B; border-top-color: #3B82F6; border-radius: 9999px; animation: acsb-spin .75s linear infinite; }
+      #acsb-boot .label { font-size: 13px; font-weight: 700; color: #CBD5E1; letter-spacing: 0.02em; }
+      @keyframes acsb-spin { to { transform: rotate(360deg); } }
+    </style>
   </head>
-  <body>
-    <div id="root"></div>
+  <body style="background:#0B0E14">
+    <div id="root">
+      <div id="acsb-boot">
+        <div class="ring" aria-hidden="true"></div>
+        <div class="label">ACSB Trading Terminal</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

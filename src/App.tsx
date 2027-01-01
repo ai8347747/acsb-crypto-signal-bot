@@ -1,28 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { ScreenType, CryptoSignal } from './types';
 import { HomeDashboard } from './components/HomeDashboard';
-import { SignalsScreen } from './components/SignalsScreen';
-import { SignalDetailsScreen } from './components/SignalDetailsScreen';
-import { MarketScannerScreen } from './components/MarketScannerScreen';
-import { IndicatorsScreen } from './components/IndicatorsScreen';
-import { DeltaRiverTerminal } from './components/DeltaRiverTerminal';
-import { TradeForensicsDashboard } from './components/TradeForensicsDashboard';
-import { BookmapCoinglassTerminal } from './components/BookmapCoinglassTerminal';
-import { AiAnalysisScreen } from './components/AiAnalysisScreen';
-import { AIBotScreen } from './components/AIBotScreen';
-import { AutoTradingScreen } from './components/AutoTradingScreen';
-import { AnalyticsScreen } from './components/AnalyticsScreen';
-import { PortfolioScreen } from './components/PortfolioScreen';
-import { TradingJournalScreen } from './components/TradingJournalScreen';
-import { HistoryScreen } from './components/HistoryScreen';
-import { VipSubscriptionScreen } from './components/VipSubscriptionScreen';
-import { PaymentScreen } from './components/PaymentScreen';
-import { TelegramScreen } from './components/TelegramScreen';
-import { NotificationsScreen } from './components/NotificationsScreen';
-import { ProfileScreen } from './components/ProfileScreen';
-import { SettingsScreen } from './components/SettingsScreen';
-import { SupportScreen } from './components/SupportScreen';
-import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider, useSignalSync, SyncedSignalItem } from './context/SignalSyncContext';
 import { AppDataProvider, useAppData } from './context/AppDataContext';
@@ -30,6 +8,46 @@ import { TradingSettingsProvider } from './context/TradingSettingsContext';
 import { AuthProvider } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AlertCircle, X, RefreshCw } from 'lucide-react';
+
+const loadSignalsScreen = () => import('./components/SignalsScreen').then(m => ({ default: m.SignalsScreen }));
+const loadAutoTradingScreen = () => import('./components/AutoTradingScreen').then(m => ({ default: m.AutoTradingScreen }));
+const loadPortfolioScreen = () => import('./components/PortfolioScreen').then(m => ({ default: m.PortfolioScreen }));
+const loadAnalyticsScreen = () => import('./components/AnalyticsScreen').then(m => ({ default: m.AnalyticsScreen }));
+
+const SignalsScreen = lazy(loadSignalsScreen);
+const SignalDetailsScreen = lazy(() => import('./components/SignalDetailsScreen').then(m => ({ default: m.SignalDetailsScreen })));
+const MarketScannerScreen = lazy(() => import('./components/MarketScannerScreen').then(m => ({ default: m.MarketScannerScreen })));
+const IndicatorsScreen = lazy(() => import('./components/IndicatorsScreen').then(m => ({ default: m.IndicatorsScreen })));
+const DeltaRiverTerminal = lazy(() => import('./components/DeltaRiverTerminal').then(m => ({ default: m.DeltaRiverTerminal })));
+const TradeForensicsDashboard = lazy(() => import('./components/TradeForensicsDashboard').then(m => ({ default: m.TradeForensicsDashboard })));
+const BookmapCoinglassTerminal = lazy(() => import('./components/BookmapCoinglassTerminal').then(m => ({ default: m.BookmapCoinglassTerminal })));
+const AiAnalysisScreen = lazy(() => import('./components/AiAnalysisScreen').then(m => ({ default: m.AiAnalysisScreen })));
+const AIBotScreen = lazy(() => import('./components/AIBotScreen').then(m => ({ default: m.AIBotScreen })));
+const AutoTradingScreen = lazy(loadAutoTradingScreen);
+const AnalyticsScreen = lazy(loadAnalyticsScreen);
+const PortfolioScreen = lazy(loadPortfolioScreen);
+const TradingJournalScreen = lazy(() => import('./components/TradingJournalScreen').then(m => ({ default: m.TradingJournalScreen })));
+const HistoryScreen = lazy(() => import('./components/HistoryScreen').then(m => ({ default: m.HistoryScreen })));
+const VipSubscriptionScreen = lazy(() => import('./components/VipSubscriptionScreen').then(m => ({ default: m.VipSubscriptionScreen })));
+const PaymentScreen = lazy(() => import('./components/PaymentScreen').then(m => ({ default: m.PaymentScreen })));
+const TelegramScreen = lazy(() => import('./components/TelegramScreen').then(m => ({ default: m.TelegramScreen })));
+const NotificationsScreen = lazy(() => import('./components/NotificationsScreen').then(m => ({ default: m.NotificationsScreen })));
+const ProfileScreen = lazy(() => import('./components/ProfileScreen').then(m => ({ default: m.ProfileScreen })));
+const SettingsScreen = lazy(() => import('./components/SettingsScreen').then(m => ({ default: m.SettingsScreen })));
+const SupportScreen = lazy(() => import('./components/SupportScreen').then(m => ({ default: m.SupportScreen })));
+const LeaderboardScreen = lazy(() => import('./components/LeaderboardScreen').then(m => ({ default: m.LeaderboardScreen })));
+
+const ScreenSkeleton: React.FC = () => (
+  <div className="min-h-screen bg-[#0B0E14] px-4 pt-6 pb-28 max-w-md mx-auto animate-pulse space-y-4">
+    <div className="flex items-center justify-between">
+      <div className="h-7 w-36 bg-slate-800/80 rounded-xl" />
+      <div className="h-8 w-16 bg-slate-800/80 rounded-xl" />
+    </div>
+    <div className="h-28 w-full bg-[#131722] border border-slate-800/60 rounded-2xl" />
+    <div className="h-44 w-full bg-[#131722] border border-slate-800/60 rounded-2xl" />
+    <div className="h-32 w-full bg-[#131722] border border-slate-800/60 rounded-2xl" />
+  </div>
+);
 
 const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   home: 'home',
@@ -102,7 +120,23 @@ function AppContent() {
     return 'home';
   });
 
-  const showReconnectingPill = Boolean(signalsReconnecting || appDataReconnecting);
+  const [bootSettled, setBootSettled] = useState(false);
+  useEffect(() => {
+    const settleTimer = window.setTimeout(() => setBootSettled(true), 4000);
+    // Warm up primary bottom-nav chunks during idle time so switching tabs feels instant
+    const prefetchTimer = window.setTimeout(() => {
+      void loadSignalsScreen();
+      void loadAutoTradingScreen();
+      void loadPortfolioScreen();
+      void loadAnalyticsScreen();
+    }, 1500);
+    return () => {
+      window.clearTimeout(settleTimer);
+      window.clearTimeout(prefetchTimer);
+    };
+  }, []);
+
+  const showReconnectingPill = bootSettled && Boolean(signalsReconnecting || appDataReconnecting);
 
   const [selectedSignal, setSelectedSignal] = useState<CryptoSignal | null>(null);
   const [deltaRiverInit, setDeltaRiverInit] = useState<{ symbol?: string; side?: 'LONG' | 'SHORT' }>({});
@@ -259,6 +293,7 @@ function AppContent() {
             setSelectedSignal={setSelectedSignal}
           />
         )}
+        <Suspense fallback={<ScreenSkeleton />}>
         {currentScreen === 'signals' && (
           <SignalsScreen
             setCurrentScreen={setCurrentScreen}
@@ -332,6 +367,7 @@ function AppContent() {
         {currentScreen === 'settings' && <SettingsScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'support' && <SupportScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'leaderboard' && <LeaderboardScreen setCurrentScreen={setCurrentScreen} />}
+        </Suspense>
 
         <Navbar currentScreen={currentScreen} setCurrentScreen={setCurrentScreen} />
       </div>

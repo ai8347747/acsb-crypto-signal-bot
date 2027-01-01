@@ -38,6 +38,7 @@ import {
   type DeltaRiverBonusResult
 } from '../deltaRiverBonus.js';
 import { renderDeltaRiverSignalPng } from '../deltaRiverChartPng.js';
+import { maybeAutoExecuteSignal, syncBreakevenStopOnBinance } from './liveTradingClient';
 
 const TABLE_SIGNALS_HISTORY = 'signals_history';
 const SHADOW_MODE = false;
@@ -885,9 +886,9 @@ export class AcsbScannerService {
             hit: Boolean(trade.tp1Hit)
           }
         ],
-        margin: 50,
-        marginLabel: '$50 Margin',
-        positionSizeLabel: `$${(50 * lev).toFixed(0)} Notional`,
+        margin: 1,
+        marginLabel: '$1 Margin',
+        positionSizeLabel: `$${(1 * lev).toFixed(0)} Notional`,
         riskReward: `${trade.rrRatio.toFixed(2)}:1 Net (BE)`,
         score: trade.confluenceScore,
         analysisSentiment: trade.direction === 'LONG' ? 'Bullish' : 'Bearish',
@@ -1843,6 +1844,7 @@ export class AcsbScannerService {
         trade.originalStopLoss = trade.originalStopLoss || trade.stopLoss;
         trade.stopLoss = beStop;
         mutated = true;
+        void syncBreakevenStopOnBinance(trade.symbol, trade.direction, beStop).catch(() => null);
       }
 
       trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);
@@ -2477,6 +2479,19 @@ export class AcsbScannerService {
 
         await this.syncEmittedSignalToSignalsState(trade);
         await this.emitTelegramSignal(trade, primaryCandles);
+        // Real live exchange auto-execution (only fires when user enabled Auto-Execute AND connected an exchange)
+        const autoRes = await maybeAutoExecuteSignal({
+          id: trade.id,
+          symbol: trade.symbol,
+          direction: trade.direction,
+          entryPrice: trade.entryPrice,
+          tp1: trade.tp1,
+          stopLoss: trade.stopLoss,
+          leverage: DEFAULT_TRADE_LEVERAGE
+        }).catch(() => ({ attempted: true, ok: false }));
+        if (autoRes.attempted && autoRes.ok) {
+          trade.autoExecution = true;
+        }
       }
 
       const topNearMisses = nearMissPool

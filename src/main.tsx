@@ -9,27 +9,17 @@ if ('serviceWorker' in navigator) {
         .keys()
         .then((keys) => {
           keys
-            .filter((key) => key !== 'acsb-pwa-cache-v3')
+            .filter((key) => key !== 'acsb-pwa-cache-v4')
             .forEach((key) => caches.delete(key));
         })
         .catch(() => undefined);
     }
 
-    const hadController = Boolean(navigator.serviceWorker.controller);
-    let refreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (hadController && !refreshing) {
-        refreshing = true;
-        window.location.reload();
-      }
-    });
-
+    // Register SW cleanly without forcing a jarring mid-load window.location.reload()
     navigator.serviceWorker
       .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => reg.update().catch(() => undefined))
-      .catch((err) => {
-        console.warn('Service worker registration failed:', err);
-      });
+      .catch(() => undefined);
   });
 }
 

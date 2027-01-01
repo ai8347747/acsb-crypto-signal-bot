@@ -25,15 +25,61 @@ export interface ExecutedOrderRecord {
   exchangeName: string;
   marginUsd: number;
   leverage: number;
+  marginMode?: 'ISOLATED' | 'CROSS';
   positionSizeUsd: number;
   quantity: number;
   entryPrice: number;
   tpPrice: number | null;
   slPrice: number | null;
   exchangeOrderId: string | null;
+  slOrderId?: string | null;
+  tpOrderId?: string | null;
+  slStatus?: 'LIVE' | 'FAILED' | 'NONE';
+  tpStatus?: 'LIVE' | 'FAILED' | 'NONE';
+  protectionWarning?: string | null;
+  source?: 'MANUAL' | 'AUTO';
   status: 'FILLED' | 'SUBMITTED' | 'FAILED';
   error: string | null;
   createdAtMs: number;
+}
+
+export interface LiveBinancePosition {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  positionAmt: number;
+  entryPrice: number;
+  markPrice: number;
+  unrealizedPnlUsd: number;
+  unrealizedRoiPct: number;
+  leverage: number;
+  isolatedMarginUsd: number;
+  marginType: 'ISOLATED' | 'CROSS';
+  liquidationPrice: number;
+  slPrice: number | null;
+  tpPrice: number | null;
+}
+
+export interface LiveBinanceAccountSummary {
+  ok: boolean;
+  exchange: 'binance';
+  connected: boolean;
+  hedgeMode: boolean;
+  walletBalanceUsd: number;
+  availableBalanceUsd: number;
+  unrealizedPnlUsd: number;
+  realizedPnlUsd: number;
+  totalCommissionUsd: number;
+  netRealizedPnlUsd: number;
+  recentTradesCount: number;
+  positions: LiveBinancePosition[];
+  recentRealized: Array<{
+    symbol: string;
+    income: number;
+    time: number;
+    incomeType: string;
+  }>;
+  error: string | null;
+  checkedAtMs: number;
 }
 
 export interface ExecuteTradePayload {
@@ -46,6 +92,7 @@ export interface ExecuteTradePayload {
   tpPrice?: number | null;
   slPrice?: number | null;
   signalId?: string | null;
+  signalLeverage?: number;
 }
 
 interface TradingSettingsContextValue {
@@ -56,11 +103,17 @@ interface TradingSettingsContextValue {
   autoExecute: boolean;
   exchanges: PublicExchangeStatus[];
   orders: ExecutedOrderRecord[];
+  liveBinance: LiveBinanceAccountSummary | null;
   activeExchangeInfo: PublicExchangeStatus | undefined;
   connectedCount: number;
   isLoading: boolean;
   lastError: string | null;
   refreshStatus: (refreshBalances?: boolean) => Promise<void>;
+  refreshLiveBinance: () => Promise<LiveBinanceAccountSummary | null>;
+  closeBinancePosition: (
+    symbol: string,
+    direction?: 'LONG' | 'SHORT'
+  ) => Promise<{ ok: boolean; error?: string }>;
   saveConfig: (patch: {
     selectedExchange?: SupportedExchangeId;
     investPerTradeUsd?: number;
@@ -179,10 +232,10 @@ const TradingSettingsContext = createContext<TradingSettingsContextValue | null>
 export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [selectedExchange, setSelectedExchange] = useState<SupportedExchangeId>(readStoredExchange);
   const [investPerTradeUsd, setInvestPerTradeUsd] = useState<number>(() =>
-    readStoredNumber(LS_INVEST_KEY, 25, 0.1, 100000)
+    readStoredNumber(LS_INVEST_KEY, 1, 0.1, 100000)
   );
   const [defaultLeverage, setDefaultLeverage] = useState<number>(() =>
-    readStoredNumber(LS_LEVERAGE_KEY, 5, 1, 50)
+    readStoredNumber(LS_LEVERAGE_KEY, 10, 1, 50)
   );
   const [maxOpenPositions, setMaxOpenPositions] = useState<number>(() =>
     readStoredNumber(LS_MAX_OPEN_KEY, 3, 1, 10)
@@ -196,6 +249,7 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
   });
   const [exchanges, setExchanges] = useState<PublicExchangeStatus[]>(DEFAULT_EXCHANGES);
   const [orders, setOrders] = useState<ExecutedOrderRecord[]>([]);
+  const [liveBinance, setLiveBinance] = useState<LiveBinanceAccountSummary | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [lastError, setLastError] = useState<string | null>(null);
 
@@ -233,8 +287,8 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       const data = await res.json();
       if (data?.config) {
         const nextEx = data.config.selectedExchange as SupportedExchangeId;
-        const nextInvest = Number(data.config.investPerTradeUsd) || 25;
-        const nextLev = Number(data.config.defaultLeverage) || 5;
+        const nextInvest = Number(data.config.investPerTradeUsd) || 1;
+        const nextLev = Number(data.config.defaultLeverage) || 10;
         const nextMax = Number(data.config.maxOpenPositions) || 3;
         const nextAuto = Boolean(data.config.autoExecute);
         setSelectedExchange(nextEx);
@@ -383,7 +437,8 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
             entryPrice: payload.entryPrice,
             tpPrice: payload.tpPrice,
             slPrice: payload.slPrice,
-            signalId: payload.signalId
+            signalId: payload.signalId,
+            signalLeverage: payload.signalLeverage
           })
         });
         const data = await res.json().catch(() => ({}));
@@ -399,6 +454,44 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       }
     },
     [selectedExchange, investPerTradeUsd, defaultLeverage]
+  );
+
+  const refreshLiveBinance = useCallback(async (): Promise<LiveBinanceAccountSummary | null> => {
+    try {
+      const res = await fetch('/api/trading/live-account', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (data && typeof data === 'object') {
+        setLiveBinance(data as LiveBinanceAccountSummary);
+        return data as LiveBinanceAccountSummary;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const closeBinancePosition = useCallback(
+    async (
+      symbol: string,
+      direction?: 'LONG' | 'SHORT'
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch('/api/trading/positions/close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, direction })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) {
+          return { ok: false, error: data?.error || 'Failed closing position.' };
+        }
+        await Promise.all([refreshLiveBinance(), refreshStatus(true)]);
+        return { ok: true };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Network error closing position.' };
+      }
+    },
+    [refreshLiveBinance, refreshStatus]
   );
 
   const activeExchangeInfo = useMemo(
@@ -419,11 +512,14 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       autoExecute,
       exchanges,
       orders,
+      liveBinance,
       activeExchangeInfo,
       connectedCount,
       isLoading,
       lastError,
       refreshStatus,
+      refreshLiveBinance,
+      closeBinancePosition,
       saveConfig,
       connectExchangeApi,
       disconnectExchangeApi,
@@ -437,11 +533,14 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
       autoExecute,
       exchanges,
       orders,
+      liveBinance,
       activeExchangeInfo,
       connectedCount,
       isLoading,
       lastError,
       refreshStatus,
+      refreshLiveBinance,
+      closeBinancePosition,
       saveConfig,
       connectExchangeApi,
       disconnectExchangeApi,

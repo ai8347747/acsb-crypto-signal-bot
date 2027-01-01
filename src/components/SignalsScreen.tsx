@@ -81,7 +81,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     setTradeModalSig(sig);
     setTradeExchange(selectedExchange);
     setTradeMarginInput(String(investPerTradeUsd));
-    setTradeLevInput(sig.leverageNum || defaultLeverage);
+    setTradeLevInput(defaultLeverage || sig.leverageNum || 10);
     setTradeFeedback(null);
     setTradeSubmitting(false);
   };
@@ -105,13 +105,16 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
       entryPrice: tradeModalSig.entryPrice,
       tpPrice: tp1,
       slPrice: tradeModalSig.stopLossPrice || null,
-      signalId: tradeModalSig.id
+      signalId: tradeModalSig.id,
+      signalLeverage: tradeModalSig.leverageNum || 5
     });
     setTradeSubmitting(false);
     if (res.ok && res.order) {
       setTradeFeedback({
-        ok: true,
-        text: `Order submitted on ${res.order.exchangeName}${res.order.exchangeOrderId ? ` (#${res.order.exchangeOrderId})` : ''}.`
+        ok: !res.order.protectionWarning,
+        text: res.order.protectionWarning
+          ? `Order filled (#${res.order.exchangeOrderId || ''}), WARNING: ${res.order.protectionWarning}`
+          : `Order submitted on ${res.order.exchangeName}${res.order.exchangeOrderId ? ` (#${res.order.exchangeOrderId})` : ''} · SL/TP confirmed.`
       });
     } else {
       setTradeFeedback({

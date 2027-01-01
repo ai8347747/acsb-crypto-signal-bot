@@ -34,14 +34,20 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
     autoExecute,
     exchanges,
     orders,
+    liveBinance,
     activeExchangeInfo,
     connectedCount,
     isLoading,
     refreshStatus,
+    refreshLiveBinance,
+    closeBinancePosition,
     saveConfig,
     connectExchangeApi,
     disconnectExchangeApi
   } = useTradingSettings();
+
+  const [closingSymbol, setClosingSymbol] = useState<string | null>(null);
+  const [posNotice, setPosNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [draftInvest, setDraftInvest] = useState<string>(String(investPerTradeUsd));
   const [draftLev, setDraftLev] = useState<number>(defaultLeverage);
@@ -75,6 +81,7 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
 
   useEffect(() => {
     void refreshStatus(true);
+    void refreshLiveBinance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -85,7 +92,22 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
   const previewSlUsd = validInvest * 0.25;
   const previewBeUsd = validInvest * 0.005;
   const belowMinNotional = validInvest > 0 && previewPositionUsd < 5;
+  const nearMinNotional = validInvest > 0 && previewPositionUsd >= 5 && previewPositionUsd < 5.5;
   const minMarginForAlt = 5 / Math.max(1, draftLev);
+  const safeMarginForAlt = Math.ceil((5.35 / Math.max(1, draftLev)) * 100) / 100;
+
+  const handleClosePosition = async (symbol: string, direction: 'LONG' | 'SHORT') => {
+    setClosingSymbol(symbol);
+    setPosNotice(null);
+    const res = await closeBinancePosition(symbol, direction);
+    setClosingSymbol(null);
+    setPosNotice(
+      res.ok
+        ? { ok: true, text: `Closed ${symbol} ${direction} position and cleared SL/TP orders.` }
+        : { ok: false, text: res.error || `Could not close ${symbol}.` }
+    );
+    window.setTimeout(() => setPosNotice(null), 5000);
+  };
 
   const focusedExchangeMeta = exchanges.find((e) => e.id === editingExchange) || exchanges[0];
 
@@ -201,7 +223,10 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
         </div>
         <button
           type="button"
-          onClick={() => void refreshStatus(true)}
+          onClick={() => {
+            void refreshStatus(true);
+            void refreshLiveBinance();
+          }}
           disabled={isLoading}
           className="px-3 py-2 rounded-xl bg-[#131722] border border-slate-800 text-xs font-semibold text-slate-300 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
           aria-label="Refresh balances"
@@ -263,7 +288,112 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
               {activeExchangeInfo.lastError}
             </div>
           )}
+
+          <div className="text-[11px] text-slate-400 pt-2 border-t border-slate-800/70">
+            Margin Mode: <span className="text-emerald-400 font-semibold">ISOLATED</span> · Every trade strictly uses your fixed margin (SL deducts from it, TP adds to it).
+          </div>
         </section>
+
+        {/* 1b. Live Binance Wallet, Realized PnL & Open Positions */}
+        {liveBinance?.connected && (
+          <section className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white">Live Binance Positions</h2>
+              <span className="text-[11px] font-mono text-slate-400">
+                {liveBinance.hedgeMode ? 'Hedge Mode' : 'One-Way Mode'}
+              </span>
+            </div>
+
+            {liveBinance.error ? (
+              <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
+                {liveBinance.error}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+                  <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5">
+                    <div className="text-[10px] text-slate-400 font-sans">Wallet</div>
+                    <div className="font-bold text-white mt-0.5">${liveBinance.walletBalanceUsd.toFixed(2)}</div>
+                  </div>
+                  <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5">
+                    <div className="text-[10px] text-slate-400 font-sans">Open PnL</div>
+                    <div className={`font-bold mt-0.5 ${liveBinance.unrealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {liveBinance.unrealizedPnlUsd >= 0 ? '+' : ''}${liveBinance.unrealizedPnlUsd.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="bg-[#0B0E14] border border-slate-800/80 rounded-xl p-2.5">
+                    <div className="text-[10px] text-slate-400 font-sans">Net Realized</div>
+                    <div className={`font-bold mt-0.5 ${liveBinance.netRealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {liveBinance.netRealizedPnlUsd >= 0 ? '+' : ''}${liveBinance.netRealizedPnlUsd.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {posNotice && (
+                  <div
+                    className={`text-xs rounded-xl px-3 py-2 border ${
+                      posNotice.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                        : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                    }`}
+                  >
+                    {posNotice.text}
+                  </div>
+                )}
+
+                {liveBinance.positions.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-2">
+                    No open Binance Futures positions right now.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {liveBinance.positions.map((pos) => (
+                      <div
+                        key={`${pos.symbol}-${pos.direction}`}
+                        className="bg-[#0B0E14] border border-slate-800 rounded-xl p-3 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-bold text-white">{pos.symbol}</span>
+                            <span className="mx-1.5 text-slate-600">·</span>
+                            <span className={pos.direction === 'LONG' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                              {pos.direction} {pos.leverage}x
+                            </span>
+                            <span className="ml-1.5 text-[10px] text-slate-400 font-mono">
+                              {pos.marginType}
+                            </span>
+                          </div>
+                          <div className={`font-mono font-bold tabular-nums ${pos.unrealizedPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {pos.unrealizedPnlUsd >= 0 ? '+' : ''}${pos.unrealizedPnlUsd.toFixed(2)} ({pos.unrealizedRoiPct >= 0 ? '+' : ''}{pos.unrealizedRoiPct.toFixed(1)}%)
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+                          <span>Entry ${pos.entryPrice} · Margin ${pos.isolatedMarginUsd.toFixed(2)}</span>
+                          <button
+                            type="button"
+                            disabled={closingSymbol === pos.symbol}
+                            onClick={() => void handleClosePosition(pos.symbol, pos.direction)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 hover:text-white font-sans font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {closingSymbol === pos.symbol ? 'Closing...' : 'Close'}
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+                          <span className={pos.slPrice ? 'text-rose-300' : 'text-amber-400'}>
+                            SL: {pos.slPrice ? `$${pos.slPrice}` : 'MISSING'}
+                          </span>
+                          <span className={pos.tpPrice ? 'text-emerald-300' : 'text-amber-400'}>
+                            TP: {pos.tpPrice ? `$${pos.tpPrice}` : 'MISSING'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
 
         {/* 2. Investment Per Trade & Risk Sizing */}
         <section className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-4">
@@ -383,6 +513,15 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
                   Binance USD-M Futures requires at least <strong>$5</strong> order size on altcoins ($20 ETH, $50 BTC). At {draftLev}x, enter at least <strong>${minMarginForAlt.toFixed(2)}</strong> margin (or raise leverage to 50x for $0.10).
+                </span>
+              </div>
+            )}
+
+            {nearMinNotional && (
+              <div className="text-xs rounded-xl px-3 py-2 border bg-sky-500/10 border-sky-500/35 text-sky-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+                <span>
+                  At <strong>${validInvest.toFixed(2)} × {draftLev}x = ${previewPositionUsd.toFixed(2)}</strong>, lot-size rounding on pairs like BNB or SOL can drop the order slightly below Binance&apos;s $5 minimum (e.g. $4.63). To clear every altcoin reliably, use <strong>${safeMarginForAlt.toFixed(2)}</strong> at {draftLev}x or <strong>10x</strong> leverage ($1.00 isolated margin still caps your max loss to $1).
                 </span>
               </div>
             )}
@@ -639,9 +778,22 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                      {ord.exchangeName} · ${ord.marginUsd.toFixed(2)} margin
+                      {ord.exchangeName} · ${ord.marginUsd.toFixed(2)} {ord.marginMode || 'ISOLATED'} · {ord.source || 'MANUAL'}
                       {ord.exchangeOrderId ? ` · #${ord.exchangeOrderId.slice(-8)}` : ''}
                     </div>
+                    {ord.status !== 'FAILED' && (
+                      <div className="flex items-center gap-2.5 mt-0.5 text-[10px] font-mono">
+                        <span className={ord.slStatus === 'LIVE' ? 'text-emerald-400' : ord.slStatus === 'FAILED' ? 'text-amber-400' : 'text-slate-500'}>
+                          SL: {ord.slStatus || 'NONE'}
+                        </span>
+                        <span className={ord.tpStatus === 'LIVE' ? 'text-emerald-400' : ord.tpStatus === 'FAILED' ? 'text-amber-400' : 'text-slate-500'}>
+                          TP: {ord.tpStatus || 'NONE'}
+                        </span>
+                      </div>
+                    )}
+                    {ord.protectionWarning && (
+                      <div className="text-[11px] text-amber-300 mt-0.5 break-words">{ord.protectionWarning}</div>
+                    )}
                     {ord.error && (
                       <div className="text-[11px] text-rose-400 mt-0.5 break-words">{ord.error}</div>
                     )}

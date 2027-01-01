@@ -1,14 +1,6 @@
-const CACHE_NAME = 'acsb-pwa-cache-v3';
+const CACHE_NAME = 'acsb-pwa-cache-v4';
 
-const APP_SHELL_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/apple-touch-icon.png'
-];
+const APP_SHELL_ASSETS = ['/', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -37,10 +29,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  if (request.method !== 'GET') {
-    return;
-  }
+  if (request.method !== 'GET') return;
 
   let url;
   try {
@@ -49,7 +38,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never intercept cross-origin calls, backend /api/*, Vite dev modules (/src/, /@vite/, /node_modules/), or FCM SW
+  // Never intercept cross-origin calls, backend /api/*, Vite dev modules, or FCM SW
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
@@ -62,7 +51,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigation requests with offline fallback to cached shell
+  // Cache-first for Vite content-hashed production bundles (/assets/*) for instant repeat loads
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((networkResponse) => {
+          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first for HTML navigation with offline fallback to cached shell
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -78,17 +84,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for JS/CSS/local assets so updates appear immediately while preserving offline fallback
+  // Stale-while-revalidate for lightweight static files (icons, manifest)
   event.respondWith(
-    fetch(request)
-      .then((networkResponse) => {
-        if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
-          const copy = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-        }
-        return networkResponse;
-      })
-      .catch(() => caches.match(request))
+    caches.match(request).then((cached) => {
+      const networkFetch = fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return networkResponse;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    })
   );
 });
 
@@ -100,13 +109,9 @@ self.addEventListener('notificationclick', (event) => {
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       for (const client of windowClients) {
-        if ('focus' in client) {
-          return client.focus();
-        }
+        if ('focus' in client) return client.focus();
       }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
       return undefined;
     })
   );

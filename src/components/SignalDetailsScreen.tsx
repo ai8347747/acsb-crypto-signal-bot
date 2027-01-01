@@ -719,16 +719,22 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
               symbol: rawSymbol,
               direction: activeSignal.type === 'SELL' ? 'SHORT' : 'LONG',
               marginUsd: investPerTradeUsd,
-              leverage: matched?.leverageNum || defaultLeverage,
+              leverage: defaultLeverage,
               entryPrice: matched?.entryPrice || liveTick?.price,
               tpPrice: tp1Price,
               slPrice: matched?.stopLossPrice || null,
-              signalId: activeSignal.id
+              signalId: activeSignal.id,
+              signalLeverage: matched?.leverageNum || 5
             });
             setTradeBusy(false);
             setTradeResult(
               res.ok && res.order
-                ? { ok: true, text: `Order placed on ${res.order.exchangeName} (${res.order.status}).` }
+                ? {
+                    ok: !res.order.protectionWarning,
+                    text: res.order.protectionWarning
+                      ? `Order filled (${res.order.status}), WARNING: ${res.order.protectionWarning}`
+                      : `Order placed on ${res.order.exchangeName} (${res.order.status}) · ISOLATED SL/TP confirmed.`
+                  }
                 : { ok: false, text: res.error || 'Exchange rejected the order. Check Auto-Trading tab.' }
             );
           }}
@@ -742,7 +748,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           <span>
             {tradeBusy
               ? 'Submitting Order...'
-              : `Trade ${activeSignal.type === 'SELL' ? 'SHORT' : 'LONG'} on ${activeExchangeInfo?.name || 'Binance Futures'} ($${investPerTradeUsd.toFixed(0)})`}
+              : `Trade ${activeSignal.type === 'SELL' ? 'SHORT' : 'LONG'} on ${activeExchangeInfo?.name || 'Binance Futures'} ($${investPerTradeUsd.toFixed(2)})`}
           </span>
         </button>
 
