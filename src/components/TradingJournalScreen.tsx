@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { BookOpen, Plus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import { ScreenType, JournalEntry } from '../types';
 import { useSignalSync, SyncedSignalItem, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 import { getDhakaDateKey } from '../utils/tradeOutcome';
 
 interface JournalProps {
@@ -10,7 +11,7 @@ interface JournalProps {
 
 const JOURNAL_STORAGE_KEY = 'acsb_user_journal_v1';
 
-function computeSignalJournalMetrics(sig: SyncedSignalItem, livePrice: number) {
+function computeSignalJournalMetrics(sig: SyncedSignalItem, livePrice: number, marginUsd: number) {
   const isLong = sig.direction === 'LONG';
   const entry = sig.entryPrice;
   const hitTargets = sig.targets.filter(t => t.hit);
@@ -24,8 +25,8 @@ function computeSignalJournalMetrics(sig: SyncedSignalItem, livePrice: number) {
     : entry;
 
   const movePct = entry > 0 ? ((isLong ? exit - entry : entry - exit) / entry) * 100 : 0;
-  const roiPct = movePct * (sig.leverageNum || 20);
-  const pnlUsd = (sig.margin * roiPct) / 100;
+  const roiPct = movePct * (sig.leverageNum || 5);
+  const pnlUsd = (marginUsd * roiPct) / 100;
   const statusLabel = sig.stoppedOut
     ? 'Stopped Out (SL)'
     : highestTarget
@@ -44,6 +45,7 @@ function computeSignalJournalMetrics(sig: SyncedSignalItem, livePrice: number) {
 
 export const TradingJournalScreen: React.FC<JournalProps> = () => {
   const { syncedSignals, closedSignals, getLivePrice } = useSignalSync();
+  const { investPerTradeUsd } = useTradingSettings();
 
   const [journal, setJournal] = useState<JournalEntry[]>(() => {
     try {
@@ -83,7 +85,7 @@ export const TradingJournalScreen: React.FC<JournalProps> = () => {
     if (importableSignals.length === 0) return;
     const imported: JournalEntry[] = importableSignals.map(sig => {
       const live = getLivePrice(sig.symbol);
-      const m = computeSignalJournalMetrics(sig, live);
+      const m = computeSignalJournalMetrics(sig, live, investPerTradeUsd);
       const hitTargets = sig.targets.filter(t => t.hit);
       const lastHitTs = hitTargets.length > 0 ? hitTargets[hitTargets.length - 1]?.hitAt : undefined;
       const ts = sig.stoppedOutAt || lastHitTs || sig.createdAtMs;
@@ -95,7 +97,7 @@ export const TradingJournalScreen: React.FC<JournalProps> = () => {
         exitPrice: m.exit,
         pnlAmount: m.pnlUsd,
         pnlPercent: m.roiPct,
-        notes: `${m.statusLabel} • ${sig.leverageLabel} • Margin $${sig.margin.toFixed(2)} • ${sig.reasonBreakdown || sig.timeframe}`,
+        notes: `${m.statusLabel} • ${sig.leverageLabel} • Margin $${investPerTradeUsd.toFixed(2)} • ${sig.reasonBreakdown || sig.timeframe}`,
         date: getDhakaDateKey(ts),
         status: m.isWin ? 'WIN' : 'LOSS'
       };

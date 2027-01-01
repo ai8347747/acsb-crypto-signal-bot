@@ -1,5 +1,5 @@
 import React from 'react';
-import { Home, Zap, PieChart, Bot, BarChart3, User } from 'lucide-react';
+import { Home, Zap, PieChart, Repeat, BarChart3, User } from 'lucide-react';
 import { ScreenType } from '../types';
 import { useSignalSync } from '../context/SignalSyncContext';
 
@@ -14,7 +14,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentScreen, setCurrentScreen 
     { id: 'home' as ScreenType, label: 'Home', icon: Home },
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap },
     { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart },
-    { id: 'aibot' as ScreenType, label: 'AIBot', icon: Bot },
+    { id: 'autotrade' as ScreenType, label: 'Auto-Trade', icon: Repeat },
     { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3 },
     { id: 'profile' as ScreenType, label: 'Profile', icon: User },
   ];

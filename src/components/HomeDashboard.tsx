@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Bell, BellRing, BellOff, Crown, Sparkles, Zap, BarChart3, Bot, PieChart, BookOpen, History,
-  Activity, Search, Send, TrendingUp, TrendingDown, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight, Layers
+  Activity, Search, Send, TrendingUp, TrendingDown, ArrowUpRight, Award, Headphones, Globe, Radio, Sliders, ChevronRight, Layers, Repeat
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { useAppData } from '../context/AppDataContext';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PORTFOLIO_TIMEZONE, formatLiveTimestamp } from '../utils/tradeOutcome';
 import {
@@ -51,6 +52,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
     toAcsbSignalFormat
   } = useSignalSync();
   const { user } = useAuth();
+  const { investPerTradeUsd, defaultLeverage, activeExchangeInfo, autoExecute, connectedCount } = useTradingSettings();
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushNotificationsEnabled());
   const [permState, setPermState] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
@@ -136,6 +138,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
   const features = [
     { id: 'signals' as ScreenType, label: 'Signals', icon: Zap, color: 'from-amber-500 to-yellow-400' },
     { id: 'scanner' as ScreenType, label: 'Scanner', icon: Search, color: 'from-blue-600 to-cyan-400' },
+    { id: 'autotrade' as ScreenType, label: 'Auto-Trade', icon: Repeat, color: 'from-blue-600 to-emerald-500' },
     { id: 'aibot' as ScreenType, label: 'AI Bot', icon: Bot, color: 'from-purple-600 to-indigo-500' },
     { id: 'analytics' as ScreenType, label: 'Analytics', icon: BarChart3, color: 'from-emerald-500 to-teal-400' },
     { id: 'portfolio' as ScreenType, label: 'Portfolio', icon: PieChart, color: 'from-pink-500 to-rose-400' },
@@ -358,7 +361,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                 className="min-h-[112px] bg-[#0B1B24] hover:bg-[#0F242E] border border-emerald-500/45 hover:border-emerald-400/75 rounded-2xl p-4 text-left transition-all active:scale-[0.98] cursor-pointer flex flex-col justify-between"
               >
                 <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 font-mono">
-                  +5.5% NET PROFIT
+                  +12.0% NET PROFIT
                 </div>
                 <div className="text-3xl font-extrabold text-emerald-400 font-mono tabular-nums leading-none my-1.5">
                   {win10TodayCount}
@@ -372,7 +375,7 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
                     ).length;
                     return slAfter10Count > 0
                       ? `Target Hit ✅ • ${slAfter10Count} SL after TP1`
-                      : 'Net 5.5% Locked ✅ →';
+                      : 'Net 12% Locked ✅ →';
                   })()}
                 </div>
               </button>
@@ -449,6 +452,26 @@ export const HomeDashboard: React.FC<HomeProps> = ({ setCurrentScreen, setSelect
             )}
           </div>
         )}
+      </button>
+
+      {/* Live Auto-Trading Quick Strip */}
+      <button
+        type="button"
+        onClick={() => setCurrentScreen('autotrade')}
+        className="w-full mb-5 bg-[#111827] hover:bg-slate-900/90 border border-slate-800 hover:border-blue-500/40 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+      >
+        <div className="min-w-0 truncate text-left">
+          <span className="font-bold text-white">{activeExchangeInfo?.name || 'Binance Futures'}</span>
+          <span className="text-slate-500 mx-1.5">·</span>
+          <span className="font-mono font-semibold text-slate-200 tabular-nums">
+            ${investPerTradeUsd.toFixed(0)}/trade · {defaultLeverage}x
+          </span>
+        </div>
+        <span className={`font-semibold text-[11px] shrink-0 whitespace-nowrap ${
+          connectedCount > 0 ? 'text-emerald-400' : 'text-blue-400'
+        }`}>
+          {autoExecute ? 'Auto ON' : connectedCount > 0 ? `${connectedCount}/5 Linked` : 'Setup →'}
+        </span>
       </button>
 
       {/* Quick Features Grid */}

@@ -37,7 +37,6 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
   const [notifFeedback, setNotifFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingNotif, setTestingNotif] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
-  const [autoTrade, setAutoTrade] = useState<boolean>(() => localStorage.getItem('acsb_auto_trade') === 'true');
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -51,51 +50,10 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
     return () => window.removeEventListener('acsb-push-pref-changed', syncNotifs);
   }, []);
 
-  // Exchange API Integration State (stored strictly in browser localStorage; empty until user saves)
-  const [selectedExchange, setSelectedExchange] = useState<'Binance' | 'Bybit' | 'OKX'>(() => {
-    const savedEx = localStorage.getItem('acsb_selected_exchange');
-    return savedEx === 'Bybit' || savedEx === 'OKX' ? savedEx : 'Binance';
-  });
-  const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem('acsb_api_key') || '');
-  const [apiSecret, setApiSecret] = useState<string>(() => localStorage.getItem('acsb_api_secret') || '');
-  const [showSecret, setShowSecret] = useState(false);
-  const [isTestingKeys, setIsTestingKeys] = useState(false);
-  const [keysConnected, setKeysConnected] = useState<boolean>(
-    () => Boolean(localStorage.getItem('acsb_api_key') && localStorage.getItem('acsb_api_secret'))
-  );
-  const [apiTestSuccess, setApiTestSuccess] = useState<string | null>(null);
   const [activeLlm, setActiveLlm] = useState<string>(() => localStorage.getItem('acsb_active_llm') || 'groq');
   const [voiceAlertsEnabled, setVoiceAlertsEnabled] = useState<boolean>(
     () => localStorage.getItem('acsb_voice_alerts_enabled') !== 'false'
   );
-
-  const handleTestAndSaveKeys = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanKey = apiKey.trim();
-    const cleanSecret = apiSecret.trim();
-    if (cleanKey.length < 8 || cleanSecret.length < 8) {
-      setApiTestSuccess('Please enter a valid exchange Read-Only API Key and Secret.');
-      return;
-    }
-    setIsTestingKeys(true);
-    setApiTestSuccess(null);
-
-    localStorage.setItem('acsb_selected_exchange', selectedExchange);
-    localStorage.setItem('acsb_api_key', cleanKey);
-    localStorage.setItem('acsb_api_secret', cleanSecret);
-    setKeysConnected(true);
-    setIsTestingKeys(false);
-    setApiTestSuccess(`${selectedExchange} Read-Only API Keys saved locally.`);
-    setTimeout(() => setApiTestSuccess(null), 4000);
-  };
-
-  const handleDisconnectKeys = () => {
-    setKeysConnected(false);
-    setApiKey('');
-    setApiSecret('');
-    localStorage.removeItem('acsb_api_key');
-    localStorage.removeItem('acsb_api_secret');
-  };
 
   const handleTogglePushAlerts = async () => {
     setNotifFeedback(null);
@@ -232,7 +190,7 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
             {[
               { key: 'newSignal' as const, label: 'New Signal Generated (BUY / SELL)' },
               { key: 'entryHit' as const, label: 'Entry Point Hit' },
-              { key: 'tpHit' as const, label: 'Target Hit (+5.5% Net ROI)' },
+              { key: 'tpHit' as const, label: 'Target Hit (+12.0% Net ROI)' },
               { key: 'slHit' as const, label: 'Stop Loss (SL) Hit' },
               { key: 'whaleAlerts' as const, label: 'Whale & High-Volatility Scanner Alerts' },
               { key: 'priceSummary' as const, label: 'Price Alerts & Daily Market Summary' }
@@ -346,134 +304,24 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
           </div>
         </div>
 
-        {/* NEW SECTION: Exchange API Key Integration (CRITICAL USER REQUIREMENT) */}
-        <div className="bg-[#131722]/95 border border-blue-500/40 p-4 rounded-3xl shadow-xl backdrop-blur-md">
-          <div className="flex items-center justify-between mb-2">
+        {/* Exchange API & Auto-Trading moved to dedicated Auto-Trading tab */}
+        <div className="bg-[#131722] border border-slate-800 p-4 rounded-2xl flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Key className="w-4 h-4 text-amber-400" />
-              <h2 className="text-sm font-extrabold text-white">Exchange API Key Integration</h2>
+              <Key className="w-4 h-4 text-blue-400 shrink-0" />
+              <h2 className="text-sm font-bold text-white truncate">Auto-Trading & Exchanges</h2>
             </div>
-            {keysConnected ? (
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 font-mono">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> Linked
-              </span>
-            ) : (
-              <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full font-bold">
-                Unlinked
-              </span>
-            )}
+            <p className="text-xs text-[#94A3B8] mt-1">
+              Manage Binance, Bybit, OKX, Bitget & Gate.io keys and custom margin per trade.
+            </p>
           </div>
-
-          <p className="text-xs text-[#94A3B8] mb-3 leading-relaxed">
-            Connect your exchange API keys to enable automated position tracking and live portfolio calculation.
-          </p>
-
-          {/* Critical Required Disclaimer */}
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-3 mb-4 text-[11px] text-amber-300 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div className="leading-snug">
-              <strong className="block text-amber-200 mb-0.5 font-bold">Read-Only Safety Guarantee:</strong>
-              Connect your Read-Only API keys for real-time portfolio tracking. Withdrawal permissions are NOT required.
-            </div>
-          </div>
-
-          {apiTestSuccess && (
-            <div className="bg-emerald-500/20 border border-emerald-500/40 rounded-2xl p-3 mb-3 text-emerald-400 text-xs flex items-center gap-2 font-bold animate-fadeIn">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{apiTestSuccess}</span>
-            </div>
-          )}
-
-          {/* Exchange Selector */}
-          <div className="mb-3">
-            <label className="text-[11px] font-semibold text-slate-300 block mb-1.5">Select Exchange</label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['Binance', 'Bybit', 'OKX'] as const).map(ex => (
-                <button
-                  key={ex}
-                  type="button"
-                  onClick={() => setSelectedExchange(ex)}
-                  className={`py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                    selectedExchange === ex
-                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
-                      : 'bg-[#0B0E14] border border-slate-800 text-[#94A3B8] hover:text-white'
-                  }`}
-                >
-                  {ex}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Form */}
-          <form onSubmit={handleTestAndSaveKeys} className="space-y-3">
-            <div>
-              <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                {selectedExchange} API Key
-              </label>
-              <input
-                type="text"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Enter read-only API Key"
-                className="w-full bg-[#0B0E14] border border-slate-800 focus:border-blue-500 rounded-xl p-3 text-xs text-white outline-none font-mono placeholder:text-slate-600"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                {selectedExchange} API Secret Key
-              </label>
-              <div className="relative">
-                <input
-                  type={showSecret ? 'text' : 'password'}
-                  value={apiSecret}
-                  onChange={(e) => setApiSecret(e.target.value)}
-                  placeholder="Enter read-only API Secret"
-                  className="w-full bg-[#0B0E14] border border-slate-800 focus:border-blue-500 rounded-xl p-3 pr-10 text-xs text-white outline-none font-mono placeholder:text-slate-600"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSecret(!showSecret)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                >
-                  {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex gap-2 pt-1">
-              <button
-                type="submit"
-                disabled={isTestingKeys}
-                className="flex-1 py-3 bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-blue-600/30 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-              >
-                {isTestingKeys ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Testing Handshake...</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="w-4 h-4 text-emerald-300" />
-                    <span>Connect & Save Keys</span>
-                  </>
-                )}
-              </button>
-
-              {keysConnected && (
-                <button
-                  type="button"
-                  onClick={handleDisconnectKeys}
-                  className="px-3.5 py-3 bg-rose-500/15 text-rose-400 border border-rose-500/30 rounded-xl text-xs font-bold hover:bg-rose-500/25 transition-all cursor-pointer"
-                >
-                  Disconnect
-                </button>
-              )}
-            </div>
-          </form>
+          <button
+            type="button"
+            onClick={() => setCurrentScreen('autotrade')}
+            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Open Tab
+          </button>
         </div>
 
         {/* NEW SECTION: Multi-LLM Fallback Router & Free AI Agents */}
@@ -761,25 +609,6 @@ export const SettingsScreen: React.FC<SettingsProps> = ({ setCurrentScreen }) =>
             </button>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t border-slate-800">
-            <div>
-              <div className="font-bold text-sm text-white">Auto-Copy Signals to Exchange</div>
-              <div className="text-xs text-[#94A3B8]">Execute trades automatically upon AI trigger</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !autoTrade;
-                setAutoTrade(next);
-                localStorage.setItem('acsb_auto_trade', String(next));
-              }}
-              className={`w-12 h-6 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
-                autoTrade ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
-              }`}
-            >
-              <div className="w-5 h-5 rounded-full bg-white shadow-md" />
-            </button>
-          </div>
         </div>
 
         <button

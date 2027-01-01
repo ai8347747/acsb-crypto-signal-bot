@@ -7,6 +7,7 @@ import { ScreenType } from '../types';
 import { TOP_50_SCANNED_COINS, ScannedCoin } from '../data/scannerData';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
 import { useAppData } from '../context/AppDataContext';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 import { PythonEngineStatusBadge } from './PythonEngineStatusBadge';
 import { ForwardTestDashboard } from './ForwardTestDashboard';
 
@@ -39,6 +40,14 @@ const COLOR_BY_SYMBOL = new Map(TOP_50_SCANNED_COINS.map(c => [c.symbol.toUpperC
 
 export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) => {
   const { syncedSignals, getPriceData, refetchNow, syncFromGitHub, pollError, isConnected, isWebSocketActive } = useSignalSync();
+  const {
+    investPerTradeUsd,
+    defaultLeverage,
+    autoExecute,
+    activeExchangeInfo,
+    connectedCount,
+    orders
+  } = useTradingSettings();
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
   const [activeView, setActiveView] = useState<'forward_test' | 'top50'>('forward_test');
   const [filter, setFilter] = useState<'All' | 'Strongest' | 'Gainers' | 'Losers'>('All');
@@ -146,7 +155,7 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
           </h1>
           <p className="text-xs text-blue-400 font-medium mt-1">
             {activeView === 'forward_test'
-              ? 'ALL Liquid Perps · 15m F3/F8 · ADX 14–42 · Score ≥ 80 · +5.5% / -8% 5x'
+              ? 'ALL Liquid Perps · 15m F3/F8 · Score ≥ 80 · +12% / -25% 5x'
               : universeCount !== null
                 ? `Live Multi-Exchange Universe (${universeCount} USDT pairs) · Top 50 Volume`
                 : 'Connecting to live multi-exchange 24hr ticker feed...'}
@@ -214,6 +223,44 @@ export const AnalyticsScreen: React.FC<AnalyticsProps> = ({ setCurrentScreen }) 
       <div className="mb-3 z-10 relative">
         <PythonEngineStatusBadge />
       </div>
+
+      {/* Live Auto-Trading & Exchange Execution Summary */}
+      <button
+        type="button"
+        onClick={() => setCurrentScreen('autotrade')}
+        className="w-full mb-3 z-10 relative bg-[#131722] border border-slate-800 hover:border-blue-500/40 rounded-2xl p-3 text-left transition-colors cursor-pointer"
+      >
+        <div className="flex items-center justify-between text-xs mb-2">
+          <span className="font-bold text-white">
+            {activeExchangeInfo?.name || 'Binance Futures'}
+            <span className="text-slate-500 font-normal mx-1.5">·</span>
+            <span className={activeExchangeInfo?.connected ? 'text-emerald-400' : 'text-amber-300'}>
+              {activeExchangeInfo?.connected ? 'Connected' : 'Not Connected'}
+            </span>
+          </span>
+          <span className="text-blue-400 font-semibold whitespace-nowrap">
+            {autoExecute ? 'Auto ON' : 'Manage →'}
+          </span>
+        </div>
+        <div className="grid grid-cols-4 gap-2 text-[11px] font-mono tabular-nums pt-2 border-t border-slate-800">
+          <div>
+            <div className="text-[10px] text-slate-400 font-sans">Invest/Trade</div>
+            <div className="font-bold text-white">${investPerTradeUsd.toFixed(0)} ({defaultLeverage}x)</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-400 font-sans">TP +12%</div>
+            <div className="font-bold text-emerald-400">+${(investPerTradeUsd * 0.12).toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-400 font-sans">SL -25%</div>
+            <div className="font-bold text-rose-400">-${(investPerTradeUsd * 0.25).toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-400 font-sans">Orders ({connectedCount}/5)</div>
+            <div className="font-bold text-white">{orders.filter((o) => o.status !== 'FAILED').length}</div>
+          </div>
+        </div>
+      </button>
 
       {activeView === 'forward_test' ? (
         <div className="z-10 relative">

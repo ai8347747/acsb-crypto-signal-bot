@@ -57,6 +57,16 @@ import {
   loadUnifiedHistoricalTrades,
   runBatchForensicsAudit
 } from './worker/forensicsServer';
+import {
+  loadAutoTradeConfig,
+  updateAutoTradeConfig,
+  getAllExchangeStatuses,
+  refreshConnectedBalances,
+  connectExchange,
+  disconnectExchange,
+  executeLiveFuturesOrder,
+  isSupportedExchange
+} from './worker/liveTradingClient';
 
 dotenv.config();
 
@@ -4690,6 +4700,127 @@ $${live.fmt(tp3Price)}
       res.json({ ok: true, batchAudit });
     } catch (err: any) {
       res.status(502).json({ ok: false, error: err?.message || 'Failed running batch forensics audit' });
+    }
+  });
+
+  // ---- Auto-Trading & Multi-Exchange Execution Endpoints (Server-Side Credential Boundary) ----
+  app.get('/api/trading/status', async (req, res) => {
+    try {
+      const cfg = loadAutoTradeConfig();
+      const refresh = String(req.query.refresh || '') === '1';
+      const exchanges = refresh ? await refreshConnectedBalances() : getAllExchangeStatuses();
+      res.json({
+        ok: true,
+        config: {
+          selectedExchange: cfg.selectedExchange,
+          investPerTradeUsd: cfg.investPerTradeUsd,
+          defaultLeverage: cfg.defaultLeverage,
+          maxOpenPositions: cfg.maxOpenPositions,
+          autoExecute: cfg.autoExecute,
+          updatedAtMs: cfg.updatedAtMs
+        },
+        exchanges,
+        orders: cfg.orders.slice(0, 50)
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed reading trading status' });
+    }
+  });
+
+  app.post('/api/trading/config', (req, res) => {
+    try {
+      const body = req.body || {};
+      const next = updateAutoTradeConfig({
+        selectedExchange: body.selectedExchange,
+        investPerTradeUsd: body.investPerTradeUsd,
+        defaultLeverage: body.defaultLeverage,
+        maxOpenPositions: body.maxOpenPositions,
+        autoExecute: body.autoExecute
+      });
+      res.json({
+        ok: true,
+        config: {
+          selectedExchange: next.selectedExchange,
+          investPerTradeUsd: next.investPerTradeUsd,
+          defaultLeverage: next.defaultLeverage,
+          maxOpenPositions: next.maxOpenPositions,
+          autoExecute: next.autoExecute,
+          updatedAtMs: next.updatedAtMs
+        }
+      });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Invalid trading configuration' });
+    }
+  });
+
+  app.post('/api/trading/exchanges/connect', async (req, res) => {
+    try {
+      const exchange = String(req.body?.exchange || '').toLowerCase();
+      if (!isSupportedExchange(exchange)) {
+        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+      }
+      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : '';
+      const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret : '';
+      const passphrase = typeof req.body?.passphrase === 'string' ? req.body.passphrase : undefined;
+
+      const result = await connectExchange(exchange, { apiKey, apiSecret, passphrase });
+      if (!result.ok) {
+        return res.status(400).json({ ok: false, error: result.error || 'Verification failed.', status: result.status });
+      }
+      res.json({ ok: true, status: result.status, exchanges: getAllExchangeStatuses() });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed verifying exchange credentials' });
+    }
+  });
+
+  app.post('/api/trading/exchanges/disconnect', (req, res) => {
+    try {
+      const exchange = String(req.body?.exchange || '').toLowerCase();
+      if (!isSupportedExchange(exchange)) {
+        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+      }
+      const status = disconnectExchange(exchange);
+      res.json({ ok: true, status, exchanges: getAllExchangeStatuses() });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed disconnecting exchange' });
+    }
+  });
+
+  app.post('/api/trading/execute', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const cfg = loadAutoTradeConfig();
+      const exchangeRaw = String(body.exchange || cfg.selectedExchange || '').toLowerCase();
+      if (!isSupportedExchange(exchangeRaw)) {
+        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+      }
+      const symbol = String(body.symbol || '').trim();
+      const direction = String(body.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
+      const marginUsd = body.marginUsd !== undefined ? Number(body.marginUsd) : cfg.investPerTradeUsd;
+      const leverage = body.leverage !== undefined ? Number(body.leverage) : cfg.defaultLeverage;
+      const entryPrice = body.entryPrice !== undefined ? Number(body.entryPrice) : undefined;
+      const tpPrice = body.tpPrice !== undefined ? Number(body.tpPrice) : null;
+      const slPrice = body.slPrice !== undefined ? Number(body.slPrice) : null;
+      const signalId = typeof body.signalId === 'string' ? body.signalId.slice(0, 120) : null;
+
+      const result = await executeLiveFuturesOrder({
+        exchange: exchangeRaw,
+        symbol,
+        direction,
+        marginUsd,
+        leverage,
+        entryPrice,
+        tpPrice,
+        slPrice,
+        signalId
+      });
+
+      if (!result.ok) {
+        return res.status(400).json({ ok: false, error: result.error, order: result.order });
+      }
+      res.json({ ok: true, order: result.order });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Order execution failed' });
     }
   });
 

@@ -7,6 +7,7 @@ import { ScreenType, CryptoSignal } from '../types';
 import { AcsbSignal, formatAcsbSignalExact } from '../data/scannerData';
 import { useSignalSync, formatElapsedPeriod, SyncedSignalItem } from '../context/SignalSyncContext';
 import { useAppData } from '../context/AppDataContext';
+import { useTradingSettings, SupportedExchangeId } from '../context/TradingSettingsContext';
 
 interface ScannerLockBlockItem {
   symbol: string;
@@ -47,6 +48,14 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
     toAcsbSignalFormat
   } = useSignalSync();
   const { forwardStatus } = useAppData();
+  const {
+    selectedExchange,
+    investPerTradeUsd,
+    defaultLeverage,
+    exchanges,
+    activeExchangeInfo,
+    executeSignalTrade
+  } = useTradingSettings();
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   const [filter, setFilter] = useState<'All' | 'LONG' | 'SHORT'>('All');
@@ -61,6 +70,56 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [deepLinkDetailSig, setDeepLinkDetailSig] = useState<SyncedSignalItem | null>(null);
   const [stateLockBlocks, setStateLockBlocks] = useState<ScannerLockBlockItem[]>([]);
+  const [tradeModalSig, setTradeModalSig] = useState<SyncedSignalItem | null>(null);
+  const [tradeExchange, setTradeExchange] = useState<SupportedExchangeId>(selectedExchange);
+  const [tradeMarginInput, setTradeMarginInput] = useState<string>(String(investPerTradeUsd));
+  const [tradeLevInput, setTradeLevInput] = useState<number>(defaultLeverage);
+  const [tradeSubmitting, setTradeSubmitting] = useState(false);
+  const [tradeFeedback, setTradeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const openTradeModal = (sig: SyncedSignalItem) => {
+    setTradeModalSig(sig);
+    setTradeExchange(selectedExchange);
+    setTradeMarginInput(String(investPerTradeUsd));
+    setTradeLevInput(sig.leverageNum || defaultLeverage);
+    setTradeFeedback(null);
+    setTradeSubmitting(false);
+  };
+
+  const confirmLiveOrder = async () => {
+    if (!tradeModalSig) return;
+    const marginVal = Number(tradeMarginInput);
+    if (!Number.isFinite(marginVal) || marginVal < 0.1 || marginVal > 100000) {
+      setTradeFeedback({ ok: false, text: 'Enter a margin between $0.10 and $100,000.' });
+      return;
+    }
+    setTradeSubmitting(true);
+    setTradeFeedback(null);
+    const tp1 = tradeModalSig.targets.find((t) => t.level === 1)?.price ?? null;
+    const res = await executeSignalTrade({
+      exchange: tradeExchange,
+      symbol: tradeModalSig.symbol,
+      direction: tradeModalSig.direction,
+      marginUsd: marginVal,
+      leverage: tradeLevInput,
+      entryPrice: tradeModalSig.entryPrice,
+      tpPrice: tp1,
+      slPrice: tradeModalSig.stopLossPrice || null,
+      signalId: tradeModalSig.id
+    });
+    setTradeSubmitting(false);
+    if (res.ok && res.order) {
+      setTradeFeedback({
+        ok: true,
+        text: `Order submitted on ${res.order.exchangeName}${res.order.exchangeOrderId ? ` (#${res.order.exchangeOrderId})` : ''}.`
+      });
+    } else {
+      setTradeFeedback({
+        ok: false,
+        text: res.error || 'Exchange rejected the order.'
+      });
+    }
+  };
 
   // Handle deep-linked signal focus: reset filters, scroll into view, highlight, and open detail modal
   useEffect(() => {
@@ -308,11 +367,17 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
         )}
       </div>
 
-      {/* Live Rule Summary Banner */}
-      <div className="bg-[#131722]/90 border border-slate-800 rounded-2xl px-3 py-2 mb-3 flex items-center justify-between text-[10px] backdrop-blur-md">
-        <span className="font-semibold text-slate-300">Same-Pair Mutex · Single Target</span>
-        <span className="text-emerald-400 font-mono font-bold">5x • +5.5% Net TP / -8.0% SL</span>
-      </div>
+      {/* Live Rule & Active Exchange Sizing Banner */}
+      <button
+        type="button"
+        onClick={() => setCurrentScreen('autotrade')}
+        className="w-full bg-[#131722]/90 border border-slate-800 hover:border-blue-500/40 rounded-2xl px-3 py-2 mb-3 flex items-center justify-between text-[10px] cursor-pointer transition-colors"
+      >
+        <span className="font-semibold text-slate-300 truncate">
+          {activeExchangeInfo?.name || 'Binance Futures'} · ${investPerTradeUsd.toFixed(0)}/trade · {defaultLeverage}x
+        </span>
+        <span className="text-emerald-400 font-mono font-bold shrink-0 ml-2">+12% TP / -25% SL</span>
+      </button>
 
       {/* Same-Pair Mutual Exclusion & Conflict Skipped Locks (Silent — Zero Telegram Alert) */}
       {combinedLockBlocks.length > 0 && (
@@ -381,7 +446,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Risk &amp; Confluence:</span>
-              <span className="text-emerald-400 font-bold">5x Max • +5.5% Net TP / -8.0% Net SL</span>
+              <span className="text-emerald-400 font-bold">5x Max • +12.0% Net TP / -25.0% Net SL</span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
               <span>Bot Scanner Schedule:</span>
@@ -495,7 +560,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                         <span>Verified 15m + 1H/4H Confluence ({syncedSig.score}%)</span>
                       </span>
                       <span className="text-[9px] bg-emerald-500 text-slate-950 font-black px-1.5 py-0.5 rounded">
-                        5x • +5.5% / -8.0% NET
+                        5x • +12% / -25% NET
                       </span>
                     </div>
                   )}
@@ -579,7 +644,7 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                     </span>
                   </div>
 
-                  {/* Single Target (+5.5% Net ROI after trading fees) */}
+                  {/* Single Target (+12.0% Net ROI after trading fees) */}
                   {(() => {
                     const tp1 = sig.scalpingTargets[0];
                     const syncedTarget = syncedSig.targets.find((t) => t.level === 1);
@@ -594,40 +659,60 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                       >
                         <div className="flex items-center justify-between text-[10px] mb-1">
                           <span className="font-bold uppercase tracking-wider text-emerald-400">
-                            Target (+5.5% Net ROI)
+                            Target (+12.0% Net ROI)
                           </span>
-                          <span className="text-slate-400">After 0.10% fee · BE @ +3.2%</span>
+                          <span className="text-slate-400">BE @ +7.0% → +0.5%</span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-black text-white">
                             {tp1?.price || 'N/A'} {isHit ? '✅ HIT' : ''}
                           </span>
                           <span className="font-black text-emerald-400">
-                            {tp1?.roi || '+5.5% Net ROI'}
+                            {tp1?.roi || '+12.0% Net ROI'}
                           </span>
                         </div>
                       </div>
                     );
                   })()}
 
-                  {/* Risk & Margin Info */}
-                  <div className="space-y-1 mb-4 bg-[#0B0E14] p-3 rounded-2xl border border-slate-800 font-mono text-[11px]">
+                  {/* Custom Investment & Risk Sizing Info */}
+                  <div className="space-y-1 mb-3 bg-[#0B0E14] p-3 rounded-2xl border border-slate-800 font-mono text-[11px] tabular-nums">
                     <div className="text-slate-300 flex items-center justify-between">
-                      <span>💼 Margin :</span>
-                      <span className="text-white font-bold">{sig.margin}</span>
+                      <span>Your Margin :</span>
+                      <span className="text-white font-bold">${investPerTradeUsd.toFixed(2)} ({defaultLeverage}x)</span>
                     </div>
                     <div className="text-slate-300 flex items-center justify-between">
-                      <span>📊 Position Size :</span>
-                      <span className="text-white font-bold">{sig.positionSize}</span>
+                      <span>Position Size :</span>
+                      <span className="text-white font-bold">${(investPerTradeUsd * defaultLeverage).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                     </div>
                     <div className="text-slate-300 flex items-center justify-between">
-                      <span>🎯 Risk / Reward (Net 5.5% Exit) :</span>
-                      <span className="text-emerald-400 font-bold">{sig.riskReward}</span>
+                      <span>Est. TP / SL :</span>
+                      <span className="font-bold">
+                        <span className="text-emerald-400">+${(investPerTradeUsd * 0.12).toFixed(2)}</span>
+                        <span className="text-slate-500 mx-1">/</span>
+                        <span className="text-rose-400">-${(investPerTradeUsd * 0.25).toFixed(2)}</span>
+                      </span>
                     </div>
                   </div>
 
+                  {/* Direct Live Trade Action */}
+                  <button
+                    type="button"
+                    onClick={() => openTradeModal(syncedSig)}
+                    className={`w-full mb-2.5 py-2.5 px-3 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      isLong
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white'
+                    }`}
+                  >
+                    <Zap className="w-4 h-4" />
+                    <span>
+                      Trade {sig.direction} on {activeExchangeInfo?.name || 'Binance Futures'} (${investPerTradeUsd.toFixed(0)})
+                    </span>
+                  </button>
+
                   {/* Action Buttons: Copy Signal & Send to Telegram */}
-                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div className="grid grid-cols-2 gap-2.5 pt-0.5">
                     <button
                       onClick={() => handleCopy(sig)}
                       className={`py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
@@ -885,6 +970,183 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
                   className="py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
                 >
                   Full Metrics & Chart →
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Multi-Exchange Live Order Execution Modal */}
+      {tradeModalSig && (() => {
+        const chosenEx = exchanges.find((e) => e.id === tradeExchange) || exchanges[0];
+        const parsedMargin = Number(tradeMarginInput);
+        const safeMargin = Number.isFinite(parsedMargin) && parsedMargin >= 5 ? parsedMargin : 0;
+        const posSize = safeMargin * tradeLevInput;
+        const tp1 = tradeModalSig.targets.find((t) => t.level === 1);
+        const isLongOrder = tradeModalSig.direction === 'LONG';
+        return (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[95] flex items-end sm:items-center justify-center p-4">
+            <div className="bg-[#131722] border border-slate-700 rounded-2xl p-5 max-w-sm w-full shadow-2xl space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-white">
+                    {tradeModalSig.pair} ·{' '}
+                    <span className={isLongOrder ? 'text-emerald-400' : 'text-rose-400'}>
+                      {tradeModalSig.direction} {tradeLevInput}x
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Market entry with attached TP (+12%) &amp; SL (-25%)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTradeModalSig(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label="Close trade modal"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div>
+                <label className="text-xs text-slate-400 block mb-1.5">Select Exchange</label>
+                <div className="grid grid-cols-5 gap-1 bg-[#0B0E14] p-1 rounded-xl border border-slate-800">
+                  {exchanges.map((ex) => (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      onClick={() => setTradeExchange(ex.id)}
+                      className={`py-2 px-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer truncate ${
+                        tradeExchange === ex.id
+                          ? 'bg-blue-600 text-white'
+                          : ex.connected
+                          ? 'text-emerald-400 hover:text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {ex.id === 'binance'
+                        ? 'Binance'
+                        : ex.id === 'bybit'
+                        ? 'Bybit'
+                        : ex.id === 'okx'
+                        ? 'OKX'
+                        : ex.id === 'bitget'
+                        ? 'Bitget'
+                        : 'Gate.io'}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between text-[11px] mt-1.5">
+                  <span className={chosenEx.connected ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
+                    {chosenEx.connected
+                      ? `${chosenEx.name} connected${chosenEx.availableBalanceUsd !== null ? ` ($${chosenEx.availableBalanceUsd.toFixed(2)})` : ''}`
+                      : `${chosenEx.name} not connected`}
+                  </span>
+                  {!chosenEx.connected && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTradeModalSig(null);
+                        setCurrentScreen('autotrade');
+                      }}
+                      className="text-blue-400 underline font-semibold cursor-pointer"
+                    >
+                      Connect Key
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="modal-margin-input" className="text-xs text-slate-400 block mb-1">
+                    Margin (USDT)
+                  </label>
+                  <input
+                    id="modal-margin-input"
+                    type="number"
+                    min={0.1}
+                    max={100000}
+                    step="any"
+                    value={tradeMarginInput}
+                    onChange={(e) => setTradeMarginInput(e.target.value)}
+                    className="w-full bg-[#0B0E14] border border-slate-700 focus:border-blue-500 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white tabular-nums outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="modal-lev-select" className="text-xs text-slate-400 block mb-1">
+                    Leverage
+                  </label>
+                  <select
+                    id="modal-lev-select"
+                    value={tradeLevInput}
+                    onChange={(e) => setTradeLevInput(Number(e.target.value))}
+                    className="w-full bg-[#0B0E14] border border-slate-700 focus:border-blue-500 rounded-xl px-3 py-2 text-sm font-mono font-bold text-white outline-none"
+                  >
+                    {[1, 2, 3, 5, 10, 15, 20, 30, 50].map((l) => (
+                      <option key={l} value={l}>
+                        {l}x
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {posSize > 0 && posSize < 5 && (
+                <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2">
+                  Order size (${posSize.toFixed(2)}) is below Binance&apos;s $5 minimum notional. Use at least ${(5 / Math.max(1, tradeLevInput)).toFixed(2)} margin at {tradeLevInput}x.
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800 text-xs font-mono tabular-nums">
+                <div>
+                  <div className="text-[10px] text-slate-400 font-sans">Size</div>
+                  <div className="font-bold text-white">${posSize.toFixed(0)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 font-sans">TP (+12%)</div>
+                  <div className="font-bold text-emerald-400">
+                    {tp1 ? `$${tp1.priceFormatted}` : '--'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-slate-400 font-sans">SL (-25%)</div>
+                  <div className="font-bold text-rose-400">
+                    ${tradeModalSig.stopLossFormatted}
+                  </div>
+                </div>
+              </div>
+
+              {tradeFeedback && (
+                <div
+                  className={`text-xs rounded-xl px-3 py-2 border ${
+                    tradeFeedback.ok
+                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                      : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+                  }`}
+                >
+                  {tradeFeedback.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTradeModalSig(null)}
+                  className="py-2.5 rounded-xl bg-[#0B0E14] border border-slate-700 text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={tradeSubmitting || safeMargin < 5}
+                  onClick={() => void confirmLiveOrder()}
+                  className={`py-2.5 rounded-xl text-xs font-extrabold text-white cursor-pointer disabled:opacity-50 ${
+                    isLongOrder ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'
+                  }`}
+                >
+                  {tradeSubmitting ? 'Placing Order...' : `Place ${tradeModalSig.direction} Order`}
                 </button>
               </div>
             </div>

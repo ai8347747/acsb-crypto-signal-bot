@@ -1,0 +1,9 @@
+{
+  "selectedExchange": "binance",
+  "investPerTradeUsd": 25,
+  "defaultLeverage": 5,
+  "maxOpenPositions": 3,
+  "autoExecute": false,
+  "updatedAtMs": 1798780261564,
+  "orders": []
+}

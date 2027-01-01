@@ -10,6 +10,7 @@ import { TradeForensicsDashboard } from './components/TradeForensicsDashboard';
 import { BookmapCoinglassTerminal } from './components/BookmapCoinglassTerminal';
 import { AiAnalysisScreen } from './components/AiAnalysisScreen';
 import { AIBotScreen } from './components/AIBotScreen';
+import { AutoTradingScreen } from './components/AutoTradingScreen';
 import { AnalyticsScreen } from './components/AnalyticsScreen';
 import { PortfolioScreen } from './components/PortfolioScreen';
 import { TradingJournalScreen } from './components/TradingJournalScreen';
@@ -25,6 +26,7 @@ import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { Navbar } from './components/Navbar';
 import { SignalSyncProvider, useSignalSync, SyncedSignalItem } from './context/SignalSyncContext';
 import { AppDataProvider, useAppData } from './context/AppDataContext';
+import { TradingSettingsProvider } from './context/TradingSettingsContext';
 import { AuthProvider } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AlertCircle, X, RefreshCw } from 'lucide-react';
@@ -34,6 +36,10 @@ const VALID_TAB_SCREENS: Record<string, ScreenType> = {
   signals: 'signals',
   portfolio: 'portfolio',
   aibot: 'aibot',
+  autotrade: 'autotrade',
+  autotrading: 'autotrade',
+  'auto-trading': 'autotrade',
+  trade: 'autotrade',
   analytics: 'analytics',
   profile: 'profile',
   indicators: 'indicators',
@@ -302,6 +308,7 @@ function AppContent() {
         )}
         {currentScreen === 'ai-analysis' && <AiAnalysisScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'aibot' && <AIBotScreen setCurrentScreen={setCurrentScreen} />}
+        {currentScreen === 'autotrade' && <AutoTradingScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'analytics' && <AnalyticsScreen setCurrentScreen={setCurrentScreen} />}
         {currentScreen === 'portfolio' && (
           <PortfolioScreen
@@ -371,11 +378,13 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <AuthProvider>
-        <SignalSyncProvider>
-          <AppDataProvider>
-            <AppContent />
-          </AppDataProvider>
-        </SignalSyncProvider>
+        <TradingSettingsProvider>
+          <SignalSyncProvider>
+            <AppDataProvider>
+              <AppContent />
+            </AppDataProvider>
+          </SignalSyncProvider>
+        </TradingSettingsProvider>
       </AuthProvider>
     </AppErrorBoundary>
   );

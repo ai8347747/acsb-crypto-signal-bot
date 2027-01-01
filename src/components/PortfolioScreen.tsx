@@ -34,6 +34,7 @@ import {
 } from '../context/SignalSyncContext';
 import { SlPostMortemDrawer } from './SlPostMortemDrawer';
 import { classifyTradeOutcome } from '../utils/tradeOutcome';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 
 interface PortfolioProps {
   setCurrentScreen: (screen: ScreenType) => void;
@@ -130,6 +131,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
     refetchNow,
     resetSyncedSignals
   } = useSignalSync();
+  const { selectedExchange, investPerTradeUsd, activeExchangeInfo, connectedCount } = useTradingSettings();
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [breakdownTab, setBreakdownTab] = useState<'session' | 'pair'>('session');
@@ -223,7 +225,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
           : outcome.displayRoiPct;
 
-      const pnlUsd = (sig.margin * roiPct) / 100;
+      const pnlUsd = (investPerTradeUsd * roiPct) / 100;
       cumulativePnl += pnlUsd;
       if (cumulativePnl > peakPnl) peakPnl = cumulativePnl;
       const dd = peakPnl - cumulativePnl;
@@ -294,7 +296,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
       sessionStats,
       pairStats
     };
-  }, [allPortfolioSignals, getLivePrice]);
+  }, [allPortfolioSignals, getLivePrice, investPerTradeUsd]);
 
   // Render Lightweight Charts Equity Curve
   useEffect(() => {
@@ -458,7 +460,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           ? computeLevelRoiPct(sig.direction, sig.entryPrice, livePrice, sig.leverageNum)
           : outcome.displayRoiPct;
 
-      const pnlUsd = (sig.margin * roiPct) / 100;
+      const pnlUsd = (investPerTradeUsd * roiPct) / 100;
 
       // Exact MAE (Max Adverse Excursion) & MFE (Max Favorable Excursion)
       const rawMfePct =
@@ -522,17 +524,17 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
         maxHitTpRoi,
         mfePct: rawMfePct,
         maePct: rawMaePct,
-        mfeUsd: (sig.margin * rawMfePct) / 100,
-        maeUsd: (sig.margin * rawMaePct) / 100,
+        mfeUsd: (investPerTradeUsd * rawMfePct) / 100,
+        maeUsd: (investPerTradeUsd * rawMaePct) / 100,
         tp1Price,
         tp2Price,
         effectiveSl,
         tp1ProgressPct: Math.min(100, Math.round(tp1ProgressRatio * 100)),
         progressPct,
-        positionSize: sig.margin * sig.leverageNum
+        positionSize: investPerTradeUsd * sig.leverageNum
       };
     });
-  }, [sourceSignals, getLivePrice, getPriceData]);
+  }, [sourceSignals, getLivePrice, getPriceData, investPerTradeUsd]);
 
   const getStatusPillConfig = (outcome: ReturnType<typeof classifyTradeOutcome>) => {
     if (outcome.isTenPercentWin) {
@@ -1350,7 +1352,7 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
 
                 <div className="flex items-center justify-between text-[11px] text-[#94A3B8] font-mono tabular-nums">
                   <span>
-                    Margin: ${sig.margin.toFixed(0)} • Size: ${sig.positionSize.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                    Margin: ${investPerTradeUsd.toFixed(0)} • Size: ${sig.positionSize.toLocaleString('en-US', { maximumFractionDigits: 0 })}
                   </span>
                   <button
                     type="button"
@@ -1375,20 +1377,20 @@ export const PortfolioScreen: React.FC<PortfolioProps> = ({
           </div>
           <div className="flex-1 min-w-0">
             <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
-              <span>Automate with Read-Only API Keys</span>
-              <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.5 rounded font-bold">
-                Safe
+              <span>Live Exchange Auto-Trading</span>
+              <span className="text-[9px] bg-emerald-500/20 text-emerald-400 px-1.5 py-0.5 rounded font-bold tabular-nums">
+                {connectedCount}/5 Linked
               </span>
             </div>
             <p className="text-[10px] text-[#94A3B8] mt-1 leading-relaxed">
-              Connect Read-Only exchange keys for real-time balance sync without withdrawal permissions.
+              Active: {activeExchangeInfo?.name || selectedExchange.toUpperCase()} • ${investPerTradeUsd.toFixed(0)} per trade. Connect futures API keys with withdrawals disabled.
             </p>
             <button
               type="button"
-              onClick={() => setCurrentScreen('settings')}
+              onClick={() => setCurrentScreen('autotrade')}
               className="mt-2 text-xs font-bold text-blue-400 hover:text-blue-300 flex items-center gap-1 cursor-pointer"
             >
-              <span>Configure API Keys in Settings →</span>
+              <span>Manage in Auto-Trading →</span>
             </button>
           </div>
         </div>

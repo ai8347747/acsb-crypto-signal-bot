@@ -6,6 +6,7 @@ export type ScreenType =
   | 'indicators'
   | 'ai-analysis'
   | 'aibot'
+  | 'autotrade'
   | 'analytics'
   | 'portfolio'
   | 'journal'

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   ArrowLeft, TrendingUp, ShieldCheck, Copy, CheckCircle2, Bot, MessageSquare, Send,
-  Award, Activity, BarChart3, Scale, Check, XCircle
+  Award, Activity, BarChart3, Scale, Check, XCircle, Zap
 } from 'lucide-react';
 import { ScreenType, CryptoSignal } from '../types';
 import { useSignalSync, formatDynamicPrice } from '../context/SignalSyncContext';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 
 interface DetailProps {
   signal: CryptoSignal | null;
@@ -79,6 +80,15 @@ function computeRsi14(closes: number[]): number | null {
 
 export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentScreen }) => {
   const { syncedSignals, toAcsbSignalFormat, getPriceData, pollError, isConnected, isWebSocketActive } = useSignalSync();
+  const {
+    selectedExchange,
+    investPerTradeUsd,
+    defaultLeverage,
+    activeExchangeInfo,
+    executeSignalTrade
+  } = useTradingSettings();
+  const [tradeBusy, setTradeBusy] = useState(false);
+  const [tradeResult, setTradeResult] = useState<{ ok: boolean; text: string } | null>(null);
   const hasFeedError = Boolean(pollError && !isConnected && !isWebSocketActive);
 
   const activeSignal: CryptoSignal | null = useMemo(() => {
@@ -684,10 +694,62 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
           </p>
         </div>
 
+        {tradeResult && (
+          <div
+            className={`mb-3 rounded-xl px-3 py-2 text-xs border ${
+              tradeResult.ok
+                ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/35 text-rose-300'
+            }`}
+          >
+            {tradeResult.text}
+          </div>
+        )}
+
+        <button
+          type="button"
+          disabled={tradeBusy}
+          onClick={async () => {
+            setTradeBusy(true);
+            setTradeResult(null);
+            const matched = syncedSignals.find((s) => s.id === activeSignal.id);
+            const tp1Price = matched?.targets.find((t) => t.level === 1)?.price ?? null;
+            const res = await executeSignalTrade({
+              exchange: selectedExchange,
+              symbol: rawSymbol,
+              direction: activeSignal.type === 'SELL' ? 'SHORT' : 'LONG',
+              marginUsd: investPerTradeUsd,
+              leverage: matched?.leverageNum || defaultLeverage,
+              entryPrice: matched?.entryPrice || liveTick?.price,
+              tpPrice: tp1Price,
+              slPrice: matched?.stopLossPrice || null,
+              signalId: activeSignal.id
+            });
+            setTradeBusy(false);
+            setTradeResult(
+              res.ok && res.order
+                ? { ok: true, text: `Order placed on ${res.order.exchangeName} (${res.order.status}).` }
+                : { ok: false, text: res.error || 'Exchange rejected the order. Check Auto-Trading tab.' }
+            );
+          }}
+          className={`w-full mb-2.5 py-3.5 rounded-2xl text-white font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
+            activeSignal.type === 'SELL'
+              ? 'bg-rose-600 hover:bg-rose-500'
+              : 'bg-emerald-600 hover:bg-emerald-500'
+          }`}
+        >
+          <Zap className="w-4 h-4" />
+          <span>
+            {tradeBusy
+              ? 'Submitting Order...'
+              : `Trade ${activeSignal.type === 'SELL' ? 'SHORT' : 'LONG'} on ${activeExchangeInfo?.name || 'Binance Futures'} ($${investPerTradeUsd.toFixed(0)})`}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={() => setCurrentScreen('scanner')}
-          className="w-full py-4 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-2xl shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full py-3.5 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-600 text-white font-bold rounded-2xl shadow-xl shadow-blue-600/30 flex items-center justify-center gap-2 cursor-pointer"
         >
           <span>Inspect Live Market Scanner</span>
           <TrendingUp className="w-5 h-5" />

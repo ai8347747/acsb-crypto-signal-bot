@@ -20,6 +20,7 @@ import {
 import { ScreenType } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useSignalSync, computeLevelRoiPct } from '../context/SignalSyncContext';
+import { useTradingSettings } from '../context/TradingSettingsContext';
 import { PWAInstallButton } from './PWAInstallButton';
 import { classifyTradeOutcome, computeDecidedWinRatePct } from '../utils/tradeOutcome';
 import {
@@ -44,6 +45,7 @@ function getInitials(name: string, email: string | null): string {
 export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
   const { user, isGuest, logout } = useAuth();
   const { syncedSignals, closedSignals, getLivePrice } = useSignalSync();
+  const { investPerTradeUsd } = useTradingSettings();
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [backupStatus, setBackupStatus] = useState<PermanentBackupStatus | null>(null);
@@ -119,7 +121,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
         roiPct = outcome.displayRoiPct;
       }
 
-      totalPnlUsd += (sig.margin * roiPct) / 100;
+      totalPnlUsd += (investPerTradeUsd * roiPct) / 100;
     });
 
     return {
@@ -128,7 +130,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       netPnlLabel: `${totalPnlUsd >= 0 ? '+' : '-'}$${Math.abs(totalPnlUsd).toFixed(2)}`,
       isPositive: totalPnlUsd >= 0
     };
-  }, [syncedSignals, closedSignals, getLivePrice]);
+  }, [syncedSignals, closedSignals, getLivePrice, investPerTradeUsd]);
 
   const handleLogout = async () => {
     setErrorMsg(null);
@@ -302,7 +304,7 @@ export const ProfileScreen: React.FC<ProfileProps> = ({ setCurrentScreen }) => {
       {/* Menu options */}
       <div className="space-y-2 mb-6">
         {[
-          { label: 'Exchange API Keys (Binance / Bybit)', icon: Key, screen: 'settings' as ScreenType },
+          { label: 'Auto-Trading & Exchanges (5 Exchanges)', icon: Key, screen: 'autotrade' as ScreenType },
           { label: 'Signal History & Calendar', icon: History, screen: 'history' as ScreenType },
           { label: 'Telegram Bot & Channel', icon: Send, screen: 'telegram' as ScreenType },
           { label: 'Live Performance Rankings', icon: Award, screen: 'leaderboard' as ScreenType },
