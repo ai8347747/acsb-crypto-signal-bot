@@ -219,26 +219,7 @@ export const SignalDetailsScreen: React.FC<DetailProps> = ({ signal, setCurrentS
             break;
           }
         } catch {
-          // Try next endpoint
-        }
-      }
-
-      if (!rows) {
-        try {
-          const bybitRes = await fetch(
-            `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(rawSymbol)}&interval=60&limit=30`
-          );
-          if (bybitRes.ok) {
-            const bybitJson = await bybitRes.json();
-            const list = Array.isArray(bybitJson?.result?.list) ? bybitJson.result.list : [];
-            if (list.length > 0) {
-              rows = [...list]
-                .reverse()
-                .map((k: string[]) => [Number(k[0]), String(k[1]), String(k[2]), String(k[3]), String(k[4]), String(k[5])]);
-            }
-          }
-        } catch {
-          // Non-fatal Bybit fallback
+          // Try next Binance endpoint
         }
       }
 

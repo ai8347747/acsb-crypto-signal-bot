@@ -1014,32 +1014,10 @@ export const SignalsScreen: React.FC<SignalsProps> = ({
               </div>
 
               <div>
-                <label className="text-xs text-slate-400 block mb-1.5">Select Exchange</label>
-                <div className="grid grid-cols-5 gap-1 bg-[#0B0E14] p-1 rounded-xl border border-slate-800">
-                  {exchanges.map((ex) => (
-                    <button
-                      key={ex.id}
-                      type="button"
-                      onClick={() => setTradeExchange(ex.id)}
-                      className={`py-2 px-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer truncate ${
-                        tradeExchange === ex.id
-                          ? 'bg-blue-600 text-white'
-                          : ex.connected
-                          ? 'text-emerald-400 hover:text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {ex.id === 'binance'
-                        ? 'Binance'
-                        : ex.id === 'bybit'
-                        ? 'Bybit'
-                        : ex.id === 'okx'
-                        ? 'OKX'
-                        : ex.id === 'bitget'
-                        ? 'Bitget'
-                        : 'Gate.io'}
-                    </button>
-                  ))}
+                <label className="text-xs text-slate-400 block mb-1.5">Exchange</label>
+                <div className="bg-[#0B0E14] border border-slate-800 rounded-xl px-3 py-2 flex items-center justify-between text-xs">
+                  <span className="font-bold text-white">Binance Futures</span>
+                  <span className="font-mono text-[11px] text-slate-400">USD-M Perpetual · ISOLATED</span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] mt-1.5">
                   <span className={chosenEx.connected ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>

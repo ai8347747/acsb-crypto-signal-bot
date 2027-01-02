@@ -604,7 +604,7 @@ export class ConfluenceStateStore {
         text: html,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        disable_notification: true
+        disable_notification: Boolean(disableNotification)
       };
       if (reply_markup) {
         payload.reply_markup = reply_markup;

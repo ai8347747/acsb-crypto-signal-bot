@@ -1129,7 +1129,7 @@ export class AcsbScannerService {
       text: html,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-      disable_notification: true
+      disable_notification: Boolean(options?.silent)
     };
     if (options?.reply_markup) {
       payload.reply_markup = options.reply_markup;
@@ -1292,7 +1292,7 @@ export class AcsbScannerService {
             text: html,
             parse_mode: 'HTML',
             disable_web_page_preview: true,
-            disable_notification: true
+            disable_notification: false
           })
         });
         chatDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
@@ -1321,7 +1321,7 @@ export class AcsbScannerService {
             chat_id: adminChatId,
             text: `🔔 <b>ACSB Admin Channel Verified</b>\nBot: @${botInfo?.result?.username || 'acsb_bot'}`,
             parse_mode: 'HTML',
-            disable_notification: true
+            disable_notification: false
           })
         });
         adminDelivery = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
@@ -1411,6 +1411,7 @@ export class AcsbScannerService {
       form.append('chat_id', chatId);
       form.append('caption', captionHtml.slice(0, 990));
       form.append('parse_mode', 'HTML');
+      form.append('disable_notification', 'false');
       if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
       form.append('photo', new Blob([new Uint8Array(pngBuffer)], { type: 'image/png' }), 'deltariver-signal.png');
       const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
@@ -1845,6 +1846,18 @@ export class AcsbScannerService {
         trade.stopLoss = beStop;
         mutated = true;
         void syncBreakevenStopOnBinance(trade.symbol, trade.direction, beStop).catch(() => null);
+        const beArmedHtml = [
+          `🛡️ <b>BE ARMED · ${escapeHtml(trade.pair)}</b> (${trade.direction} ${lev}x)`,
+          `• Live ROI reached <b>+${liveNet.toFixed(2)}%</b>`,
+          `• Stop-Loss moved to Breakeven: <code>$${formatPrice(beStop)}</code> (+${BE_LOCK_NET_ROI_PCT.toFixed(1)}% Net lock)`,
+          `• Entry: <code>$${formatPrice(trade.entryPrice)}</code> | TP: <code>$${formatPrice(trade.tp1)}</code>`
+        ].join('\n');
+        void this.sendTelegram(beArmedHtml, {
+          adminOnly: false,
+          silent: false,
+          reply_to_message_id: trade.telegramMessageId || undefined,
+          allow_sending_without_reply: true
+        }).catch(() => null);
       }
 
       trade.grossPnlPct = computeForwardTradeGrossPct(trade, px);

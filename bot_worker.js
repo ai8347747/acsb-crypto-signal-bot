@@ -3039,7 +3039,7 @@ async function sendTelegramPhotoWithFallback(token, chatId, pngBuffer, captionHt
           caption: captionHtml,
           parse_mode: 'HTML',
           reply_markup: options.reply_markup || undefined,
-          disable_notification: true
+          disable_notification: Boolean(options.disable_notification)
         }),
         signal: relayCtrl.signal
       });
@@ -3060,7 +3060,7 @@ async function sendTelegramPhotoWithFallback(token, chatId, pngBuffer, captionHt
   try {
     const form = new FormData();
     form.append('chat_id', String(chatId));
-    form.append('disable_notification', 'true');
+    form.append('disable_notification', options.disable_notification ? 'true' : 'false');
     form.append('caption', String(captionHtml || '').slice(0, 990));
     form.append('parse_mode', 'HTML');
     if (options.reply_markup) {
@@ -3119,7 +3119,7 @@ async function sendTelegramMessage(token, chatId, htmlText, options = {}) {
     text: htmlText,
     parse_mode: 'HTML',
     disable_web_page_preview: true,
-    disable_notification: true
+    disable_notification: Boolean(options.disable_notification)
   };
   if (options.reply_markup) body.reply_markup = options.reply_markup;
   if (Number.isFinite(Number(options.reply_to_message_id)) && Number(options.reply_to_message_id) > 0) {
@@ -3241,7 +3241,7 @@ async function maybeSendHeartbeat(botToken, chatId, state, options = {}) {
   const effectiveState = state || workerMetrics.lastState || (await loadState().catch(() => null));
   const html = buildHeartbeatHtml(effectiveState, { shutdownReason: reason });
   const timeoutMs = Number(options.timeoutMs || (reason ? 4_500 : 8_000));
-  const res = await sendTelegramMessage(botToken, chatId, html, { timeoutMs });
+  const res = await sendTelegramMessage(botToken, chatId, html, { timeoutMs, disable_notification: true });
   if (res.ok) {
     workerMetrics.lastHeartbeatAtMs = now;
     if (effectiveState && typeof effectiveState === 'object') {
@@ -3533,6 +3533,18 @@ async function evaluateActiveSignals(state, livePrices, botToken, chatId, nowMs,
         console.log(
           `[Classic Worker] BE ARMED (+${BE_TRIGGER_NET_ROI_PCT}%->+${BE_LOCK_NET_ROI_PCT}%): ${sig.pair} ${sig.direction} SL -> ${sig.stopLossFormatted}`
         );
+        if (botToken && chatId) {
+          const beArmedHtml = [
+            `🛡️ <b>BE ARMED · ${escapeHtmlText(sig.pair)}</b> (${sig.direction} ${lev}x)`,
+            `• Peak ROI reached <b>+${bestNetRoi.toFixed(2)}%</b>`,
+            `• Stop-Loss locked at Breakeven: <code>$${sig.stopLossFormatted}</code> (+${BE_LOCK_NET_ROI_PCT.toFixed(1)}% Net)`,
+            `• Entry: <code>$${formatDynamicPrice(sig.entryPrice)}</code>`
+          ].join('\n');
+          await sendTelegramMessage(botToken, chatId, beArmedHtml, {
+            reply_to_message_id: sig.telegramMessageId || undefined,
+            disable_notification: false
+          }).catch(() => null);
+        }
       }
     };
 

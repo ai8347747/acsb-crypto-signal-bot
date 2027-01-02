@@ -8,7 +8,7 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'auto-trading-config.json');
 
-export type SupportedExchangeId = 'binance' | 'bybit' | 'okx' | 'bitget' | 'gateio';
+export type SupportedExchangeId = 'binance';
 
 export interface ExchangeMeta {
   id: SupportedExchangeId;
@@ -25,34 +25,6 @@ export const SUPPORTED_EXCHANGES: ExchangeMeta[] = [
     requiresPassphrase: false,
     futuresLabel: 'USD-M Perpetual',
     apiDocsUrl: 'https://www.binance.com/en/my/settings/api-management'
-  },
-  {
-    id: 'bybit',
-    name: 'Bybit',
-    requiresPassphrase: false,
-    futuresLabel: 'Linear USDT Perp',
-    apiDocsUrl: 'https://www.bybit.com/app/user/api-management'
-  },
-  {
-    id: 'okx',
-    name: 'OKX',
-    requiresPassphrase: true,
-    futuresLabel: 'USDT-SWAP Perp',
-    apiDocsUrl: 'https://www.okx.com/account/my-api'
-  },
-  {
-    id: 'bitget',
-    name: 'Bitget',
-    requiresPassphrase: true,
-    futuresLabel: 'USDT-FUTURES',
-    apiDocsUrl: 'https://www.bitget.com/account/newapi'
-  },
-  {
-    id: 'gateio',
-    name: 'Gate.io',
-    requiresPassphrase: false,
-    futuresLabel: 'USDT Futures',
-    apiDocsUrl: 'https://www.gate.io/myaccount/api_key_manage'
   }
 ];
 
@@ -61,7 +33,7 @@ const EXCHANGE_MAP = new Map<SupportedExchangeId, ExchangeMeta>(
 );
 
 export function isSupportedExchange(value: unknown): value is SupportedExchangeId {
-  return typeof value === 'string' && EXCHANGE_MAP.has(value.toLowerCase() as SupportedExchangeId);
+  return typeof value === 'string' && value.toLowerCase() === 'binance';
 }
 
 export interface ExchangeCredentials {
@@ -183,7 +155,7 @@ const DEFAULT_CONFIG: PersistedAutoTradeConfig = {
   selectedExchange: 'binance',
   investPerTradeUsd: 1,
   defaultLeverage: 10,
-  maxOpenPositions: 3,
+  maxOpenPositions: 6,
   autoExecute: false,
   updatedAtMs: Date.now(),
   orders: []
@@ -199,6 +171,119 @@ const envStatusCache = new Map<
 
 let cachedConfig: PersistedAutoTradeConfig | null = null;
 const inFlightSymbols = new Set<string>();
+
+// Live Binance Telegram event tracker (prevents duplicate alerts and seeds silently on boot)
+interface TrackedBinancePosition {
+  symbol: string;
+  direction: 'LONG' | 'SHORT';
+  entryPrice: number;
+  positionAmt: number;
+  leverage: number;
+  isolatedMarginUsd: number;
+  slPrice: number | null;
+  tpPrice: number | null;
+}
+let binanceWatcherSeeded = false;
+let binanceWatcherInFlight = false;
+let lastSeenRealizedTimeMs = 0;
+const seenBinancePositions = new Map<string, TrackedBinancePosition>();
+const suppressedProtectionAlertKeys = new Map<string, number>();
+
+function escapeTelegramHtml(input: unknown): string {
+  return String(input ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function fmtAlertPrice(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val) || val <= 0) return '—';
+  if (val >= 1000) return `$${val.toFixed(2)}`;
+  if (val >= 1) return `$${val.toFixed(4)}`;
+  if (val >= 0.01) return `$${val.toFixed(5)}`;
+  return `$${val.toFixed(7)}`;
+}
+
+function fmtSignedUsd(val: number): string {
+  const safe = Number.isFinite(val) ? val : 0;
+  return `${safe >= 0 ? '+' : '-'}$${Math.abs(safe).toFixed(4)}`;
+}
+
+async function sendLiveTradingTelegramAlert(html: string): Promise<boolean> {
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!token || !chatId || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+    return false;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: html,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        disable_notification: false
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    return Boolean(data?.ok);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function markPositionKnownForTelegram(pos: TrackedBinancePosition): void {
+  const key = `${pos.symbol}:${pos.direction}`;
+  seenBinancePositions.set(key, pos);
+  suppressedProtectionAlertKeys.set(key, Date.now());
+}
+
+function notifyLiveOrderFilled(order: ExecutedOrderRecord): void {
+  const dirIcon = order.direction === 'LONG' ? '🟢' : '🔴';
+  const slLabel =
+    order.slPrice && order.slPrice > 0
+      ? `${fmtAlertPrice(order.slPrice)} (${order.slStatus || 'LIVE'})`
+      : 'NONE';
+  const tpLabel =
+    order.tpPrice && order.tpPrice > 0
+      ? `${fmtAlertPrice(order.tpPrice)} (${order.tpStatus || 'LIVE'})`
+      : 'NONE';
+  const lines = [
+    `${dirIcon} <b>LIVE ${escapeTelegramHtml(order.direction)} OPENED (EP)</b>`,
+    `• <b>Pair:</b> ${escapeTelegramHtml(order.symbol)} (${escapeTelegramHtml(order.exchangeName)})`,
+    `• <b>Mode:</b> ${escapeTelegramHtml(order.source || 'MANUAL')} · $${order.marginUsd.toFixed(2)} ${escapeTelegramHtml(order.marginMode || 'ISOLATED')} @ ${order.leverage}x (Size: $${order.positionSizeUsd.toFixed(2)})`,
+    `• <b>EP (Entry):</b> ${fmtAlertPrice(order.entryPrice)} · <b>Qty:</b> ${order.quantity}`,
+    `• <b>SL:</b> ${escapeTelegramHtml(slLabel)}`,
+    `• <b>TP:</b> ${escapeTelegramHtml(tpLabel)}`
+  ];
+  if (order.exchangeOrderId) {
+    lines.push(`• <b>Order ID:</b> <code>${escapeTelegramHtml(order.exchangeOrderId)}</code>`);
+  }
+  if (order.protectionWarning) {
+    lines.push(`⚠️ <b>Warning:</b> ${escapeTelegramHtml(order.protectionWarning)}`);
+  }
+  if (order.exchange === 'binance') {
+    markPositionKnownForTelegram({
+      symbol: order.symbol,
+      direction: order.direction,
+      entryPrice: order.entryPrice,
+      positionAmt: order.quantity,
+      leverage: order.leverage,
+      isolatedMarginUsd: order.marginUsd,
+      slPrice: order.slStatus === 'LIVE' ? order.slPrice : null,
+      tpPrice: order.tpStatus === 'LIVE' ? order.tpPrice : null
+    });
+  }
+  void sendLiveTradingTelegramAlert(lines.join('\n')).catch(() => {});
+}
 
 interface BinanceSymbolMeta {
   symbol: string;
@@ -247,7 +332,9 @@ export function loadAutoTradeConfig(): PersistedAutoTradeConfig {
             : DEFAULT_CONFIG.maxOpenPositions,
         autoExecute: Boolean(raw.autoExecute),
         updatedAtMs: Number(raw.updatedAtMs) || Date.now(),
-        orders: Array.isArray(raw.orders) ? raw.orders.slice(0, 100) : []
+        orders: Array.isArray(raw.orders)
+          ? raw.orders.filter((o) => o && String(o.exchange || '').toLowerCase() === 'binance').slice(0, 100)
+          : []
       };
       return cachedConfig;
     }
@@ -317,25 +404,14 @@ function maskKey(key: string): string {
 }
 
 function readEnvCredentials(exchange: SupportedExchangeId): ExchangeCredentials | null {
-  const prefixMap: Record<SupportedExchangeId, string> = {
-    binance: 'BINANCE',
-    bybit: 'BYBIT',
-    okx: 'OKX',
-    bitget: 'BITGET',
-    gateio: 'GATE'
-  };
-  const prefix = prefixMap[exchange];
-  const apiKey = (process.env[`${prefix}_API_KEY`] || '').trim();
-  const apiSecret = (process.env[`${prefix}_API_SECRET`] || '').trim();
-  const passphrase = (process.env[`${prefix}_PASSPHRASE`] || '').trim();
-  const meta = EXCHANGE_MAP.get(exchange);
+  if (exchange !== 'binance') return null;
+  const apiKey = (process.env.BINANCE_API_KEY || '').trim();
+  const apiSecret = (process.env.BINANCE_API_SECRET || '').trim();
   if (!apiKey || !apiSecret) return null;
-  if (meta?.requiresPassphrase && !passphrase) return null;
   const cached = envStatusCache.get(exchange);
   return {
     apiKey,
     apiSecret,
-    passphrase: passphrase || undefined,
     source: 'env',
     connectedAtMs: Date.now(),
     lastBalanceUsd: cached?.lastBalanceUsd ?? null,
@@ -360,18 +436,6 @@ function safeSymbol(raw: string): string {
 
 function hmacSha256Hex(secret: string, payload: string): string {
   return crypto.createHmac('sha256', secret).update(payload).digest('hex');
-}
-
-function hmacSha256Base64(secret: string, payload: string): string {
-  return crypto.createHmac('sha256', secret).update(payload).digest('base64');
-}
-
-function hmacSha512Hex(secret: string, payload: string): string {
-  return crypto.createHmac('sha512', secret).update(payload).digest('hex');
-}
-
-function sha256Hex(payload: string): string {
-  return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
 // Handles both trailing-zero decimal strings ("0.00100000" -> 3) and scientific notation ("1e-7" -> 7)
@@ -571,10 +635,9 @@ async function getBinanceSymbolMeta(symbol: string): Promise<BinanceSymbolMeta |
   return binanceExchangeInfoCache?.map.get(symbol.toUpperCase()) || null;
 }
 
-// ---------- Public Price Helpers ----------
-async function fetchMarkPrice(exchange: SupportedExchangeId, symbol: string): Promise<number> {
+// ---------- Public Price Helpers (Binance Only) ----------
+async function fetchMarkPrice(_exchange: SupportedExchangeId, symbol: string): Promise<number> {
   const clean = safeSymbol(symbol);
-  const base = clean.replace(/USDT$/, '');
   const tryUrls: Array<() => Promise<number>> = [
     async () => {
       const r = await fetchJsonWithTimeout(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${encodeURIComponent(clean)}`);
@@ -587,46 +650,18 @@ async function fetchMarkPrice(exchange: SupportedExchangeId, symbol: string): Pr
     async () => {
       const r = await fetchJsonWithTimeout(`https://data-api.binance.vision/api/v3/ticker/price?symbol=${encodeURIComponent(clean)}`);
       return Number(r.data?.price || 0);
-    },
-    async () => {
-      const r = await fetchJsonWithTimeout(`https://api.bitget.com/api/v2/mix/market/ticker?symbol=${encodeURIComponent(clean)}&productType=USDT-FUTURES`);
-      const row = Array.isArray(r.data?.data) ? r.data.data[0] : r.data?.data;
-      return Number(row?.lastPr || row?.markPrice || 0);
-    },
-    async () => {
-      const r = await fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(`${base}-USDT-SWAP`)}`);
-      return Number(r.data?.data?.[0]?.last || 0);
-    },
-    async () => {
-      const r = await fetchJsonWithTimeout(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${encodeURIComponent(clean)}`);
-      return Number(r.data?.result?.list?.[0]?.lastPrice || 0);
-    },
-    async () => {
-      const r = await fetchJsonWithTimeout(`https://api.gateio.ws/api/v4/futures/usdt/tickers?contract=${encodeURIComponent(`${base}_USDT`)}`);
-      return Number(r.data?.[0]?.last || 0);
     }
   ];
 
-  const order: Array<() => Promise<number>> =
-    exchange === 'bitget'
-      ? [tryUrls[3], tryUrls[2], tryUrls[4], tryUrls[5], tryUrls[6], tryUrls[0]]
-      : exchange === 'okx'
-      ? [tryUrls[4], tryUrls[2], tryUrls[3], tryUrls[5], tryUrls[6], tryUrls[0]]
-      : exchange === 'bybit'
-      ? [tryUrls[5], tryUrls[2], tryUrls[3], tryUrls[4], tryUrls[6], tryUrls[0]]
-      : exchange === 'gateio'
-      ? [tryUrls[6], tryUrls[2], tryUrls[3], tryUrls[4], tryUrls[5], tryUrls[0]]
-      : tryUrls;
-
-  for (const fn of order) {
+  for (const fn of tryUrls) {
     try {
       const px = await fn();
       if (Number.isFinite(px) && px > 0) return px;
     } catch {
-      // Try next exchange feed
+      // Try next Binance endpoint
     }
   }
-  throw new Error(`Unable to fetch live price for ${clean}`);
+  throw new Error(`Unable to fetch live Binance price for ${clean}`);
 }
 
 // ---------- Exchange Account Balance Verification ----------
@@ -658,91 +693,7 @@ export async function verifyExchangeCredentials(
       return { ok: true, availableBalanceUsd: Number.isFinite(bal) ? Number(bal.toFixed(2)) : 0, error: null };
     }
 
-    if (exchange === 'bybit') {
-      const timestamp = String(Date.now());
-      const recvWindow = '5000';
-      const query = 'accountType=UNIFIED&coin=USDT';
-      const sign = hmacSha256Hex(apiSecret, `${timestamp}${apiKey}${recvWindow}${query}`);
-      const res = await fetchJsonWithTimeout(`https://api.bybit.com/v5/account/wallet-balance?${query}`, {
-        headers: {
-          'X-BAPI-API-KEY': apiKey,
-          'X-BAPI-SIGN': sign,
-          'X-BAPI-TIMESTAMP': timestamp,
-          'X-BAPI-RECV-WINDOW': recvWindow
-        }
-      });
-      if (!res.ok || res.data?.retCode !== 0) {
-        return { ok: false, availableBalanceUsd: null, error: sanitizeExchangeError(res.data?.retMsg || res.text, res.status) };
-      }
-      const acc = res.data?.result?.list?.[0];
-      const coin = Array.isArray(acc?.coin) ? acc.coin.find((c: any) => c.coin === 'USDT') : null;
-      const bal = Number(coin?.walletBalance ?? acc?.totalAvailableBalance ?? 0);
-      return { ok: true, availableBalanceUsd: Number.isFinite(bal) ? Number(bal.toFixed(2)) : 0, error: null };
-    }
-
-    if (exchange === 'okx') {
-      const timestamp = new Date().toISOString();
-      const requestPath = '/api/v5/account/balance?ccy=USDT';
-      const sign = hmacSha256Base64(apiSecret, `${timestamp}GET${requestPath}`);
-      const res = await fetchJsonWithTimeout(`https://www.okx.com${requestPath}`, {
-        headers: {
-          'OK-ACCESS-KEY': apiKey,
-          'OK-ACCESS-SIGN': sign,
-          'OK-ACCESS-TIMESTAMP': timestamp,
-          'OK-ACCESS-PASSPHRASE': passphrase
-        }
-      });
-      if (!res.ok || String(res.data?.code) !== '0') {
-        return { ok: false, availableBalanceUsd: null, error: sanitizeExchangeError(res.data?.msg || res.text, res.status) };
-      }
-      const det = res.data?.data?.[0]?.details?.[0];
-      const bal = Number(det?.availEq ?? det?.availBal ?? det?.eq ?? 0);
-      return { ok: true, availableBalanceUsd: Number.isFinite(bal) ? Number(bal.toFixed(2)) : 0, error: null };
-    }
-
-    if (exchange === 'bitget') {
-      const timestamp = String(Date.now());
-      const requestPath = '/api/v2/mix/account/accounts?productType=USDT-FUTURES';
-      const sign = hmacSha256Base64(apiSecret, `${timestamp}GET${requestPath}`);
-      const res = await fetchJsonWithTimeout(`https://api.bitget.com${requestPath}`, {
-        headers: {
-          'ACCESS-KEY': apiKey,
-          'ACCESS-SIGN': sign,
-          'ACCESS-TIMESTAMP': timestamp,
-          'ACCESS-PASSPHRASE': passphrase,
-          'Content-Type': 'application/json'
-        }
-      });
-      if (!res.ok || String(res.data?.code) !== '00000') {
-        return { ok: false, availableBalanceUsd: null, error: sanitizeExchangeError(res.data?.msg || res.text, res.status) };
-      }
-      const acc = Array.isArray(res.data?.data) ? res.data.data.find((a: any) => a.marginCoin === 'USDT') || res.data.data[0] : null;
-      const bal = Number(acc?.available ?? acc?.crossMaxAvailable ?? acc?.equity ?? 0);
-      return { ok: true, availableBalanceUsd: Number.isFinite(bal) ? Number(bal.toFixed(2)) : 0, error: null };
-    }
-
-    if (exchange === 'gateio') {
-      const timestamp = String(Math.floor(Date.now() / 1000));
-      const requestPath = '/api/v4/futures/usdt/accounts';
-      const bodyHash = sha256Hex('');
-      const signStr = `GET\n${requestPath}\n\n${bodyHash}\n${timestamp}`;
-      const sign = hmacSha512Hex(apiSecret, signStr);
-      const res = await fetchJsonWithTimeout(`https://api.gateio.ws${requestPath}`, {
-        headers: {
-          KEY: apiKey,
-          Timestamp: timestamp,
-          SIGN: sign,
-          Accept: 'application/json'
-        }
-      });
-      if (!res.ok) {
-        return { ok: false, availableBalanceUsd: null, error: sanitizeExchangeError(res.data?.message || res.data?.label || res.text, res.status) };
-      }
-      const bal = Number(res.data?.available ?? res.data?.total ?? 0);
-      return { ok: true, availableBalanceUsd: Number.isFinite(bal) ? Number(bal.toFixed(2)) : 0, error: null };
-    }
-
-    return { ok: false, availableBalanceUsd: null, error: 'Unsupported exchange.' };
+    return { ok: false, availableBalanceUsd: null, error: 'Only Binance Futures is supported.' };
   } catch (err: any) {
     return { ok: false, availableBalanceUsd: null, error: sanitizeExchangeError(err) };
   }
@@ -1185,6 +1136,16 @@ export async function closeLiveBinancePosition(
     ]);
     await refreshConnectedBalances().catch(() => null);
 
+    void sendLiveTradingTelegramAlert(
+      [
+        `✅ <b>LIVE POSITION CLOSED (BINANCE)</b>`,
+        `• <b>Pair:</b> ${escapeTelegramHtml(symbol)} (${escapeTelegramHtml(direction)})`,
+        `• <b>Closed Qty:</b> ${qty}`,
+        `• <b>Order ID:</b> <code>${escapeTelegramHtml(closeRes.data.orderId)}</code>`,
+        `<i>Realized PnL summary will follow once settled.</i>`
+      ].join('\n')
+    ).catch(() => {});
+
     return { ok: true, orderId: String(closeRes.data.orderId), closedQty: qty, error: null };
   } catch (err: any) {
     return { ok: false, orderId: null, closedQty: 0, error: sanitizeExchangeError(err) };
@@ -1305,6 +1266,29 @@ export async function protectLiveBinancePosition(
     }
 
     const ok = (hasSl || Boolean(slOrderId)) && (hasTp || Boolean(tpOrderId));
+    if (slOrderId || tpOrderId) {
+      const key = `${symbol}:${direction}`;
+      suppressedProtectionAlertKeys.set(key, Date.now());
+      const prev = seenBinancePositions.get(key);
+      if (prev) {
+        seenBinancePositions.set(key, {
+          ...prev,
+          slPrice: placedSl ?? prev.slPrice,
+          tpPrice: placedTp ?? prev.tpPrice
+        });
+      }
+      const lines = [
+        `🛡️ <b>LIVE SL / TP ATTACHED (BINANCE)</b>`,
+        `• <b>Pair:</b> ${escapeTelegramHtml(symbol)} (${escapeTelegramHtml(direction)})`,
+        `• <b>EP:</b> ${fmtAlertPrice(entryPrice)}`,
+        `• <b>SL:</b> ${placedSl ? `${fmtAlertPrice(placedSl)} (LIVE)` : hasSl ? 'Already LIVE' : 'Not set'}`,
+        `• <b>TP:</b> ${placedTp ? `${fmtAlertPrice(placedTp)} (LIVE)` : hasTp ? 'Already LIVE' : 'Not set'}`
+      ];
+      if (warnings.length > 0) {
+        lines.push(`⚠️ <b>Note:</b> ${escapeTelegramHtml(warnings.join(' | '))}`);
+      }
+      void sendLiveTradingTelegramAlert(lines.join('\n')).catch(() => {});
+    }
     return {
       ok,
       symbol,
@@ -1379,6 +1363,20 @@ export async function syncBreakevenStopOnBinance(
         await cancelBinanceConditionalOrder(creds, o);
       }
     }
+    const key = `${symbol}:${direction}`;
+    suppressedProtectionAlertKeys.set(key, Date.now());
+    const prev = seenBinancePositions.get(key);
+    if (prev) {
+      seenBinancePositions.set(key, { ...prev, slPrice: Number(stopPriceStr) });
+    }
+    void sendLiveTradingTelegramAlert(
+      [
+        `🛡️ <b>LIVE BE MOVED (BINANCE)</b>`,
+        `• <b>Pair:</b> ${escapeTelegramHtml(symbol)} (${escapeTelegramHtml(direction)})`,
+        `• <b>New Stop (BE):</b> ${fmtAlertPrice(Number(stopPriceStr))}`,
+        `• <b>Algo Order ID:</b> <code>${escapeTelegramHtml(newSl.orderId)}</code>`
+      ].join('\n')
+    ).catch(() => {});
     return { ok: true, slOrderId: newSl.orderId, error: null };
   } catch (err: any) {
     return { ok: false, slOrderId: null, error: sanitizeExchangeError(err) };
@@ -1404,7 +1402,6 @@ export async function executeLiveFuturesOrder(
     throw new Error('Unsupported exchange.');
   }
   const symbol = safeSymbol(req.symbol);
-  const base = symbol.replace(/USDT$/, '');
   const direction: 'LONG' | 'SHORT' = req.direction === 'SHORT' ? 'SHORT' : 'LONG';
   const marginUsd = Number(req.marginUsd);
   const leverage = Math.round(Number(req.leverage));
@@ -1708,333 +1705,11 @@ export async function executeLiveFuturesOrder(
         protectionWarning: warnings.length > 0 ? warnings.join(' | ') : null,
         status: ordRes.data?.status === 'FILLED' ? 'FILLED' : 'SUBMITTED'
       });
+      notifyLiveOrderFilled(okOrder);
       return { ok: true, order: okOrder, error: null };
     }
 
-    if (req.exchange === 'bybit') {
-      const infoRes = await fetchJsonWithTimeout(`https://api.bybit.com/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(symbol)}`);
-      const inst = infoRes.data?.result?.list?.[0];
-      const qtyStepStr = String(inst?.lotSizeFilter?.qtyStep || '0.001');
-      const tickSizeStr = String(inst?.priceFilter?.tickSize || '0');
-      const qty = floorToStep(rawQty, qtyStepStr);
-      if (qty <= 0) throw new Error(`Order size ($${positionSizeUsd}) is below ${symbol} minimum lot size.`);
-      baseOrder.quantity = qty;
-
-      const recvWindow = '5000';
-      const levBody = JSON.stringify({
-        category: 'linear',
-        symbol,
-        buyLeverage: String(leverage),
-        sellLeverage: String(leverage)
-      });
-      const levTs = String(Date.now());
-      await fetchJsonWithTimeout('https://api.bybit.com/v5/position/set-leverage', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-BAPI-API-KEY': creds.apiKey,
-          'X-BAPI-SIGN': hmacSha256Hex(creds.apiSecret, `${levTs}${creds.apiKey}${recvWindow}${levBody}`),
-          'X-BAPI-TIMESTAMP': levTs,
-          'X-BAPI-RECV-WINDOW': recvWindow
-        },
-        body: levBody
-      });
-
-      const bodyObj: Record<string, any> = {
-        category: 'linear',
-        symbol,
-        side: direction === 'LONG' ? 'Buy' : 'Sell',
-        orderType: 'Market',
-        qty: String(qty),
-        tpslMode: 'Full'
-      };
-      if (tpPrice) bodyObj.takeProfit = formatPriceForStep(tpPrice, tickSizeStr);
-      if (slPrice) bodyObj.stopLoss = formatPriceForStep(slPrice, tickSizeStr);
-      const bodyStr = JSON.stringify(bodyObj);
-      const ts = String(Date.now());
-      const ordRes = await fetchJsonWithTimeout('https://api.bybit.com/v5/order/create', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-BAPI-API-KEY': creds.apiKey,
-          'X-BAPI-SIGN': hmacSha256Hex(creds.apiSecret, `${ts}${creds.apiKey}${recvWindow}${bodyStr}`),
-          'X-BAPI-TIMESTAMP': ts,
-          'X-BAPI-RECV-WINDOW': recvWindow
-        },
-        body: bodyStr
-      });
-      if (!ordRes.ok || ordRes.data?.retCode !== 0) {
-        throw new Error(sanitizeExchangeError(ordRes.data?.retMsg || ordRes.text, ordRes.status));
-      }
-      const okOrder = recordOrder({
-        ...baseOrder,
-        exchangeOrderId: String(ordRes.data?.result?.orderId || ''),
-        slStatus: slPrice ? 'LIVE' : 'NONE',
-        tpStatus: tpPrice ? 'LIVE' : 'NONE',
-        status: 'SUBMITTED'
-      });
-      return { ok: true, order: okOrder, error: null };
-    }
-
-    if (req.exchange === 'okx') {
-      const instId = `${base}-USDT-SWAP`;
-      const instRes = await fetchJsonWithTimeout(`https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=${encodeURIComponent(instId)}`);
-      const inst = instRes.data?.data?.[0];
-      const ctVal = Number(inst?.ctVal || 1);
-      const lotSzStr = String(inst?.lotSz || '1');
-      const tickSizeStr = String(inst?.tickSz || '0');
-      const contracts = floorToStep(rawQty / ctVal, lotSzStr);
-      if (contracts <= 0) throw new Error(`Order size ($${positionSizeUsd}) is below ${instId} minimum contract size.`);
-      baseOrder.quantity = contracts;
-
-      const levPath = '/api/v5/account/set-leverage';
-      const levBody = JSON.stringify({ instId, lever: String(leverage), mgnMode: 'isolated' });
-      const levTs = new Date().toISOString();
-      await fetchJsonWithTimeout(`https://www.okx.com${levPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'OK-ACCESS-KEY': creds.apiKey,
-          'OK-ACCESS-SIGN': hmacSha256Base64(creds.apiSecret, `${levTs}POST${levPath}${levBody}`),
-          'OK-ACCESS-TIMESTAMP': levTs,
-          'OK-ACCESS-PASSPHRASE': creds.passphrase || ''
-        },
-        body: levBody
-      });
-
-      const orderObj: Record<string, any> = {
-        instId,
-        tdMode: 'isolated',
-        side: direction === 'LONG' ? 'buy' : 'sell',
-        ordType: 'market',
-        sz: String(contracts)
-      };
-      if (tpPrice || slPrice) {
-        const algo: Record<string, string> = {};
-        if (tpPrice) {
-          algo.tpTriggerPx = formatPriceForStep(tpPrice, tickSizeStr);
-          algo.tpOrdPx = '-1';
-        }
-        if (slPrice) {
-          algo.slTriggerPx = formatPriceForStep(slPrice, tickSizeStr);
-          algo.slOrdPx = '-1';
-        }
-        orderObj.attachAlgoOrds = [algo];
-      }
-      const ordPath = '/api/v5/trade/order';
-      const ordBody = JSON.stringify(orderObj);
-      const ordTs = new Date().toISOString();
-      const ordRes = await fetchJsonWithTimeout(`https://www.okx.com${ordPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'OK-ACCESS-KEY': creds.apiKey,
-          'OK-ACCESS-SIGN': hmacSha256Base64(creds.apiSecret, `${ordTs}POST${ordPath}${ordBody}`),
-          'OK-ACCESS-TIMESTAMP': ordTs,
-          'OK-ACCESS-PASSPHRASE': creds.passphrase || ''
-        },
-        body: ordBody
-      });
-      const firstRow = ordRes.data?.data?.[0];
-      if (!ordRes.ok || String(ordRes.data?.code) !== '0' || (firstRow && String(firstRow.sCode) !== '0')) {
-        throw new Error(sanitizeExchangeError(firstRow?.sMsg || ordRes.data?.msg || ordRes.text, ordRes.status));
-      }
-      const okOrder = recordOrder({
-        ...baseOrder,
-        exchangeOrderId: String(firstRow?.ordId || ''),
-        slStatus: slPrice ? 'LIVE' : 'NONE',
-        tpStatus: tpPrice ? 'LIVE' : 'NONE',
-        status: 'SUBMITTED'
-      });
-      return { ok: true, order: okOrder, error: null };
-    }
-
-    if (req.exchange === 'bitget') {
-      const cRes = await fetchJsonWithTimeout(`https://api.bitget.com/api/v2/mix/market/contracts?productType=USDT-FUTURES&symbol=${encodeURIComponent(symbol)}`);
-      const cInfo = Array.isArray(cRes.data?.data) ? cRes.data.data[0] : null;
-      const sizePlace = Number(cInfo?.volumePlace ?? 3);
-      const minTradeNum = Number(cInfo?.minTradeNum || 0);
-      const priceStep =
-        cInfo?.priceEndStep && cInfo?.pricePlace !== undefined
-          ? Number(cInfo.priceEndStep) * Math.pow(10, -Number(cInfo.pricePlace))
-          : 0;
-      const step = Math.pow(10, -sizePlace);
-      const qty = floorToStep(rawQty, step, sizePlace);
-      if (qty <= 0 || (minTradeNum > 0 && qty < minTradeNum)) {
-        throw new Error(`Order size ($${positionSizeUsd}) is below ${symbol} Bitget minimum (${minTradeNum}).`);
-      }
-      baseOrder.quantity = qty;
-
-      const levPath = '/api/v2/mix/account/set-leverage';
-      const levBody = JSON.stringify({
-        symbol,
-        productType: 'USDT-FUTURES',
-        marginCoin: 'USDT',
-        leverage: String(leverage)
-      });
-      const levTs = String(Date.now());
-      await fetchJsonWithTimeout(`https://api.bitget.com${levPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'ACCESS-KEY': creds.apiKey,
-          'ACCESS-SIGN': hmacSha256Base64(creds.apiSecret, `${levTs}POST${levPath}${levBody}`),
-          'ACCESS-TIMESTAMP': levTs,
-          'ACCESS-PASSPHRASE': creds.passphrase || ''
-        },
-        body: levBody
-      });
-
-      const orderObj: Record<string, any> = {
-        symbol,
-        productType: 'USDT-FUTURES',
-        marginMode: 'isolated',
-        marginCoin: 'USDT',
-        size: String(qty),
-        side: direction === 'LONG' ? 'buy' : 'sell',
-        tradeSide: 'open',
-        orderType: 'market'
-      };
-      if (tpPrice) orderObj.presetStopSurplusPrice = formatPriceForStep(tpPrice, priceStep);
-      if (slPrice) orderObj.presetStopLossPrice = formatPriceForStep(slPrice, priceStep);
-
-      const ordPath = '/api/v2/mix/order/place-order';
-      const ordBody = JSON.stringify(orderObj);
-      const ordTs = String(Date.now());
-      const ordRes = await fetchJsonWithTimeout(`https://api.bitget.com${ordPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'ACCESS-KEY': creds.apiKey,
-          'ACCESS-SIGN': hmacSha256Base64(creds.apiSecret, `${ordTs}POST${ordPath}${ordBody}`),
-          'ACCESS-TIMESTAMP': ordTs,
-          'ACCESS-PASSPHRASE': creds.passphrase || ''
-        },
-        body: ordBody
-      });
-      if (!ordRes.ok || String(ordRes.data?.code) !== '00000') {
-        throw new Error(sanitizeExchangeError(ordRes.data?.msg || ordRes.text, ordRes.status));
-      }
-      const okOrder = recordOrder({
-        ...baseOrder,
-        exchangeOrderId: String(ordRes.data?.data?.orderId || ''),
-        slStatus: slPrice ? 'LIVE' : 'NONE',
-        tpStatus: tpPrice ? 'LIVE' : 'NONE',
-        status: 'SUBMITTED'
-      });
-      return { ok: true, order: okOrder, error: null };
-    }
-
-    if (req.exchange === 'gateio') {
-      const contract = `${base}_USDT`;
-      const cRes = await fetchJsonWithTimeout(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${encodeURIComponent(contract)}`);
-      const quantoMult = Number(cRes.data?.quanto_multiplier || 1);
-      const rawContracts = Math.floor(rawQty / (quantoMult > 0 ? quantoMult : 1));
-      if (rawContracts < 1) {
-        throw new Error(`Order size ($${positionSizeUsd}) is below ${contract} Gate.io 1-contract minimum.`);
-      }
-      const signedSize = direction === 'LONG' ? rawContracts : -rawContracts;
-      baseOrder.quantity = rawContracts;
-
-      const levPath = `/api/v4/futures/usdt/positions/${encodeURIComponent(contract)}/leverage`;
-      const levQ = `leverage=${leverage}`;
-      const levTs = String(Math.floor(Date.now() / 1000));
-      const levSign = hmacSha512Hex(creds.apiSecret, `POST\n${levPath}\n${levQ}\n${sha256Hex('')}\n${levTs}`);
-      await fetchJsonWithTimeout(`https://api.gateio.ws${levPath}?${levQ}`, {
-        method: 'POST',
-        headers: {
-          KEY: creds.apiKey,
-          Timestamp: levTs,
-          SIGN: levSign,
-          Accept: 'application/json'
-        }
-      });
-
-      const ordPath = '/api/v4/futures/usdt/orders';
-      const ordBody = JSON.stringify({
-        contract,
-        size: signedSize,
-        price: '0',
-        tif: 'ioc'
-      });
-      const ordTs = String(Math.floor(Date.now() / 1000));
-      const ordSign = hmacSha512Hex(creds.apiSecret, `POST\n${ordPath}\n\n${sha256Hex(ordBody)}\n${ordTs}`);
-      const ordRes = await fetchJsonWithTimeout(`https://api.gateio.ws${ordPath}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          KEY: creds.apiKey,
-          Timestamp: ordTs,
-          SIGN: ordSign,
-          Accept: 'application/json'
-        },
-        body: ordBody
-      });
-      if (!ordRes.ok || !ordRes.data?.id) {
-        throw new Error(sanitizeExchangeError(ordRes.data?.message || ordRes.data?.label || ordRes.text, ordRes.status));
-      }
-
-      const closeAutoSize = direction === 'LONG' ? 'close_long' : 'close_short';
-      const warnings: string[] = [];
-      let slStatus: 'LIVE' | 'FAILED' | 'NONE' = slPrice ? 'FAILED' : 'NONE';
-      let tpStatus: 'LIVE' | 'FAILED' | 'NONE' = tpPrice ? 'FAILED' : 'NONE';
-
-      const sendGatePriceOrder = async (triggerPx: number, rule: 1 | 2): Promise<{ ok: boolean; err?: string }> => {
-        const triggerPath = '/api/v4/futures/usdt/price_orders';
-        const triggerBody = JSON.stringify({
-          initial: {
-            contract,
-            size: 0,
-            price: '0',
-            tif: 'ioc',
-            reduce_only: true,
-            auto_size: closeAutoSize
-          },
-          trigger: {
-            strategy_type: 0,
-            price_type: 1,
-            price: formatPriceForStep(triggerPx),
-            rule
-          }
-        });
-        const tTs = String(Math.floor(Date.now() / 1000));
-        const tSign = hmacSha512Hex(creds.apiSecret, `POST\n${triggerPath}\n\n${sha256Hex(triggerBody)}\n${tTs}`);
-        const r = await fetchJsonWithTimeout(`https://api.gateio.ws${triggerPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            KEY: creds.apiKey,
-            Timestamp: tTs,
-            SIGN: tSign,
-            Accept: 'application/json'
-          },
-          body: triggerBody
-        });
-        return r.ok ? { ok: true } : { ok: false, err: sanitizeExchangeError(r.data?.message || r.text, r.status) };
-      };
-      if (slPrice) {
-        const r = await sendGatePriceOrder(slPrice, direction === 'LONG' ? 2 : 1);
-        if (r.ok) slStatus = 'LIVE';
-        else warnings.push(`SL rejected: ${r.err}`);
-      }
-      if (tpPrice) {
-        const r = await sendGatePriceOrder(tpPrice, direction === 'LONG' ? 1 : 2);
-        if (r.ok) tpStatus = 'LIVE';
-        else warnings.push(`TP rejected: ${r.err}`);
-      }
-
-      const okOrder = recordOrder({
-        ...baseOrder,
-        exchangeOrderId: String(ordRes.data.id),
-        slStatus,
-        tpStatus,
-        protectionWarning: warnings.length > 0 ? warnings.join(' | ') : null,
-        status: ordRes.data?.status === 'finished' ? 'FILLED' : 'SUBMITTED'
-      });
-      return { ok: true, order: okOrder, error: null };
-    }
-
-    throw new Error('Unsupported exchange.');
+    throw new Error('Only Binance Futures is supported.');
   } catch (err: any) {
     const failed = recordOrder({
       ...baseOrder,
@@ -2091,4 +1766,158 @@ export async function maybeAutoExecuteSignal(signal: {
     console.warn(`[AutoTrade] Skipped/Rejected ${signal.symbol} ${signal.direction}: ${res.error}`);
   }
   return { attempted: true, ok: res.ok, order: res.order, error: res.error };
+}
+
+// ---------- Background Live Binance Event Watcher (EP / SL / TP / BE / Realized PnL) ----------
+export async function pollLiveBinanceEventsForTelegram(): Promise<void> {
+  if (binanceWatcherInFlight) return;
+  const creds = getEffectiveCredentials('binance');
+  if (!creds) return;
+  const token = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const chatId = (process.env.TELEGRAM_CHAT_ID || '').trim();
+  if (!token || !chatId) return;
+
+  binanceWatcherInFlight = true;
+  try {
+    const summary = await fetchLiveBinanceAccountSummary();
+    if (!summary.ok) return;
+
+    const currentMap = new Map<string, TrackedBinancePosition>();
+    for (const p of summary.positions) {
+      const key = `${p.symbol}:${p.direction}`;
+      currentMap.set(key, {
+        symbol: p.symbol,
+        direction: p.direction,
+        entryPrice: p.entryPrice,
+        positionAmt: p.positionAmt,
+        leverage: p.leverage,
+        isolatedMarginUsd: p.isolatedMarginUsd,
+        slPrice: p.slPrice,
+        tpPrice: p.tpPrice
+      });
+    }
+
+    // Seed snapshot silently on first successful poll so old history never spams Telegram
+    if (!binanceWatcherSeeded) {
+      seenBinancePositions.clear();
+      for (const [k, v] of currentMap.entries()) {
+        seenBinancePositions.set(k, v);
+      }
+      const maxTime = summary.recentRealized.reduce((acc, r) => (r.time > acc ? r.time : acc), 0);
+      lastSeenRealizedTimeMs = maxTime > 0 ? maxTime : Date.now();
+      binanceWatcherSeeded = true;
+      return;
+    }
+
+    const now = Date.now();
+    // 1. Detect newly opened positions (e.g., opened directly on Binance app)
+    for (const [key, pos] of currentMap.entries()) {
+      const prev = seenBinancePositions.get(key);
+      const suppressedAt = suppressedProtectionAlertKeys.get(key) || 0;
+      const recentlyNotifiedByApp = now - suppressedAt < 90_000;
+
+      if (!prev && !recentlyNotifiedByApp) {
+        const dirIcon = pos.direction === 'LONG' ? '🟢' : '🔴';
+        await sendLiveTradingTelegramAlert(
+          [
+            `${dirIcon} <b>LIVE ${escapeTelegramHtml(pos.direction)} DETECTED (EP)</b>`,
+            `• <b>Pair:</b> ${escapeTelegramHtml(pos.symbol)} (Binance Futures)`,
+            `• <b>EP (Entry):</b> ${fmtAlertPrice(pos.entryPrice)} · <b>Qty:</b> ${pos.positionAmt}`,
+            `• <b>Margin:</b> $${pos.isolatedMarginUsd.toFixed(2)} @ ${pos.leverage}x`,
+            `• <b>SL:</b> ${pos.slPrice ? fmtAlertPrice(pos.slPrice) : 'NONE'}`,
+            `• <b>TP:</b> ${pos.tpPrice ? fmtAlertPrice(pos.tpPrice) : 'NONE'}`
+          ].join('\n')
+        );
+      } else if (prev && !recentlyNotifiedByApp) {
+        // 2. Detect SL / TP attached or moved externally (e.g., moved SL to BE in Binance)
+        const slChanged =
+          (pos.slPrice ?? 0) !== (prev.slPrice ?? 0) &&
+          Math.abs((pos.slPrice ?? 0) - (prev.slPrice ?? 0)) > (pos.entryPrice * 0.0001 || 1e-8);
+        const tpChanged =
+          (pos.tpPrice ?? 0) !== (prev.tpPrice ?? 0) &&
+          Math.abs((pos.tpPrice ?? 0) - (prev.tpPrice ?? 0)) > (pos.entryPrice * 0.0001 || 1e-8);
+
+        if (slChanged || tpChanged) {
+          const movedToBe =
+            slChanged &&
+            pos.slPrice !== null &&
+            ((pos.direction === 'LONG' && pos.slPrice >= pos.entryPrice * 0.999) ||
+              (pos.direction === 'SHORT' && pos.slPrice <= pos.entryPrice * 1.001));
+          const header = movedToBe
+            ? '🛡️ <b>LIVE BE / PROFIT STOP UPDATED</b>'
+            : '🛡️ <b>LIVE SL / TP UPDATED</b>';
+          await sendLiveTradingTelegramAlert(
+            [
+              header,
+              `• <b>Pair:</b> ${escapeTelegramHtml(pos.symbol)} (${escapeTelegramHtml(pos.direction)})`,
+              `• <b>EP:</b> ${fmtAlertPrice(pos.entryPrice)}`,
+              `• <b>SL:</b> ${pos.slPrice ? fmtAlertPrice(pos.slPrice) : 'NONE'}`,
+              `• <b>TP:</b> ${pos.tpPrice ? fmtAlertPrice(pos.tpPrice) : 'NONE'}`
+            ].join('\n')
+          );
+        }
+      }
+    }
+
+    // 3. Detect newly settled REALIZED_PNL rows (TP HIT / SL HIT / BE / Manual close)
+    const freshIncomeRes = await binanceSignedRequest(creds, '/fapi/v1/income', {
+      startTime: Math.max(0, lastSeenRealizedTimeMs + 1),
+      limit: 100
+    }).catch(() => null);
+
+    let maxSeen = lastSeenRealizedTimeMs;
+    if (freshIncomeRes?.ok && Array.isArray(freshIncomeRes.data) && freshIncomeRes.data.length > 0) {
+      const bySymbol = new Map<string, { grossPnl: number; commission: number; latestTime: number; count: number }>();
+      for (const row of freshIncomeRes.data) {
+        const t = Number(row.time || 0);
+        if (t <= lastSeenRealizedTimeMs) continue;
+        if (t > maxSeen) maxSeen = t;
+        const type = String(row.incomeType || '').toUpperCase();
+        const inc = Number(row.income || 0);
+        if (!Number.isFinite(inc)) continue;
+        const sym = String(row.symbol || 'UNKNOWN').toUpperCase();
+        if (type === 'REALIZED_PNL' || type === 'COMMISSION') {
+          const cur = bySymbol.get(sym) || { grossPnl: 0, commission: 0, latestTime: t, count: 0 };
+          if (type === 'REALIZED_PNL') {
+            cur.grossPnl += inc;
+            cur.count += 1;
+          } else {
+            cur.commission += inc;
+          }
+          if (t > cur.latestTime) cur.latestTime = t;
+          bySymbol.set(sym, cur);
+        }
+      }
+
+      for (const [sym, agg] of bySymbol.entries()) {
+        if (agg.count === 0) continue; // Only notify when a trade actually realized PnL (not opening fee alone)
+        const net = agg.grossPnl + agg.commission;
+        const outcomeHeader =
+          net > 0.005
+            ? '🎯 <b>LIVE TP / PROFIT HIT (BINANCE)</b>'
+            : net < -0.005
+            ? '🛑 <b>LIVE SL / LOSS HIT (BINANCE)</b>'
+            : '🛡️ <b>LIVE BREAKEVEN CLOSE (BINANCE)</b>';
+        await sendLiveTradingTelegramAlert(
+          [
+            outcomeHeader,
+            `• <b>Pair:</b> ${escapeTelegramHtml(sym)}`,
+            `• <b>Gross PnL:</b> ${fmtSignedUsd(agg.grossPnl)}`,
+            `• <b>Fees:</b> ${fmtSignedUsd(agg.commission)}`,
+            `• <b>Net PnL:</b> <b>${fmtSignedUsd(net)}</b>`,
+            `• <b>Wallet Balance:</b> $${summary.walletBalanceUsd.toFixed(4)} USDT`
+          ].join('\n')
+        );
+      }
+      lastSeenRealizedTimeMs = maxSeen;
+    }
+
+    // Update position snapshot
+    seenBinancePositions.clear();
+    for (const [k, v] of currentMap.entries()) {
+      seenBinancePositions.set(k, v);
+    }
+  } finally {
+    binanceWatcherInFlight = false;
+  }
 }

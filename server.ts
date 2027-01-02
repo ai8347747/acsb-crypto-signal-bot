@@ -68,6 +68,7 @@ import {
   fetchLiveBinanceAccountSummary,
   closeLiveBinancePosition,
   protectLiveBinancePosition,
+  pollLiveBinanceEventsForTelegram,
   isSupportedExchange
 } from './worker/liveTradingClient';
 
@@ -2323,7 +2324,7 @@ async function startServer() {
             parse_mode: body.parse_mode === 'HTML' || body.parse_mode === 'Markdown' || body.parse_mode === 'MarkdownV2'
               ? body.parse_mode
               : undefined,
-            disable_notification: body.disable_notification === false ? false : true
+            disable_notification: body.disable_notification === true
           }
         : body.payload;
 
@@ -2340,7 +2341,7 @@ async function startServer() {
         if (typeof payload.text !== 'string' || !payload.text.trim()) {
           return res.status(400).json({ ok: false, error: 'Message text is required.', description: 'Message text is required.' });
         }
-        payload.disable_notification = true;
+        payload.disable_notification = payload.disable_notification === true;
       }
 
       const telegramUrl = `https://api.telegram.org/bot${encodeURIComponent(rawToken)}/${method}`;
@@ -3451,7 +3452,7 @@ async function startServer() {
       const pngBuffer = Buffer.from(base64Payload, 'base64');
       const form = new FormData();
       form.append('chat_id', chatId);
-      form.append('disable_notification', disable_notification === false ? 'false' : 'true');
+      form.append('disable_notification', disable_notification === true ? 'true' : 'false');
       if (typeof caption === 'string' && caption.trim()) {
         form.append('caption', caption.trim().slice(0, 1000));
       }
@@ -4760,7 +4761,7 @@ $${live.fmt(tp3Price)}
     try {
       const exchange = String(req.body?.exchange || '').toLowerCase();
       if (!isSupportedExchange(exchange)) {
-        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+        return res.status(400).json({ ok: false, error: 'Only Binance Futures is supported.' });
       }
       const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey : '';
       const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret : '';
@@ -4772,7 +4773,7 @@ $${live.fmt(tp3Price)}
       }
       res.json({ ok: true, status: result.status, exchanges: getAllExchangeStatuses() });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed verifying exchange credentials' });
+      res.status(500).json({ ok: false, error: err?.message || 'Failed verifying Binance credentials' });
     }
   });
 
@@ -4780,12 +4781,12 @@ $${live.fmt(tp3Price)}
     try {
       const exchange = String(req.body?.exchange || '').toLowerCase();
       if (!isSupportedExchange(exchange)) {
-        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+        return res.status(400).json({ ok: false, error: 'Only Binance Futures is supported.' });
       }
       const status = disconnectExchange(exchange);
       res.json({ ok: true, status, exchanges: getAllExchangeStatuses() });
     } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed disconnecting exchange' });
+      res.status(500).json({ ok: false, error: err?.message || 'Failed disconnecting Binance' });
     }
   });
 
@@ -4793,9 +4794,9 @@ $${live.fmt(tp3Price)}
     try {
       const body = req.body || {};
       const cfg = loadAutoTradeConfig();
-      const exchangeRaw = String(body.exchange || cfg.selectedExchange || '').toLowerCase();
+      const exchangeRaw = String(body.exchange || cfg.selectedExchange || 'binance').toLowerCase();
       if (!isSupportedExchange(exchangeRaw)) {
-        return res.status(400).json({ ok: false, error: 'Unsupported exchange selected.' });
+        return res.status(400).json({ ok: false, error: 'Only Binance Futures is supported.' });
       }
       const symbol = String(body.symbol || '').trim();
       const direction = String(body.direction || '').toUpperCase() === 'SHORT' ? 'SHORT' : 'LONG';
@@ -4895,6 +4896,7 @@ $${live.fmt(tp3Price)}
     });
   }
 
+  let binanceWatcherTimer: ReturnType<typeof setInterval> | null = null;
   const httpServer = app.listen(Number(PORT), '0.0.0.0', () => {
     console.log(`ACSB Signal Bot Server running on port ${PORT}`);
     void seedPermanentLogsFromState().then((res) => {
@@ -4907,6 +4909,14 @@ $${live.fmt(tp3Price)}
     } else {
       console.log('[ScannerService] Embedded scanner explicitly disabled via ENABLE_EMBEDDED_SCANNER.');
     }
+    // Lightweight live Binance watcher for real-time EP / SL / TP / BE / realized PnL Telegram alerts
+    setTimeout(() => {
+      void pollLiveBinanceEventsForTelegram().catch(() => {});
+    }, 6_000).unref();
+    binanceWatcherTimer = setInterval(() => {
+      void pollLiveBinanceEventsForTelegram().catch(() => {});
+    }, 60_000);
+    binanceWatcherTimer.unref();
   });
 
   let shuttingDown = false;
@@ -4914,6 +4924,10 @@ $${live.fmt(tp3Price)}
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    if (binanceWatcherTimer) {
+      clearInterval(binanceWatcherTimer);
+      binanceWatcherTimer = null;
+    }
     const forceExit = setTimeout(() => process.exit(0), 8_500);
     forceExit.unref();
     const finalizeScanner = isEmbeddedScannerEnabled()

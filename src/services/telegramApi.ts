@@ -200,7 +200,7 @@ export async function verifyAndTestTelegramConnection(
       text: `🤖 <b>${BOT_BRAND_NAME}</b>\n📡 ${BOT_SOURCE_TAG}\n━━━━━━━━━━━━━━━━\nConnected to ${BOT_BRAND_NAME} ✅`,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-      disable_notification: true
+      disable_notification: false
     });
 
     const latencyMs = Math.round(performance.now() - start);
@@ -254,7 +254,7 @@ export async function sendTelegramHtmlMessage(
       text: htmlText,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
-      disable_notification: true
+      disable_notification: false
     };
     if (options?.replyMarkup) {
       payload.reply_markup = options.replyMarkup;

@@ -154,7 +154,7 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
     if (next && !activeExchangeInfo?.connected) {
       setCfgNotice({
         ok: false,
-        text: `Connect ${activeExchangeInfo?.name || 'an exchange'} API key below before enabling Auto-Execute.`
+        text: 'Connect your Binance Futures API key below before enabling Auto-Execute.'
       });
       window.setTimeout(() => setCfgNotice(null), 4500);
       return;
@@ -166,15 +166,6 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
         : { ok: false, text: res.error || 'Could not update auto-execute state.' }
     );
     window.setTimeout(() => setCfgNotice(null), 3500);
-  };
-
-  const handleSelectDefaultExchange = async (exId: SupportedExchangeId) => {
-    setEditingExchange(exId);
-    setApiKey('');
-    setApiSecret('');
-    setPassphrase('');
-    setExNotice(null);
-    await saveConfig({ selectedExchange: exId });
   };
 
   const handleConnectExchange = async (e: React.FormEvent) => {
@@ -230,7 +221,7 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
               Auto-Trading
             </h1>
             <p className="text-xs text-slate-400 truncate tabular-nums">
-              {connectedCount > 0 ? `${connectedCount}/5 connected` : 'No exchange connected'}
+              {connectedCount > 0 ? 'Binance Futures Connected' : 'Binance Not Connected'}
               <span className="mx-1.5">·</span>
               <span>{autoExecute ? 'Active' : 'Paused'}</span>
             </p>
@@ -417,6 +408,39 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
                     ))}
                   </div>
                 )}
+                {liveBinance.recentRealized && liveBinance.recentRealized.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span className="font-semibold text-slate-300">Realized Binance History</span>
+                      <span className="font-mono tabular-nums">
+                        Fees: {liveBinance.totalCommissionUsd >= 0 ? '+' : '-'}${Math.abs(liveBinance.totalCommissionUsd).toFixed(4)}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-800/80 max-h-48 overflow-y-auto">
+                      {liveBinance.recentRealized.slice(0, 15).map((r, idx) => (
+                        <div
+                          key={`${r.symbol}-${r.time}-${idx}`}
+                          className="py-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="font-bold text-white">{r.symbol}</span>
+                            <span className="ml-2 text-slate-500">
+                              {new Date(r.time).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              })}
+                            </span>
+                          </div>
+                          <span className={r.income >= 0 ? 'text-emerald-400 font-bold shrink-0' : 'text-rose-400 font-bold shrink-0'}>
+                            {r.income >= 0 ? '+' : '-'}${Math.abs(r.income).toFixed(4)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -586,41 +610,13 @@ export const AutoTradingScreen: React.FC<AutoTradingScreenProps> = ({ setCurrent
           </form>
         </section>
 
-        {/* 3. Exchanges (All 5 Supported Futures Exchanges) */}
+        {/* 3. Live Binance Futures API Connection */}
         <section className="bg-[#131722] border border-slate-800 rounded-2xl p-4 space-y-3.5">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-white">Exchanges</h2>
-            <span className="text-xs text-slate-400 tabular-nums">{connectedCount} of 5 connected</span>
-          </div>
-
-          <div className="grid grid-cols-5 gap-1 bg-[#0B0E14] p-1 rounded-xl border border-slate-800">
-            {exchanges.map((ex) => {
-              const isSelected = editingExchange === ex.id;
-              return (
-                <button
-                  key={ex.id}
-                  type="button"
-                  onClick={() => void handleSelectDefaultExchange(ex.id)}
-                  className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap truncate ${
-                    isSelected
-                      ? 'bg-blue-600 text-white'
-                      : ex.connected
-                      ? 'text-emerald-400 hover:text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {ex.id === 'binance'
-                    ? 'Binance'
-                    : ex.id === 'bybit'
-                    ? 'Bybit'
-                    : ex.id === 'okx'
-                    ? 'OKX'
-                    : ex.id === 'bitget'
-                    ? 'Bitget'
-                    : 'Gate.io'}
-                </button>
-              );
-            })}
+            <h2 className="text-sm font-bold text-white">Binance Futures API</h2>
+            <span className={`text-xs font-semibold ${focusedExchangeMeta.connected ? 'text-emerald-400' : 'text-slate-400'}`}>
+              {focusedExchangeMeta.connected ? 'Connected' : 'Not Connected'}
+            </span>
           </div>
 
           <div className="flex items-center justify-between text-xs pt-1">

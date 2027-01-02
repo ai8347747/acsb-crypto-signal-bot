@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
-export type SupportedExchangeId = 'binance' | 'bybit' | 'okx' | 'bitget' | 'gateio';
+export type SupportedExchangeId = 'binance';
 
 export interface PublicExchangeStatus {
   id: SupportedExchangeId;
@@ -150,58 +150,6 @@ const DEFAULT_EXCHANGES: PublicExchangeStatus[] = [
     availableBalanceUsd: null,
     lastCheckedAtMs: null,
     lastError: null
-  },
-  {
-    id: 'bybit',
-    name: 'Bybit',
-    futuresLabel: 'Linear USDT Perp',
-    requiresPassphrase: false,
-    apiDocsUrl: 'https://www.bybit.com/app/user/api-management',
-    connected: false,
-    source: 'none',
-    maskedKey: null,
-    availableBalanceUsd: null,
-    lastCheckedAtMs: null,
-    lastError: null
-  },
-  {
-    id: 'okx',
-    name: 'OKX',
-    futuresLabel: 'USDT-SWAP Perp',
-    requiresPassphrase: true,
-    apiDocsUrl: 'https://www.okx.com/account/my-api',
-    connected: false,
-    source: 'none',
-    maskedKey: null,
-    availableBalanceUsd: null,
-    lastCheckedAtMs: null,
-    lastError: null
-  },
-  {
-    id: 'bitget',
-    name: 'Bitget',
-    futuresLabel: 'USDT-FUTURES',
-    requiresPassphrase: true,
-    apiDocsUrl: 'https://www.bitget.com/account/newapi',
-    connected: false,
-    source: 'none',
-    maskedKey: null,
-    availableBalanceUsd: null,
-    lastCheckedAtMs: null,
-    lastError: null
-  },
-  {
-    id: 'gateio',
-    name: 'Gate.io',
-    futuresLabel: 'USDT Futures',
-    requiresPassphrase: false,
-    apiDocsUrl: 'https://www.gate.io/myaccount/api_key_manage',
-    connected: false,
-    source: 'none',
-    maskedKey: null,
-    availableBalanceUsd: null,
-    lastCheckedAtMs: null,
-    lastError: null
   }
 ];
 
@@ -212,12 +160,6 @@ const LS_MAX_OPEN_KEY = 'acsb_trading_max_open';
 const LS_AUTO_KEY = 'acsb_auto_trade';
 
 function readStoredExchange(): SupportedExchangeId {
-  try {
-    const v = String(localStorage.getItem(LS_EXCHANGE_KEY) || localStorage.getItem('acsb_selected_exchange') || '').toLowerCase();
-    if (v === 'binance' || v === 'bybit' || v === 'okx' || v === 'bitget' || v === 'gateio') return v;
-  } catch {
-    // Ignore storage error
-  }
   return 'binance';
 }
 
@@ -242,7 +184,7 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
     readStoredNumber(LS_LEVERAGE_KEY, 10, 1, 50)
   );
   const [maxOpenPositions, setMaxOpenPositions] = useState<number>(() =>
-    readStoredNumber(LS_MAX_OPEN_KEY, 3, 1, 10)
+    readStoredNumber(LS_MAX_OPEN_KEY, 6, 1, 10)
   );
   const [autoExecute, setAutoExecute] = useState<boolean>(() => {
     try {
@@ -293,7 +235,7 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
         const nextEx = data.config.selectedExchange as SupportedExchangeId;
         const nextInvest = Number(data.config.investPerTradeUsd) || 1;
         const nextLev = Number(data.config.defaultLeverage) || 10;
-        const nextMax = Number(data.config.maxOpenPositions) || 3;
+        const nextMax = Number(data.config.maxOpenPositions) || 6;
         const nextAuto = Boolean(data.config.autoExecute);
         setSelectedExchange(nextEx);
         setInvestPerTradeUsd(nextInvest);
@@ -309,10 +251,14 @@ export const TradingSettingsProvider: React.FC<{ children: React.ReactNode }> = 
         });
       }
       if (Array.isArray(data?.exchanges)) {
-        setExchanges(data.exchanges);
+        setExchanges(
+          data.exchanges.filter((e: PublicExchangeStatus) => e && e.id === 'binance')
+        );
       }
       if (Array.isArray(data?.orders)) {
-        setOrders(data.orders);
+        setOrders(
+          data.orders.filter((o: ExecutedOrderRecord) => o && o.exchange === 'binance')
+        );
       }
     } catch (err: any) {
       setLastError(err?.message || 'Unable to reach trading server');
