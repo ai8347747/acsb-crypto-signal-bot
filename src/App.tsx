@@ -9,33 +9,48 @@ import { AuthProvider } from './context/AuthContext';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AlertCircle, X, RefreshCw } from 'lucide-react';
 
+function retryDynamicImport<T>(loader: () => Promise<T>, retries = 2, delayMs = 350): Promise<T> {
+  return loader().catch((err) => {
+    if (retries <= 0) throw err;
+    return new Promise<T>((resolve, reject) => {
+      window.setTimeout(() => {
+        retryDynamicImport(loader, retries - 1, delayMs * 2).then(resolve, reject);
+      }, delayMs);
+    });
+  });
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(loader: () => Promise<{ default: T }>) {
+  return lazy(() => retryDynamicImport(loader));
+}
+
 const loadSignalsScreen = () => import('./components/SignalsScreen').then(m => ({ default: m.SignalsScreen }));
 const loadAutoTradingScreen = () => import('./components/AutoTradingScreen').then(m => ({ default: m.AutoTradingScreen }));
 const loadPortfolioScreen = () => import('./components/PortfolioScreen').then(m => ({ default: m.PortfolioScreen }));
 const loadAnalyticsScreen = () => import('./components/AnalyticsScreen').then(m => ({ default: m.AnalyticsScreen }));
 
-const SignalsScreen = lazy(loadSignalsScreen);
-const SignalDetailsScreen = lazy(() => import('./components/SignalDetailsScreen').then(m => ({ default: m.SignalDetailsScreen })));
-const MarketScannerScreen = lazy(() => import('./components/MarketScannerScreen').then(m => ({ default: m.MarketScannerScreen })));
-const IndicatorsScreen = lazy(() => import('./components/IndicatorsScreen').then(m => ({ default: m.IndicatorsScreen })));
-const DeltaRiverTerminal = lazy(() => import('./components/DeltaRiverTerminal').then(m => ({ default: m.DeltaRiverTerminal })));
-const TradeForensicsDashboard = lazy(() => import('./components/TradeForensicsDashboard').then(m => ({ default: m.TradeForensicsDashboard })));
-const BookmapCoinglassTerminal = lazy(() => import('./components/BookmapCoinglassTerminal').then(m => ({ default: m.BookmapCoinglassTerminal })));
-const AiAnalysisScreen = lazy(() => import('./components/AiAnalysisScreen').then(m => ({ default: m.AiAnalysisScreen })));
-const AIBotScreen = lazy(() => import('./components/AIBotScreen').then(m => ({ default: m.AIBotScreen })));
-const AutoTradingScreen = lazy(loadAutoTradingScreen);
-const AnalyticsScreen = lazy(loadAnalyticsScreen);
-const PortfolioScreen = lazy(loadPortfolioScreen);
-const TradingJournalScreen = lazy(() => import('./components/TradingJournalScreen').then(m => ({ default: m.TradingJournalScreen })));
-const HistoryScreen = lazy(() => import('./components/HistoryScreen').then(m => ({ default: m.HistoryScreen })));
-const VipSubscriptionScreen = lazy(() => import('./components/VipSubscriptionScreen').then(m => ({ default: m.VipSubscriptionScreen })));
-const PaymentScreen = lazy(() => import('./components/PaymentScreen').then(m => ({ default: m.PaymentScreen })));
-const TelegramScreen = lazy(() => import('./components/TelegramScreen').then(m => ({ default: m.TelegramScreen })));
-const NotificationsScreen = lazy(() => import('./components/NotificationsScreen').then(m => ({ default: m.NotificationsScreen })));
-const ProfileScreen = lazy(() => import('./components/ProfileScreen').then(m => ({ default: m.ProfileScreen })));
-const SettingsScreen = lazy(() => import('./components/SettingsScreen').then(m => ({ default: m.SettingsScreen })));
-const SupportScreen = lazy(() => import('./components/SupportScreen').then(m => ({ default: m.SupportScreen })));
-const LeaderboardScreen = lazy(() => import('./components/LeaderboardScreen').then(m => ({ default: m.LeaderboardScreen })));
+const SignalsScreen = lazyWithRetry(loadSignalsScreen);
+const SignalDetailsScreen = lazyWithRetry(() => import('./components/SignalDetailsScreen').then(m => ({ default: m.SignalDetailsScreen })));
+const MarketScannerScreen = lazyWithRetry(() => import('./components/MarketScannerScreen').then(m => ({ default: m.MarketScannerScreen })));
+const IndicatorsScreen = lazyWithRetry(() => import('./components/IndicatorsScreen').then(m => ({ default: m.IndicatorsScreen })));
+const DeltaRiverTerminal = lazyWithRetry(() => import('./components/DeltaRiverTerminal').then(m => ({ default: m.DeltaRiverTerminal })));
+const TradeForensicsDashboard = lazyWithRetry(() => import('./components/TradeForensicsDashboard').then(m => ({ default: m.TradeForensicsDashboard })));
+const BookmapCoinglassTerminal = lazyWithRetry(() => import('./components/BookmapCoinglassTerminal').then(m => ({ default: m.BookmapCoinglassTerminal })));
+const AiAnalysisScreen = lazyWithRetry(() => import('./components/AiAnalysisScreen').then(m => ({ default: m.AiAnalysisScreen })));
+const AIBotScreen = lazyWithRetry(() => import('./components/AIBotScreen').then(m => ({ default: m.AIBotScreen })));
+const AutoTradingScreen = lazyWithRetry(loadAutoTradingScreen);
+const AnalyticsScreen = lazyWithRetry(loadAnalyticsScreen);
+const PortfolioScreen = lazyWithRetry(loadPortfolioScreen);
+const TradingJournalScreen = lazyWithRetry(() => import('./components/TradingJournalScreen').then(m => ({ default: m.TradingJournalScreen })));
+const HistoryScreen = lazyWithRetry(() => import('./components/HistoryScreen').then(m => ({ default: m.HistoryScreen })));
+const VipSubscriptionScreen = lazyWithRetry(() => import('./components/VipSubscriptionScreen').then(m => ({ default: m.VipSubscriptionScreen })));
+const PaymentScreen = lazyWithRetry(() => import('./components/PaymentScreen').then(m => ({ default: m.PaymentScreen })));
+const TelegramScreen = lazyWithRetry(() => import('./components/TelegramScreen').then(m => ({ default: m.TelegramScreen })));
+const NotificationsScreen = lazyWithRetry(() => import('./components/NotificationsScreen').then(m => ({ default: m.NotificationsScreen })));
+const ProfileScreen = lazyWithRetry(() => import('./components/ProfileScreen').then(m => ({ default: m.ProfileScreen })));
+const SettingsScreen = lazyWithRetry(() => import('./components/SettingsScreen').then(m => ({ default: m.SettingsScreen })));
+const SupportScreen = lazyWithRetry(() => import('./components/SupportScreen').then(m => ({ default: m.SupportScreen })));
+const LeaderboardScreen = lazyWithRetry(() => import('./components/LeaderboardScreen').then(m => ({ default: m.LeaderboardScreen })));
 
 const ScreenSkeleton: React.FC = () => (
   <div className="min-h-screen bg-[#0B0E14] px-4 pt-6 pb-28 max-w-md mx-auto animate-pulse space-y-4">
@@ -125,10 +140,10 @@ function AppContent() {
     const settleTimer = window.setTimeout(() => setBootSettled(true), 4000);
     // Warm up primary bottom-nav chunks during idle time so switching tabs feels instant
     const prefetchTimer = window.setTimeout(() => {
-      void loadSignalsScreen();
-      void loadAutoTradingScreen();
-      void loadPortfolioScreen();
-      void loadAnalyticsScreen();
+      void loadSignalsScreen().catch(() => {});
+      void loadAutoTradingScreen().catch(() => {});
+      void loadPortfolioScreen().catch(() => {});
+      void loadAnalyticsScreen().catch(() => {});
     }, 1500);
     return () => {
       window.clearTimeout(settleTimer);

@@ -4,13 +4,7 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'bot_worker.js'
-      - 'deltaRiverBonus.js'
-      - 'deltaRiverChartPng.js'
-      - 'telegramDeepLinks.js'
-      - 'permanentLog.js'
-      - '.github/workflows/crypto-bot.yml'
+      - master
   schedule:
     - cron: '0 */5 * * *'
   workflow_dispatch:
@@ -129,10 +123,10 @@ jobs:
           grep -qE '^const TP1_NET_ROI_PCT = 12\.0;' bot_worker.js || { echo "::error::TP1_NET_ROI_PCT must be 12.0!"; exit 1; }
           grep -qE '^const STOP_LOSS_NET_ROI_PCT = 25\.0;' bot_worker.js || { echo "::error::STOP_LOSS_NET_ROI_PCT must be 25.0!"; exit 1; }
           grep -qE '^const BE_TRIGGER_NET_ROI_PCT = 7\.0;' bot_worker.js || { echo "::error::BE_TRIGGER_NET_ROI_PCT must be 7.0!"; exit 1; }
-          grep -qE '^const MAX_RSI_PULLBACK_LONG = 43\.0;' bot_worker.js || { echo "::error::MAX_RSI_PULLBACK_LONG must be 43.0!"; exit 1; }
-          grep -qE '^const MIN_RSI_PULLBACK_SHORT = 57\.0;' bot_worker.js || { echo "::error::MIN_RSI_PULLBACK_SHORT must be 57.0!"; exit 1; }
+          grep -qE '^const MAX_RSI_PULLBACK_LONG = 47\.0;' bot_worker.js || { echo "::error::MAX_RSI_PULLBACK_LONG must be 47.0!"; exit 1; }
+          grep -qE '^const MIN_RSI_PULLBACK_SHORT = 53\.0;' bot_worker.js || { echo "::error::MIN_RSI_PULLBACK_SHORT must be 53.0!"; exit 1; }
           grep -qE '^const MIN_ATR14_PCT_FOR_5X = 0\.25;' bot_worker.js || { echo "::error::MIN_ATR14_PCT_FOR_5X must be 0.25!"; exit 1; }
-          grep -qE '^const MAX_ATR14_PCT_FOR_5X = 1\.30;' bot_worker.js || { echo "::error::MAX_ATR14_PCT_FOR_5X must be 1.30!"; exit 1; }
+          grep -qE '^const MAX_ATR14_PCT_FOR_5X = 1\.85;' bot_worker.js || { echo "::error::MAX_ATR14_PCT_FOR_5X must be 1.85!"; exit 1; }
           grep -qE 'fapi\.binance\.com' bot_worker.js && grep -qE '/fapi/v1/exchangeInfo' bot_worker.js || { echo "::error::bot_worker.js must use Binance Futures /fapi/v1/exchangeInfo universe!"; exit 1; }
           grep -qE 'Math\.min\(90, rawScore\)' bot_worker.js || { echo "::error::Base score must be capped at 90!"; exit 1; }
           grep -qE 'evaluateTriadFinalistSafe' bot_worker.js || { echo "::error::bot_worker.js must use evaluateTriadFinalistSafe!"; exit 1; }
@@ -157,7 +151,7 @@ jobs:
           HEARTBEAT_INTERVAL_HOURS: '5'
           RESPECT_NEXT_CRON: 'true'
           ENABLE_EMBEDDED_SCANNER: 'false'
-          UNIVERSE_MODE: 'binance_bitget'
+          UNIVERSE_MODE: 'auto'
         run: node bot_worker.js
 
       - name: Save runtime signal state cache
